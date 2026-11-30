@@ -1,0 +1,542 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.telephony.SubscriptionManager
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.PreferencesRepository
+import com.example.data.telephony.DefaultSmsHelper
+import com.example.data.telephony.SmsRepository
+import com.example.model.AppLanguage
+import com.example.model.AppThemeMode
+import com.example.model.ConversationThread
+import com.example.model.DeviceContact
+import com.example.model.ScheduledSmsItem
+import com.example.model.ScheduledSmsStatus
+import com.example.model.SimInfo
+import com.example.model.SmsCategory
+import com.example.model.SmsMessage
+import com.example.model.UserPreferences
+import com.example.util.PhoneNumberUtilsExt
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class ActiveConversationKey(
+    val threadId: Long,
+    val address: String,
+    val displayName: String,
+    val photoUri: String? = null
+)
+
+data class ActiveConversationUiState(
+    val threadId: Long,
+    val address: String,
+    val displayName: String,
+    val photoUri: String?,
+    val isPinned: Boolean,
+    val isArchived: Boolean,
+    val effectiveCategory: SmsCategory,
+    val manualCategory: SmsCategory?,
+    val messages: List<SmsMessage>,
+    val pendingScheduled: List<ScheduledSmsItem>,
+    val initialDraftText: String = ""
+)
+
+class AvaSmsViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val repository = SmsRepository(appContext)
+    private val preferencesRepository = PreferencesRepository(appContext)
+
+    val preferences: StateFlow<UserPreferences> = preferencesRepository.preferencesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = UserPreferences()
+        )
+
+    private val _isDefaultSmsApp = MutableStateFlow(DefaultSmsHelper.isDefaultSmsApp(appContext))
+    val isDefaultSmsApp: StateFlow<Boolean> = _isDefaultSmsApp.asStateFlow()
+
+    private val _hasReadSmsPermission = MutableStateFlow(DefaultSmsHelper.hasReadSmsPermission(appContext))
+    val hasReadSmsPermission: StateFlow<Boolean> = _hasReadSmsPermission.asStateFlow()
+
+    private val _selectedCategory = MutableStateFlow(SmsCategory.ALL)
+    val selectedCategory: StateFlow<SmsCategory> = _selectedCategory.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _activeSims = MutableStateFlow<List<SimInfo>>(emptyList())
+    val activeSims: StateFlow<List<SimInfo>> = _activeSims.asStateFlow()
+
+    private val _selectedSimId = MutableStateFlow(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+    val selectedSimId: StateFlow<Int> = _selectedSimId.asStateFlow()
+
+    private val _selectedThreadIds = MutableStateFlow<Set<Long>>(emptySet())
+    val selectedThreadIds: StateFlow<Set<Long>> = _selectedThreadIds.asStateFlow()
+
+    private val _activeConversationKey = MutableStateFlow<ActiveConversationKey?>(null)
+    private val _activeMessages = MutableStateFlow<List<SmsMessage>>(emptyList())
+    private val _pendingDraftText = MutableStateFlow("")
+
+    private val _uiEvent = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val uiEvent: SharedFlow<String> = _uiEvent.asSharedFlow()
+
+    val allConversations: StateFlow<List<ConversationThread>> = repository.conversationsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val contacts: StateFlow<List<DeviceContact>> = repository.contactsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val scheduledMessages: StateFlow<List<ScheduledSmsItem>> = repository.scheduledSmsFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val inboxThreads: StateFlow<List<ConversationThread>> = combine(
+        allConversations,
+        _selectedCategory,
+        _searchQuery
+    ) { threads, category, query ->
+        val active = threads.filter { !it.isArchived }
+        val byCategory = if (category == SmsCategory.ALL) {
+            active
+        } else {
+            active.filter { it.effectiveCategory == category }
+        }
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            byCategory
+        } else {
+            byCategory.filter { thread ->
+                thread.displayName.contains(trimmed, ignoreCase = true) ||
+                    thread.address.contains(trimmed, ignoreCase = true) ||
+                    thread.snippet.contains(trimmed, ignoreCase = true)
+            }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    val archivedThreads: StateFlow<List<ConversationThread>> = allConversations
+        .combine(_searchQuery) { threads, _ ->
+            threads.filter { it.isArchived }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val categoryUnreadCounts: StateFlow<Map<SmsCategory, Int>> = allConversations
+        .combine(_selectedCategory) { threads, _ ->
+            val active = threads.filter { !it.isArchived }
+            mapOf(
+                SmsCategory.ALL to active.sumOf { it.unreadCount },
+                SmsCategory.PERSONAL to active.filter { it.effectiveCategory == SmsCategory.PERSONAL }.sumOf { it.unreadCount },
+                SmsCategory.OTP to active.filter { it.effectiveCategory == SmsCategory.OTP }.sumOf { it.unreadCount },
+                SmsCategory.BANKING to active.filter { it.effectiveCategory == SmsCategory.BANKING }.sumOf { it.unreadCount },
+                SmsCategory.PROMOTIONS to active.filter { it.effectiveCategory == SmsCategory.PROMOTIONS }.sumOf { it.unreadCount }
+            )
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyMap()
+        )
+
+    val activeConversation: StateFlow<ActiveConversationUiState?> = combine(
+        _activeConversationKey,
+        allConversations,
+        _activeMessages,
+        scheduledMessages,
+        _pendingDraftText
+    ) { key, threads, messages, scheduled, draft ->
+        if (key == null) return@combine null
+        val matchedThread = threads.firstOrNull {
+            (key.threadId > 0L && it.threadId == key.threadId) ||
+                PhoneNumberUtilsExt.matchKey(it.address) == PhoneNumberUtilsExt.matchKey(key.address)
+        }
+        val effectiveAddress = matchedThread?.address?.ifBlank { key.address } ?: key.address
+        val matchKey = PhoneNumberUtilsExt.matchKey(effectiveAddress)
+        val pendingForRecipient = scheduled.filter {
+            it.status == ScheduledSmsStatus.PENDING &&
+                PhoneNumberUtilsExt.matchKey(it.recipientAddress) == matchKey
+        }
+        ActiveConversationUiState(
+            threadId = matchedThread?.threadId ?: key.threadId,
+            address = effectiveAddress,
+            displayName = matchedThread?.displayName ?: key.displayName.ifBlank { effectiveAddress },
+            photoUri = matchedThread?.photoUri ?: key.photoUri,
+            isPinned = matchedThread?.isPinned == true,
+            isArchived = matchedThread?.isArchived == true,
+            effectiveCategory = matchedThread?.effectiveCategory ?: SmsCategory.PERSONAL,
+            manualCategory = matchedThread?.manualCategory,
+            messages = messages,
+            pendingScheduled = pendingForRecipient,
+            initialDraftText = draft
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = null
+    )
+
+    init {
+        refreshSystemState()
+        observeSmsStoreChanges()
+        observeDefaultSimPreference()
+    }
+
+    private fun observeSmsStoreChanges() {
+        viewModelScope.launch {
+            repository.smsChangesFlow.collectLatest {
+                if (DefaultSmsHelper.hasReadSmsPermission(appContext)) {
+                    repository.refreshThreadsOnly()
+                    reloadActiveConversationMessages()
+                }
+            }
+        }
+    }
+
+    private fun observeDefaultSimPreference() {
+        viewModelScope.launch {
+            preferences.collectLatest { prefs ->
+                val sims = _activeSims.value
+                if (prefs.defaultSimSubscriptionId > 0 &&
+                    sims.any { it.subscriptionId == prefs.defaultSimSubscriptionId }
+                ) {
+                    _selectedSimId.value = prefs.defaultSimSubscriptionId
+                } else if (_selectedSimId.value <= 0 && sims.isNotEmpty()) {
+                    _selectedSimId.value = sims.first().subscriptionId
+                }
+            }
+        }
+    }
+
+    fun refreshSystemState() {
+        _isDefaultSmsApp.value = DefaultSmsHelper.isDefaultSmsApp(appContext)
+        _hasReadSmsPermission.value = DefaultSmsHelper.hasReadSmsPermission(appContext)
+        val sims = repository.getActiveSims()
+        _activeSims.value = sims
+        if (_selectedSimId.value <= 0 && sims.isNotEmpty()) {
+            val prefSim = preferences.value.defaultSimSubscriptionId
+            _selectedSimId.value = sims.firstOrNull { it.subscriptionId == prefSim }?.subscriptionId
+                ?: sims.first().subscriptionId
+        }
+        if (_hasReadSmsPermission.value) {
+            viewModelScope.launch {
+                repository.refreshAll()
+                reloadActiveConversationMessages()
+            }
+        }
+    }
+
+    fun selectCategory(category: SmsCategory) {
+        _selectedCategory.value = category
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun selectSim(subscriptionId: Int) {
+        _selectedSimId.value = subscriptionId
+    }
+
+    fun toggleThreadSelection(threadId: Long) {
+        val current = _selectedThreadIds.value.toMutableSet()
+        if (!current.add(threadId)) {
+            current.remove(threadId)
+        }
+        _selectedThreadIds.value = current
+    }
+
+    fun clearSelection() {
+        _selectedThreadIds.value = emptySet()
+    }
+
+    fun openConversation(thread: ConversationThread) {
+        _pendingDraftText.value = ""
+        _activeConversationKey.value = ActiveConversationKey(
+            threadId = thread.threadId,
+            address = thread.address,
+            displayName = thread.displayName,
+            photoUri = thread.photoUri
+        )
+        if (thread.lastSubscriptionId > 0 &&
+            _activeSims.value.any { it.subscriptionId == thread.lastSubscriptionId } &&
+            preferences.value.defaultSimSubscriptionId <= 0
+        ) {
+            _selectedSimId.value = thread.lastSubscriptionId
+        }
+        viewModelScope.launch {
+            if (thread.unreadCount > 0) {
+                repository.markThreadAsRead(thread.threadId)
+            }
+            _activeMessages.value = repository.getMessagesForThread(thread.threadId, thread.address)
+        }
+    }
+
+    fun openConversationByAddress(address: String, displayName: String? = null, draftBody: String = "") {
+        val cleanAddr = address.trim()
+        if (cleanAddr.isEmpty()) return
+        val matchKey = PhoneNumberUtilsExt.matchKey(cleanAddr)
+        val existing = allConversations.value.firstOrNull {
+            PhoneNumberUtilsExt.matchKey(it.address) == matchKey
+        }
+        val matchedContact = contacts.value.firstOrNull {
+            PhoneNumberUtilsExt.matchKey(it.phoneNumber) == matchKey
+        }
+        _pendingDraftText.value = draftBody
+        _activeConversationKey.value = ActiveConversationKey(
+            threadId = existing?.threadId ?: -1L,
+            address = existing?.address ?: cleanAddr,
+            displayName = existing?.displayName ?: displayName ?: matchedContact?.name ?: cleanAddr,
+            photoUri = existing?.photoUri ?: matchedContact?.photoUri
+        )
+        viewModelScope.launch {
+            if (existing != null && existing.unreadCount > 0) {
+                repository.markThreadAsRead(existing.threadId)
+            }
+            _activeMessages.value = repository.getMessagesForThread(
+                existing?.threadId ?: -1L,
+                existing?.address ?: cleanAddr
+            )
+        }
+    }
+
+    fun openConversationFromNotification(threadId: Long, address: String) {
+        val existing = allConversations.value.firstOrNull {
+            (threadId > 0L && it.threadId == threadId) ||
+                (address.isNotBlank() && PhoneNumberUtilsExt.matchKey(it.address) == PhoneNumberUtilsExt.matchKey(address))
+        }
+        if (existing != null) {
+            openConversation(existing)
+        } else if (address.isNotBlank()) {
+            openConversationByAddress(address)
+        }
+    }
+
+    fun closeConversation() {
+        _activeConversationKey.value = null
+        _activeMessages.value = emptyList()
+        _pendingDraftText.value = ""
+    }
+
+    fun consumeInitialDraft() {
+        _pendingDraftText.value = ""
+    }
+
+    private suspend fun reloadActiveConversationMessages() {
+        val key = _activeConversationKey.value ?: return
+        val matched = allConversations.value.firstOrNull {
+            (key.threadId > 0L && it.threadId == key.threadId) ||
+                PhoneNumberUtilsExt.matchKey(it.address) == PhoneNumberUtilsExt.matchKey(key.address)
+        }
+        val threadId = matched?.threadId ?: key.threadId
+        val addr = matched?.address ?: key.address
+        _activeMessages.value = repository.getMessagesForThread(threadId, addr)
+    }
+
+    fun sendSms(address: String, body: String, errorFallbackMessage: String) {
+        val cleanAddr = address.trim()
+        val cleanBody = body.trim()
+        if (cleanAddr.isEmpty() || cleanBody.isEmpty()) return
+        val subId = _selectedSimId.value
+
+        viewModelScope.launch {
+            val result = repository.sendSms(cleanAddr, cleanBody, subId)
+            if (result.isSuccess) {
+                repository.refreshThreadsOnly()
+                reloadActiveConversationMessages()
+            } else {
+                _uiEvent.tryEmit(result.exceptionOrNull()?.localizedMessage ?: errorFallbackMessage)
+            }
+        }
+    }
+
+    fun scheduleSms(
+        address: String,
+        recipientName: String,
+        body: String,
+        scheduledAtMillis: Long,
+        successMessage: String
+    ) {
+        val cleanAddr = address.trim()
+        val cleanBody = body.trim()
+        if (cleanAddr.isEmpty() || cleanBody.isEmpty()) return
+        val subId = _selectedSimId.value
+
+        viewModelScope.launch {
+            repository.scheduleSms(
+                address = cleanAddr,
+                recipientName = recipientName,
+                body = cleanBody,
+                subscriptionId = subId,
+                scheduledAtMillis = scheduledAtMillis
+            )
+            _uiEvent.tryEmit(successMessage)
+        }
+    }
+
+    fun cancelScheduledSms(id: Long) {
+        viewModelScope.launch {
+            repository.cancelScheduledSms(id)
+        }
+    }
+
+    fun sendScheduledNow(item: ScheduledSmsItem, errorFallback: String) {
+        viewModelScope.launch {
+            val res = repository.sendScheduledNow(item)
+            if (res.isFailure) {
+                _uiEvent.tryEmit(errorFallback)
+            } else {
+                reloadActiveConversationMessages()
+            }
+        }
+    }
+
+    fun togglePin(thread: ConversationThread) {
+        viewModelScope.launch {
+            repository.togglePin(thread)
+        }
+    }
+
+    fun setArchived(thread: ConversationThread, archived: Boolean) {
+        viewModelScope.launch {
+            repository.setArchived(thread, archived)
+        }
+    }
+
+    fun markRead(thread: ConversationThread) {
+        viewModelScope.launch {
+            repository.markThreadAsRead(thread.threadId)
+        }
+    }
+
+    fun setManualCategory(thread: ConversationThread, category: SmsCategory?) {
+        viewModelScope.launch {
+            repository.setManualCategory(thread, category)
+        }
+    }
+
+    fun deleteThread(thread: ConversationThread, defaultSmsRequiredMsg: String) {
+        viewModelScope.launch {
+            val deleted = repository.deleteThread(thread)
+            if (!deleted) {
+                _uiEvent.tryEmit(defaultSmsRequiredMsg)
+            } else if (_activeConversationKey.value?.threadId == thread.threadId) {
+                closeConversation()
+            }
+        }
+    }
+
+    fun deleteMessage(messageId: Long, defaultSmsRequiredMsg: String) {
+        viewModelScope.launch {
+            val deleted = repository.deleteMessage(messageId)
+            if (!deleted) {
+                _uiEvent.tryEmit(defaultSmsRequiredMsg)
+            } else {
+                reloadActiveConversationMessages()
+            }
+        }
+    }
+
+    fun performBatchPin() {
+        val selected = selectedThreadsFromInbox()
+        if (selected.isEmpty()) return
+        val shouldPin = selected.any { !it.isPinned }
+        viewModelScope.launch {
+            selected.forEach { thread ->
+                if (thread.isPinned != shouldPin) {
+                    repository.togglePin(thread)
+                }
+            }
+            clearSelection()
+        }
+    }
+
+    fun performBatchArchive() {
+        val selected = selectedThreadsFromInbox()
+        if (selected.isEmpty()) return
+        viewModelScope.launch {
+            selected.forEach { repository.setArchived(it, true) }
+            clearSelection()
+        }
+    }
+
+    fun performBatchMarkRead() {
+        val selected = selectedThreadsFromInbox()
+        if (selected.isEmpty()) return
+        viewModelScope.launch {
+            selected.forEach { repository.markThreadAsRead(it.threadId) }
+            clearSelection()
+        }
+    }
+
+    fun performBatchDelete(defaultSmsRequiredMsg: String) {
+        val selected = selectedThreadsFromInbox()
+        if (selected.isEmpty()) return
+        viewModelScope.launch {
+            var anyFailed = false
+            selected.forEach { thread ->
+                if (!repository.deleteThread(thread)) {
+                    anyFailed = true
+                }
+            }
+            if (anyFailed) {
+                _uiEvent.tryEmit(defaultSmsRequiredMsg)
+            }
+            clearSelection()
+        }
+    }
+
+    private fun selectedThreadsFromInbox(): List<ConversationThread> {
+        val ids = _selectedThreadIds.value
+        return allConversations.value.filter { it.threadId in ids }
+    }
+
+    // Preferences mutations
+    fun setLanguage(language: AppLanguage) {
+        viewModelScope.launch { preferencesRepository.setLanguage(language) }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setDynamicColor(enabled) }
+    }
+
+    fun setDefaultSimSubscriptionId(subId: Int) {
+        viewModelScope.launch { preferencesRepository.setDefaultSimSubscriptionId(subId) }
+    }
+
+    fun emitFeedback(message: String) {
+        _uiEvent.tryEmit(message)
+    }
+}

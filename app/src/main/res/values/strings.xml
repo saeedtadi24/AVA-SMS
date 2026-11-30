@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AVA SMS</string>
+    <string name="notification_channel_messages_name">Incoming Messages</string>
+    <string name="notification_channel_messages_desc">Notifications for new SMS messages</string>
+    <string name="notification_channel_scheduled_name">Scheduled SMS</string>
+    <string name="notification_channel_scheduled_desc">Status alerts for scheduled SMS delivery</string>
+</resources>

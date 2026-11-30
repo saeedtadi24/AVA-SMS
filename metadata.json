@@ -1,0 +1,6 @@
+{
+  "name": "AVA SMS",
+  "description": "Bilingual (Persian RTL + Jalali & English LTR) default Android SMS replacement app with Material You theming, smart offline categorization, dual-SIM support, pinning, archiving, and scheduled SMS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

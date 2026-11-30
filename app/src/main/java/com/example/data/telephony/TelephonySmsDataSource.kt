@@ -1,0 +1,409 @@
+package com.example.data.telephony
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.ContactsContract
+import android.provider.Telephony
+import com.example.model.DeliveryStatus
+import com.example.model.DeviceContact
+import com.example.model.SmsMessage
+import com.example.model.SmsMessageType
+import com.example.util.PhoneNumberUtilsExt
+import com.example.util.SmsClassifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.withContext
+
+data class RawThreadSummary(
+    val threadId: Long,
+    val address: String,
+    val snippet: String,
+    val dateMillis: Long,
+    val unreadCount: Int,
+    val messageCount: Int,
+    val lastSubscriptionId: Int
+)
+
+class TelephonySmsDataSource(private val context: Context) {
+
+    fun observeSmsChanges(): Flow<Unit> = callbackFlow {
+        trySend(Unit)
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                trySend(Unit)
+            }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                trySend(Unit)
+            }
+        }
+        val registered = runCatching {
+            context.contentResolver.registerContentObserver(
+                Telephony.Sms.CONTENT_URI,
+                true,
+                observer
+            )
+            true
+        }.getOrDefault(false)
+
+        awaitClose {
+            if (registered) {
+                runCatching { context.contentResolver.unregisterContentObserver(observer) }
+            }
+        }
+    }
+
+    suspend fun loadThreadSummaries(): List<RawThreadSummary> = withContext(Dispatchers.IO) {
+        if (!DefaultSmsHelper.hasReadSmsPermission(context)) return@withContext emptyList()
+
+        val projection = arrayOf(
+            Telephony.Sms._ID,
+            Telephony.Sms.THREAD_ID,
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE,
+            Telephony.Sms.READ,
+            Telephony.Sms.TYPE,
+            Telephony.Sms.SUBSCRIPTION_ID
+        )
+
+        val map = LinkedHashMap<Long, MutableThreadAcc>()
+        runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${Telephony.Sms.DATE} DESC"
+            )?.use { cursor ->
+                val idxThread = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
+                val idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                val idxBody = cursor.getColumnIndex(Telephony.Sms.BODY)
+                val idxDate = cursor.getColumnIndex(Telephony.Sms.DATE)
+                val idxRead = cursor.getColumnIndex(Telephony.Sms.READ)
+                val idxType = cursor.getColumnIndex(Telephony.Sms.TYPE)
+                val idxSub = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+
+                while (cursor.moveToNext()) {
+                    val threadId = if (idxThread >= 0) cursor.getLong(idxThread) else -1L
+                    val address = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else ""
+                    if (threadId <= 0L && address.isBlank()) continue
+
+                    val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else ""
+                    val date = if (idxDate >= 0) cursor.getLong(idxDate) else 0L
+                    val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
+                    val type = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                    val subId = if (idxSub >= 0) cursor.getInt(idxSub) else -1
+
+                    val key = if (threadId > 0L) threadId else address.hashCode().toLong()
+                    val existing = map[key]
+                    if (existing == null) {
+                        map[key] = MutableThreadAcc(
+                            threadId = key,
+                            address = address,
+                            snippet = body,
+                            dateMillis = date,
+                            unreadCount = if (!isRead && type == Telephony.Sms.MESSAGE_TYPE_INBOX) 1 else 0,
+                            messageCount = 1,
+                            lastSubscriptionId = subId
+                        )
+                    } else {
+                        existing.messageCount += 1
+                        if (!isRead && type == Telephony.Sms.MESSAGE_TYPE_INBOX) {
+                            existing.unreadCount += 1
+                        }
+                        if (existing.address.isBlank() && address.isNotBlank()) {
+                            existing.address = address
+                        }
+                    }
+                }
+            }
+        }
+
+        map.values.map {
+            RawThreadSummary(
+                threadId = it.threadId,
+                address = it.address,
+                snippet = it.snippet,
+                dateMillis = it.dateMillis,
+                unreadCount = it.unreadCount,
+                messageCount = it.messageCount,
+                lastSubscriptionId = it.lastSubscriptionId
+            )
+        }
+    }
+
+    suspend fun loadMessagesForThread(threadId: Long, fallbackAddress: String? = null): List<SmsMessage> =
+        withContext(Dispatchers.IO) {
+            if (!DefaultSmsHelper.hasReadSmsPermission(context)) return@withContext emptyList()
+
+            val projection = arrayOf(
+                Telephony.Sms._ID,
+                Telephony.Sms.THREAD_ID,
+                Telephony.Sms.ADDRESS,
+                Telephony.Sms.BODY,
+                Telephony.Sms.DATE,
+                Telephony.Sms.READ,
+                Telephony.Sms.TYPE,
+                Telephony.Sms.STATUS,
+                Telephony.Sms.SUBSCRIPTION_ID
+            )
+
+            val selection: String
+            val selectionArgs: Array<String>
+            if (threadId > 0L) {
+                selection = "${Telephony.Sms.THREAD_ID} = ?"
+                selectionArgs = arrayOf(threadId.toString())
+            } else if (!fallbackAddress.isNullOrBlank()) {
+                selection = "${Telephony.Sms.ADDRESS} = ?"
+                selectionArgs = arrayOf(fallbackAddress)
+            } else {
+                return@withContext emptyList()
+            }
+
+            val messages = mutableListOf<SmsMessage>()
+            runCatching {
+                context.contentResolver.query(
+                    Telephony.Sms.CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    "${Telephony.Sms.DATE} ASC"
+                )?.use { cursor ->
+                    val idxId = cursor.getColumnIndex(Telephony.Sms._ID)
+                    val idxThread = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
+                    val idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                    val idxBody = cursor.getColumnIndex(Telephony.Sms.BODY)
+                    val idxDate = cursor.getColumnIndex(Telephony.Sms.DATE)
+                    val idxRead = cursor.getColumnIndex(Telephony.Sms.READ)
+                    val idxType = cursor.getColumnIndex(Telephony.Sms.TYPE)
+                    val idxStatus = cursor.getColumnIndex(Telephony.Sms.STATUS)
+                    val idxSub = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+
+                    while (cursor.moveToNext()) {
+                        val id = if (idxId >= 0) cursor.getLong(idxId) else 0L
+                        val tId = if (idxThread >= 0) cursor.getLong(idxThread) else threadId
+                        val addr = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else fallbackAddress.orEmpty()
+                        val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else ""
+                        val date = if (idxDate >= 0) cursor.getLong(idxDate) else 0L
+                        val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
+                        val rawType = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                        val rawStatus = if (idxStatus >= 0) cursor.getInt(idxStatus) else Telephony.Sms.STATUS_NONE
+                        val subId = if (idxSub >= 0) cursor.getInt(idxSub) else -1
+
+                        val type = mapMessageType(rawType)
+                        val deliveryStatus = mapDeliveryStatus(type, rawStatus)
+                        val otp = if (type == SmsMessageType.INBOX) SmsClassifier.extractOtp(body) else null
+
+                        messages.add(
+                            SmsMessage(
+                                id = id,
+                                threadId = tId,
+                                address = addr,
+                                body = body,
+                                dateMillis = date,
+                                isRead = isRead,
+                                type = type,
+                                deliveryStatus = deliveryStatus,
+                                subscriptionId = subId,
+                                otpCode = otp
+                            )
+                        )
+                    }
+                }
+            }
+            messages
+        }
+
+    suspend fun loadDeviceContacts(): List<DeviceContact> = withContext(Dispatchers.IO) {
+        if (!DefaultSmsHelper.hasContactsPermission(context)) return@withContext emptyList()
+
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone._ID,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI
+        )
+
+        val result = mutableListOf<DeviceContact>()
+        val seenKeys = HashSet<String>()
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+            )?.use { cursor ->
+                val idxId = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone._ID)
+                val idxName = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val idxNum = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                val idxPhoto = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
+
+                while (cursor.moveToNext()) {
+                    val number = if (idxNum >= 0) cursor.getString(idxNum).orEmpty().trim() else ""
+                    if (number.isBlank()) continue
+                    val normalized = PhoneNumberUtilsExt.normalize(number)
+                    val matchKey = PhoneNumberUtilsExt.matchKey(number)
+                    if (!seenKeys.add(matchKey)) continue
+
+                    val id = if (idxId >= 0) cursor.getLong(idxId) else 0L
+                    val name = if (idxName >= 0) cursor.getString(idxName).orEmpty().trim() else number
+                    val photo = if (idxPhoto >= 0) cursor.getString(idxPhoto) else null
+
+                    result.add(
+                        DeviceContact(
+                            id = id,
+                            name = name.ifBlank { number },
+                            phoneNumber = number,
+                            normalizedNumber = normalized,
+                            photoUri = photo
+                        )
+                    )
+                }
+            }
+        }
+        result
+    }
+
+    suspend fun markThreadAsRead(threadId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (threadId <= 0L) return@withContext false
+        runCatching {
+            val values = ContentValues().apply {
+                put(Telephony.Sms.READ, 1)
+                put(Telephony.Sms.SEEN, 1)
+            }
+            val updated = context.contentResolver.update(
+                Telephony.Sms.CONTENT_URI,
+                values,
+                "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0",
+                arrayOf(threadId.toString())
+            )
+            updated > 0
+        }.getOrDefault(false)
+    }
+
+    suspend fun deleteThread(threadId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (threadId <= 0L || !DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext false
+        runCatching {
+            val deleted = context.contentResolver.delete(
+                Telephony.Sms.CONTENT_URI,
+                "${Telephony.Sms.THREAD_ID} = ?",
+                arrayOf(threadId.toString())
+            )
+            deleted > 0
+        }.getOrDefault(false)
+    }
+
+    suspend fun deleteMessage(messageId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (messageId <= 0L || !DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext false
+        runCatching {
+            val deleted = context.contentResolver.delete(
+                Telephony.Sms.CONTENT_URI,
+                "${Telephony.Sms._ID} = ?",
+                arrayOf(messageId.toString())
+            )
+            deleted > 0
+        }.getOrDefault(false)
+    }
+
+    fun insertIncomingSmsSync(
+        address: String,
+        body: String,
+        timestampMillis: Long,
+        subscriptionId: Int
+    ): Pair<Uri?, Long> {
+        val values = ContentValues().apply {
+            put(Telephony.Sms.ADDRESS, address)
+            put(Telephony.Sms.BODY, body)
+            put(Telephony.Sms.DATE, timestampMillis)
+            put(Telephony.Sms.DATE_SENT, timestampMillis)
+            put(Telephony.Sms.READ, 0)
+            put(Telephony.Sms.SEEN, 0)
+            put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
+            if (subscriptionId > 0) {
+                put(Telephony.Sms.SUBSCRIPTION_ID, subscriptionId)
+            }
+        }
+        val uri = runCatching {
+            context.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
+        }.getOrNull()
+
+        var threadId = -1L
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(Telephony.Sms.THREAD_ID),
+                    null,
+                    null,
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        threadId = c.getLong(0)
+                    }
+                }
+            }
+        }
+        return uri to threadId
+    }
+
+    fun lookupContactNameSync(address: String): String {
+        if (!DefaultSmsHelper.hasContactsPermission(context) || address.isBlank()) return address
+        return runCatching {
+            val uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(address)
+            )
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } ?: address
+        }.getOrDefault(address)
+    }
+
+    private fun mapMessageType(rawType: Int): SmsMessageType = when (rawType) {
+        Telephony.Sms.MESSAGE_TYPE_INBOX -> SmsMessageType.INBOX
+        Telephony.Sms.MESSAGE_TYPE_SENT -> SmsMessageType.SENT
+        Telephony.Sms.MESSAGE_TYPE_OUTBOX -> SmsMessageType.OUTBOX
+        Telephony.Sms.MESSAGE_TYPE_FAILED -> SmsMessageType.FAILED
+        Telephony.Sms.MESSAGE_TYPE_DRAFT -> SmsMessageType.DRAFT
+        Telephony.Sms.MESSAGE_TYPE_QUEUED -> SmsMessageType.QUEUED
+        else -> SmsMessageType.INBOX
+    }
+
+    private fun mapDeliveryStatus(type: SmsMessageType, rawStatus: Int): DeliveryStatus {
+        return when {
+            type == SmsMessageType.FAILED -> DeliveryStatus.FAILED
+            type == SmsMessageType.OUTBOX || type == SmsMessageType.QUEUED -> DeliveryStatus.PENDING
+            type == SmsMessageType.SENT -> when (rawStatus) {
+                Telephony.Sms.STATUS_COMPLETE -> DeliveryStatus.DELIVERED
+                Telephony.Sms.STATUS_FAILED -> DeliveryStatus.FAILED
+                Telephony.Sms.STATUS_PENDING -> DeliveryStatus.SENT
+                else -> DeliveryStatus.SENT
+            }
+            else -> DeliveryStatus.NONE
+        }
+    }
+
+    private data class MutableThreadAcc(
+        val threadId: Long,
+        var address: String,
+        val snippet: String,
+        val dateMillis: Long,
+        var unreadCount: Int,
+        var messageCount: Int,
+        val lastSubscriptionId: Int
+    )
+}

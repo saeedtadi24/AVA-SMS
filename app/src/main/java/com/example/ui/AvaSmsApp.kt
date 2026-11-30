@@ -1,0 +1,496 @@
+package com.example.ui
+
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.telephony.DefaultSmsHelper
+import com.example.model.ScheduledSmsStatus
+import com.example.model.SmsCategory
+import com.example.ui.components.EmptyStateView
+import com.example.ui.screens.ArchivedScreen
+import com.example.ui.screens.ConversationScreen
+import com.example.ui.screens.InboxScreen
+import com.example.ui.screens.NewMessageScreen
+import com.example.ui.screens.ScheduledScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.viewmodel.AvaSmsViewModel
+import com.example.util.LocalAppStrings
+import com.example.util.PhoneNumberUtilsExt
+
+enum class MainDestination {
+    INBOX,
+    SCHEDULED,
+    ARCHIVED,
+    SETTINGS
+}
+
+@Composable
+fun AvaSmsApp(
+    viewModel: AvaSmsViewModel,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val strings = LocalAppStrings.current
+
+    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val isDefaultSmsApp by viewModel.isDefaultSmsApp.collectAsStateWithLifecycle()
+    val hasReadSmsPermission by viewModel.hasReadSmsPermission.collectAsStateWithLifecycle()
+    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val inboxThreads by viewModel.inboxThreads.collectAsStateWithLifecycle()
+    val archivedThreads by viewModel.archivedThreads.collectAsStateWithLifecycle()
+    val categoryUnreadCounts by viewModel.categoryUnreadCounts.collectAsStateWithLifecycle()
+    val selectedThreadIds by viewModel.selectedThreadIds.collectAsStateWithLifecycle()
+    val activeSims by viewModel.activeSims.collectAsStateWithLifecycle()
+    val selectedSimId by viewModel.selectedSimId.collectAsStateWithLifecycle()
+    val activeConversation by viewModel.activeConversation.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val scheduledMessages by viewModel.scheduledMessages.collectAsStateWithLifecycle()
+
+    var currentDestination by rememberSaveable { mutableStateOf(MainDestination.INBOX) }
+    var showNewMessage by rememberSaveable { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        viewModel.uiEvent.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshSystemState()
+    }
+
+    val defaultSmsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.refreshSystemState()
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.emitFeedback(strings.defaultSmsActive)
+        }
+    }
+
+    val requestDefaultSms: () -> Unit = {
+        val intent = DefaultSmsHelper.createSetDefaultSmsIntent(context)
+        if (intent != null) {
+            runCatching { defaultSmsLauncher.launch(intent) }
+        }
+    }
+
+    val requestPermissions: () -> Unit = {
+        permissionLauncher.launch(DefaultSmsHelper.requiredRuntimePermissions())
+    }
+
+    val pendingScheduledCount = remember(scheduledMessages) {
+        scheduledMessages.count { it.status == ScheduledSmsStatus.PENDING }
+    }
+    val totalUnread = categoryUnreadCounts[SmsCategory.ALL] ?: 0
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isExpanded = maxWidth >= 840.dp
+
+        if (isExpanded) {
+            // Adaptive Tablet / Foldable Layout: NavigationRail + Canonical List-Detail
+            Scaffold(
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                containerColor = MaterialTheme.colorScheme.surface
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        MainDestination.entries.forEach { dest ->
+                            val selected = currentDestination == dest
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    currentDestination = dest
+                                    showNewMessage = false
+                                },
+                                icon = {
+                                    DestinationIcon(
+                                        destination = dest,
+                                        selected = selected,
+                                        totalUnread = totalUnread,
+                                        pendingScheduled = pendingScheduledCount
+                                    )
+                                },
+                                label = { Text(destinationLabel(dest, strings)) },
+                                modifier = Modifier.testTag("nav_rail_${dest.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    // Primary pane
+                    val showSplitDetail = currentDestination == MainDestination.INBOX ||
+                        currentDestination == MainDestination.ARCHIVED
+
+                    Box(
+                        modifier = if (showSplitDetail) {
+                            Modifier
+                                .width(380.dp)
+                                .fillMaxHeight()
+                        } else {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        }
+                    ) {
+                        when {
+                            showNewMessage -> NewMessageScreen(
+                                contacts = contacts,
+                                onBack = { showNewMessage = false },
+                                onSelectRecipient = { addr, name ->
+                                    showNewMessage = false
+                                    viewModel.openConversationByAddress(addr, name)
+                                }
+                            )
+                            currentDestination == MainDestination.INBOX -> InboxScreen(
+                                threads = inboxThreads,
+                                activeSims = activeSims,
+                                selectedCategory = selectedCategory,
+                                unreadCounts = categoryUnreadCounts,
+                                searchQuery = searchQuery,
+                                isDefaultSmsApp = isDefaultSmsApp,
+                                hasReadSmsPermission = hasReadSmsPermission,
+                                selectedThreadIds = selectedThreadIds,
+                                activeThreadId = activeConversation?.threadId,
+                                onCategorySelected = viewModel::selectCategory,
+                                onSearchQueryChange = viewModel::updateSearchQuery,
+                                onThreadClick = { thread ->
+                                    if (selectedThreadIds.isNotEmpty()) {
+                                        viewModel.toggleThreadSelection(thread.threadId)
+                                    } else {
+                                        viewModel.openConversation(thread)
+                                    }
+                                },
+                                onThreadLongClick = { viewModel.toggleThreadSelection(it.threadId) },
+                                onSwipeArchive = { viewModel.setArchived(it, true) },
+                                onSwipeMarkRead = { viewModel.markRead(it) },
+                                onNewMessageClick = { showNewMessage = true },
+                                onSetDefaultSmsClick = requestDefaultSms,
+                                onGrantPermissionsClick = requestPermissions,
+                                onClearSelection = viewModel::clearSelection,
+                                onBatchPin = viewModel::performBatchPin,
+                                onBatchArchive = viewModel::performBatchArchive,
+                                onBatchMarkRead = viewModel::performBatchMarkRead,
+                                onBatchDelete = { viewModel.performBatchDelete(strings.defaultSmsRequiredAction) },
+                                onOpenSettings = { currentDestination = MainDestination.SETTINGS }
+                            )
+                            currentDestination == MainDestination.ARCHIVED -> ArchivedScreen(
+                                archivedThreads = archivedThreads,
+                                activeSims = activeSims,
+                                onThreadClick = { viewModel.openConversation(it) },
+                                onUnarchive = { viewModel.setArchived(it, false) }
+                            )
+                            currentDestination == MainDestination.SCHEDULED -> ScheduledScreen(
+                                scheduledItems = scheduledMessages,
+                                activeSims = activeSims,
+                                onSendNow = { viewModel.sendScheduledNow(it, strings.statusFailed) },
+                                onCancel = viewModel::cancelScheduledSms
+                            )
+                            currentDestination == MainDestination.SETTINGS -> SettingsScreen(
+                                preferences = preferences,
+                                activeSims = activeSims,
+                                isDefaultSmsApp = isDefaultSmsApp,
+                                onLanguageChange = viewModel::setLanguage,
+                                onThemeModeChange = viewModel::setThemeMode,
+                                onDynamicColorChange = viewModel::setDynamicColor,
+                                onDefaultSimChange = viewModel::setDefaultSimSubscriptionId,
+                                onSetDefaultSmsClick = requestDefaultSms
+                            )
+                        }
+                    }
+
+                    if (showSplitDetail) {
+                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val active = activeConversation
+                            if (active != null) {
+                                ConversationPaneHost(
+                                    viewModel = viewModel,
+                                    active = active,
+                                    activeSims = activeSims,
+                                    selectedSimId = selectedSimId,
+                                    showBackButton = false
+                                )
+                            } else {
+                                EmptyStateView(
+                                    title = strings.appName,
+                                    subtitle = strings.selectConversationPrompt,
+                                    icon = Icons.Outlined.Forum
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Mobile Compact Layout
+            val active = activeConversation
+            Scaffold(
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    if (active == null && !showNewMessage) {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            MainDestination.entries.forEach { dest ->
+                                val selected = currentDestination == dest
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { currentDestination = dest },
+                                    icon = {
+                                        DestinationIcon(
+                                            destination = dest,
+                                            selected = selected,
+                                            totalUnread = totalUnread,
+                                            pendingScheduled = pendingScheduledCount
+                                        )
+                                    },
+                                    label = { Text(destinationLabel(dest, strings)) },
+                                    modifier = Modifier.testTag("nav_bar_${dest.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = innerPadding.calculateBottomPadding())
+                ) {
+                    when {
+                        active != null -> ConversationPaneHost(
+                            viewModel = viewModel,
+                            active = active,
+                            activeSims = activeSims,
+                            selectedSimId = selectedSimId,
+                            showBackButton = true
+                        )
+                        showNewMessage -> NewMessageScreen(
+                            contacts = contacts,
+                            onBack = { showNewMessage = false },
+                            onSelectRecipient = { addr, name ->
+                                showNewMessage = false
+                                viewModel.openConversationByAddress(addr, name)
+                            }
+                        )
+                        currentDestination == MainDestination.INBOX -> InboxScreen(
+                            threads = inboxThreads,
+                            activeSims = activeSims,
+                            selectedCategory = selectedCategory,
+                            unreadCounts = categoryUnreadCounts,
+                            searchQuery = searchQuery,
+                            isDefaultSmsApp = isDefaultSmsApp,
+                            hasReadSmsPermission = hasReadSmsPermission,
+                            selectedThreadIds = selectedThreadIds,
+                            onCategorySelected = viewModel::selectCategory,
+                            onSearchQueryChange = viewModel::updateSearchQuery,
+                            onThreadClick = { thread ->
+                                if (selectedThreadIds.isNotEmpty()) {
+                                    viewModel.toggleThreadSelection(thread.threadId)
+                                } else {
+                                    viewModel.openConversation(thread)
+                                }
+                            },
+                            onThreadLongClick = { viewModel.toggleThreadSelection(it.threadId) },
+                            onSwipeArchive = { viewModel.setArchived(it, true) },
+                            onSwipeMarkRead = { viewModel.markRead(it) },
+                            onNewMessageClick = { showNewMessage = true },
+                            onSetDefaultSmsClick = requestDefaultSms,
+                            onGrantPermissionsClick = requestPermissions,
+                            onClearSelection = viewModel::clearSelection,
+                            onBatchPin = viewModel::performBatchPin,
+                            onBatchArchive = viewModel::performBatchArchive,
+                            onBatchMarkRead = viewModel::performBatchMarkRead,
+                            onBatchDelete = { viewModel.performBatchDelete(strings.defaultSmsRequiredAction) },
+                            onOpenSettings = { currentDestination = MainDestination.SETTINGS }
+                        )
+                        currentDestination == MainDestination.SCHEDULED -> ScheduledScreen(
+                            scheduledItems = scheduledMessages,
+                            activeSims = activeSims,
+                            onSendNow = { viewModel.sendScheduledNow(it, strings.statusFailed) },
+                            onCancel = viewModel::cancelScheduledSms
+                        )
+                        currentDestination == MainDestination.ARCHIVED -> ArchivedScreen(
+                            archivedThreads = archivedThreads,
+                            activeSims = activeSims,
+                            onThreadClick = { viewModel.openConversation(it) },
+                            onUnarchive = { viewModel.setArchived(it, false) }
+                        )
+                        currentDestination == MainDestination.SETTINGS -> SettingsScreen(
+                            preferences = preferences,
+                            activeSims = activeSims,
+                            isDefaultSmsApp = isDefaultSmsApp,
+                            onLanguageChange = viewModel::setLanguage,
+                            onThemeModeChange = viewModel::setThemeMode,
+                            onDynamicColorChange = viewModel::setDynamicColor,
+                            onDefaultSimChange = viewModel::setDefaultSimSubscriptionId,
+                            onSetDefaultSmsClick = requestDefaultSms
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationPaneHost(
+    viewModel: AvaSmsViewModel,
+    active: com.example.ui.viewmodel.ActiveConversationUiState,
+    activeSims: List<com.example.model.SimInfo>,
+    selectedSimId: Int,
+    showBackButton: Boolean
+) {
+    val strings = LocalAppStrings.current
+    val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
+    val matchingThread = remember(allConversations, active.threadId, active.address) {
+        allConversations.firstOrNull { it.threadId == active.threadId }
+    }
+
+    ConversationScreen(
+        state = active,
+        activeSims = activeSims,
+        selectedSimId = selectedSimId,
+        showBackButton = showBackButton,
+        onBack = viewModel::closeConversation,
+        onSelectSim = viewModel::selectSim,
+        onSendMessage = { body ->
+            viewModel.sendSms(active.address, body, strings.statusFailed)
+        },
+        onScheduleMessage = { body, triggerAt ->
+            viewModel.scheduleSms(
+                address = active.address,
+                recipientName = active.displayName,
+                body = body,
+                scheduledAtMillis = triggerAt,
+                successMessage = strings.scheduledSuccess
+            )
+        },
+        onCancelScheduled = viewModel::cancelScheduledSms,
+        onSendScheduledNow = { viewModel.sendScheduledNow(it, strings.statusFailed) },
+        onTogglePin = {
+            matchingThread?.let { viewModel.togglePin(it) }
+        },
+        onToggleArchive = {
+            matchingThread?.let { viewModel.setArchived(it, !it.isArchived) }
+        },
+        onSetCategory = { category ->
+            matchingThread?.let { viewModel.setManualCategory(it, category) }
+        },
+        onDeleteThread = {
+            matchingThread?.let { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) }
+        },
+        onDeleteMessage = { msgId ->
+            viewModel.deleteMessage(msgId, strings.defaultSmsRequiredAction)
+        },
+        onDraftConsumed = viewModel::consumeInitialDraft,
+        onFeedback = viewModel::emitFeedback
+    )
+}
+
+@Composable
+private fun DestinationIcon(
+    destination: MainDestination,
+    selected: Boolean,
+    totalUnread: Int,
+    pendingScheduled: Int
+) {
+    val strings = LocalAppStrings.current
+    val icon = when (destination) {
+        MainDestination.INBOX -> if (selected) Icons.Filled.Inbox else Icons.Outlined.Inbox
+        MainDestination.SCHEDULED -> if (selected) Icons.Filled.Schedule else Icons.Outlined.Schedule
+        MainDestination.ARCHIVED -> if (selected) Icons.Filled.Archive else Icons.Outlined.Archive
+        MainDestination.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+    }
+    val badgeCount = when (destination) {
+        MainDestination.INBOX -> totalUnread
+        MainDestination.SCHEDULED -> pendingScheduled
+        else -> 0
+    }
+
+    if (badgeCount > 0) {
+        BadgedBox(
+            badge = {
+                Badge {
+                    val label = if (badgeCount > 99) "99+" else badgeCount.toString()
+                    Text(PhoneNumberUtilsExt.localizeDigits(label, strings.isPersian))
+                }
+            }
+        ) {
+            Icon(imageVector = icon, contentDescription = destinationLabel(destination, strings))
+        }
+    } else {
+        Icon(imageVector = icon, contentDescription = destinationLabel(destination, strings))
+    }
+}
+
+private fun destinationLabel(dest: MainDestination, strings: com.example.util.AppStrings): String =
+    when (dest) {
+        MainDestination.INBOX -> strings.inbox
+        MainDestination.SCHEDULED -> strings.scheduled
+        MainDestination.ARCHIVED -> strings.archived
+        MainDestination.SETTINGS -> strings.settings
+    }

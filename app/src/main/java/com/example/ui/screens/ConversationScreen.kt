@@ -1,0 +1,851 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SimCard
+import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.model.DeliveryStatus
+import com.example.model.ScheduledSmsItem
+import com.example.model.SimInfo
+import com.example.model.SmsCategory
+import com.example.model.SmsMessage
+import com.example.ui.components.CategoryBadge
+import com.example.ui.components.CategoryPickerDialog
+import com.example.ui.components.ContactAvatar
+import com.example.ui.components.ScheduleSmsBottomSheet
+import com.example.ui.components.SimPillBadge
+import com.example.ui.theme.Sim1Accent
+import com.example.ui.theme.Sim2Accent
+import com.example.ui.viewmodel.ActiveConversationUiState
+import com.example.util.JalaliCalendar
+import com.example.util.LocalAppStrings
+import com.example.util.PhoneNumberUtilsExt
+import com.example.util.SmsClassifier
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConversationScreen(
+    state: ActiveConversationUiState,
+    activeSims: List<SimInfo>,
+    selectedSimId: Int,
+    showBackButton: Boolean = true,
+    onBack: () -> Unit,
+    onSelectSim: (Int) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onScheduleMessage: (String, Long) -> Unit,
+    onCancelScheduled: (Long) -> Unit,
+    onSendScheduledNow: (ScheduledSmsItem) -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleArchive: () -> Unit,
+    onSetCategory: (SmsCategory?) -> Unit,
+    onDeleteThread: () -> Unit,
+    onDeleteMessage: (Long) -> Unit,
+    onDraftConsumed: () -> Unit,
+    onFeedback: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    if (showBackButton) {
+        BackHandler(onBack = onBack)
+    }
+
+    var messageInput by rememberSaveable(state.address) { mutableStateOf("") }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showCategoryDialog by remember { mutableStateOf(false) }
+    var showDeleteThreadDialog by remember { mutableStateOf(false) }
+    var showScheduleSheet by remember { mutableStateOf(false) }
+    var showSimDropdown by remember { mutableStateOf(false) }
+    var selectedMessageForActions by remember { mutableStateOf<SmsMessage?>(null) }
+
+    LaunchedEffect(state.initialDraftText) {
+        if (state.initialDraftText.isNotBlank() && messageInput.isBlank()) {
+            messageInput = state.initialDraftText
+            onDraftConsumed()
+        }
+    }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(state.messages.size) {
+        if (state.messages.isNotEmpty()) {
+            listState.animateScrollToItem(state.messages.lastIndex)
+        }
+    }
+
+    val simsById = remember(activeSims) { activeSims.associateBy { it.subscriptionId } }
+    val currentSim = simsById[selectedSimId] ?: activeSims.firstOrNull()
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                navigationIcon = {
+                    if (showBackButton) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("conversation_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = strings.back
+                            )
+                        }
+                    }
+                },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ContactAvatar(
+                            displayName = state.displayName,
+                            address = state.address,
+                            photoUri = state.photoUri,
+                            category = state.effectiveCategory,
+                            size = 40.dp
+                        )
+                        Column {
+                            Text(
+                                text = state.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (state.displayName != state.address) {
+                                    Text(
+                                        text = state.address,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                                CategoryBadge(category = state.effectiveCategory)
+                            }
+                        }
+                    }
+                },
+                actions = {
+                    if (state.address.any { it.isDigit() }) {
+                        IconButton(
+                            onClick = {
+                                val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${state.address}"))
+                                runCatching { context.startActivity(dialIntent) }
+                            },
+                            modifier = Modifier.testTag("conversation_call_button")
+                        ) {
+                            Icon(Icons.Filled.Call, contentDescription = strings.callContact)
+                        }
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier.testTag("conversation_more_button")
+                        ) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = strings.moreOptions)
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (state.isPinned) strings.unpin else strings.pin) },
+                                leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onTogglePin()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (state.isArchived) strings.unarchive else strings.archive) },
+                                leadingIcon = {
+                                    Icon(
+                                        if (state.isArchived) Icons.Filled.Unarchive else Icons.Filled.Archive,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onToggleArchive()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(strings.changeCategory) },
+                                leadingIcon = { Icon(Icons.Filled.Category, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showCategoryDialog = true
+                                }
+                            )
+                            if (state.threadId > 0L) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(strings.delete, color = MaterialTheme.colorScheme.error)
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showDeleteThreadDialog = true
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding()
+                .navigationBarsPadding()
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("message_list"),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                itemsIndexed(state.messages, key = { _, msg -> msg.id }) { index, message ->
+                    val showDateHeader = index == 0 ||
+                        !JalaliCalendar.isSameDay(state.messages[index - 1].dateMillis, message.dateMillis)
+                    if (showDateHeader) {
+                        DateDividerHeader(
+                            text = JalaliCalendar.formatDateHeader(message.dateMillis, strings.isPersian)
+                        )
+                    }
+
+                    val msgSim = if (activeSims.size > 1) simsById[message.subscriptionId] else null
+                    MessageBubbleRow(
+                        message = message,
+                        simInfo = msgSim,
+                        onCopyOtp = { otp ->
+                            clipboard.setText(AnnotatedString(otp))
+                            onFeedback("${strings.codeCopied}: $otp")
+                        },
+                        onLongClick = { selectedMessageForActions = message }
+                    )
+                }
+            }
+
+            // Pending Scheduled SMS Banner for this contact
+            if (state.pendingScheduled.isNotEmpty()) {
+                ScheduledInlineBanner(
+                    items = state.pendingScheduled,
+                    onSendNow = onSendScheduledNow,
+                    onCancel = onCancelScheduled
+                )
+            }
+
+            // Message Composer with Dual-SIM Picker + Schedule Button + Length Counter
+            MessageComposerBar(
+                text = messageInput,
+                onTextChange = { messageInput = it },
+                activeSims = activeSims,
+                currentSim = currentSim,
+                showSimDropdown = showSimDropdown,
+                onToggleSimDropdown = { showSimDropdown = it },
+                onSelectSim = {
+                    onSelectSim(it)
+                    showSimDropdown = false
+                },
+                onScheduleClick = {
+                    if (messageInput.isNotBlank()) {
+                        showScheduleSheet = true
+                    }
+                },
+                onSendClick = {
+                    val body = messageInput.trim()
+                    if (body.isNotEmpty()) {
+                        onSendMessage(body)
+                        messageInput = ""
+                    }
+                }
+            )
+        }
+    }
+
+    if (showCategoryDialog) {
+        CategoryPickerDialog(
+            currentManualCategory = state.manualCategory,
+            onSelect = onSetCategory,
+            onDismiss = { showCategoryDialog = false }
+        )
+    }
+
+    if (showDeleteThreadDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteThreadDialog = false },
+            title = { Text(strings.deleteThreadTitle) },
+            text = { Text(strings.deleteThreadMessage) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteThreadDialog = false
+                        onDeleteThread()
+                    }
+                ) {
+                    Text(strings.delete, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteThreadDialog = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    if (showScheduleSheet) {
+        ScheduleSmsBottomSheet(
+            onScheduleConfirmed = { triggerAtMillis ->
+                val body = messageInput.trim()
+                if (body.isNotEmpty()) {
+                    onScheduleMessage(body, triggerAtMillis)
+                    messageInput = ""
+                }
+                showScheduleSheet = false
+            },
+            onDismiss = { showScheduleSheet = false }
+        )
+    }
+
+    selectedMessageForActions?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { selectedMessageForActions = null },
+            title = { Text(JalaliCalendar.formatFullDateTime(msg.dateMillis, strings.isPersian)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                clipboard.setText(AnnotatedString(msg.body))
+                                onFeedback(strings.messageCopied)
+                                selectedMessageForActions = null
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null)
+                        Text(strings.copyText, style = MaterialTheme.typography.bodyLarge)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                onDeleteMessage(msg.id)
+                                selectedMessageForActions = null
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            strings.deleteMessageTitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedMessageForActions = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DateDividerHeader(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MessageBubbleRow(
+    message: SmsMessage,
+    simInfo: SimInfo?,
+    onCopyOtp: (String) -> Unit,
+    onLongClick: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isIncoming = message.isIncoming
+
+    val bubbleShape = if (isIncoming) {
+        RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
+    } else {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
+    }
+
+    val bubbleColor = if (isIncoming) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val textColor = if (isIncoming) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onPrimary
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isIncoming) Alignment.Start else Alignment.End
+    ) {
+        Surface(
+            shape = bubbleShape,
+            color = bubbleColor,
+            modifier = Modifier
+                .widthIn(max = 310.dp)
+                .clip(bubbleShape)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = onLongClick
+                )
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Text(
+                    text = message.body,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = textColor
+                )
+
+                if (message.otpCode != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FilledTonalButton(
+                        onClick = { onCopyOtp(message.otpCode) },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("copy_otp_button_${message.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${strings.copyCode}: ${message.otpCode}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    if (simInfo != null) {
+                        SimPillBadge(simInfo = simInfo, compact = true)
+                    }
+                    Text(
+                        text = JalaliCalendar.formatTime(message.dateMillis, strings.isPersian),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = textColor.copy(alpha = 0.72f)
+                    )
+                    if (!isIncoming) {
+                        val statusIcon = when (message.deliveryStatus) {
+                            DeliveryStatus.DELIVERED -> Icons.Filled.DoneAll
+                            DeliveryStatus.SENT -> Icons.Filled.Done
+                            DeliveryStatus.FAILED -> Icons.Filled.ErrorOutline
+                            DeliveryStatus.PENDING -> Icons.Outlined.Schedule
+                            DeliveryStatus.NONE -> null
+                        }
+                        if (statusIcon != null) {
+                            Icon(
+                                imageVector = statusIcon,
+                                contentDescription = null,
+                                tint = if (message.deliveryStatus == DeliveryStatus.FAILED) {
+                                    MaterialTheme.colorScheme.errorContainer
+                                } else {
+                                    textColor.copy(alpha = 0.85f)
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduledInlineBanner(
+    items: List<ScheduledSmsItem>,
+    onSendNow: (ScheduledSmsItem) -> Unit,
+    onCancel: (Long) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val nextItem = items.first()
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Schedule,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${strings.scheduledBannerTitle} • ${JalaliCalendar.formatFullDateTime(nextItem.scheduledAtMillis, strings.isPersian)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = nextItem.body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = { onSendNow(nextItem) }) {
+                Text(strings.sendNow)
+            }
+            IconButton(
+                onClick = { onCancel(nextItem.id) },
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Cancel,
+                    contentDescription = strings.cancel,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageComposerBar(
+    text: String,
+    onTextChange: (String) -> Unit,
+    activeSims: List<SimInfo>,
+    currentSim: SimInfo?,
+    showSimDropdown: Boolean,
+    onToggleSimDropdown: (Boolean) -> Unit,
+    onSelectSim: (Int) -> Unit,
+    onScheduleClick: () -> Unit,
+    onSendClick: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val lengthInfo = remember(text) { SmsClassifier.calculateLengthInfo(text) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Top micro-bar: Dual SIM selector pill + live SMS character/segment counter
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (currentSim != null) {
+                    Box {
+                        val accent = if (currentSim.slotIndex == 0) Sim1Accent else Sim2Accent
+                        val slotStr = PhoneNumberUtilsExt.localizeDigits(
+                            "${currentSim.slotIndex + 1}",
+                            strings.isPersian
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = accent.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = activeSims.size > 1) {
+                                    onToggleSimDropdown(true)
+                                }
+                                .testTag("composer_sim_selector")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SimCard,
+                                    contentDescription = strings.chooseSim,
+                                    tint = accent,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "${if (strings.isPersian) "سیم $slotStr" else "SIM $slotStr"} • ${currentSim.carrierName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showSimDropdown,
+                            onDismissRequest = { onToggleSimDropdown(false) }
+                        ) {
+                            activeSims.forEach { sim ->
+                                val sNum = PhoneNumberUtilsExt.localizeDigits(
+                                    "${sim.slotIndex + 1}",
+                                    strings.isPersian
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "${if (strings.isPersian) "سیم $sNum" else "SIM $sNum"} — ${sim.carrierName}"
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.SimCard,
+                                            contentDescription = null,
+                                            tint = if (sim.slotIndex == 0) Sim1Accent else Sim2Accent
+                                        )
+                                    },
+                                    onClick = { onSelectSim(sim.subscriptionId) }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+
+                if (text.isNotEmpty()) {
+                    val counterRaw = "${lengthInfo.remainingInCurrentSegment} / ${lengthInfo.segmentCount}"
+                    Text(
+                        text = PhoneNumberUtilsExt.localizeDigits(counterRaw, strings.isPersian),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Input Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IconButton(
+                    onClick = onScheduleClick,
+                    enabled = text.isNotBlank(),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("composer_schedule_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Schedule,
+                        contentDescription = strings.scheduleMessage,
+                        tint = if (text.isNotBlank()) MaterialTheme.colorScheme.tertiary
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    )
+                }
+
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (text.isEmpty()) {
+                            Text(
+                                text = strings.typeMessage,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        BasicTextField(
+                            value = text,
+                            onValueChange = onTextChange,
+                            maxLines = 5,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("composer_message_input")
+                        )
+                    }
+                }
+
+                FilledIconButton(
+                    onClick = onSendClick,
+                    enabled = text.isNotBlank(),
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("composer_send_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = strings.send
+                    )
+                }
+            }
+        }
+    }
+}

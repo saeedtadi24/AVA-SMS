@@ -1,0 +1,118 @@
+package com.example.model
+
+enum class SmsCategory {
+    ALL,
+    PERSONAL,
+    OTP,
+    BANKING,
+    PROMOTIONS
+}
+
+enum class SmsMessageType {
+    INBOX,
+    SENT,
+    OUTBOX,
+    FAILED,
+    DRAFT,
+    QUEUED
+}
+
+enum class DeliveryStatus {
+    NONE,
+    PENDING,
+    SENT,
+    DELIVERED,
+    FAILED
+}
+
+data class SmsMessage(
+    val id: Long,
+    val threadId: Long,
+    val address: String,
+    val body: String,
+    val dateMillis: Long,
+    val isRead: Boolean,
+    val type: SmsMessageType,
+    val deliveryStatus: DeliveryStatus = DeliveryStatus.NONE,
+    val subscriptionId: Int = -1,
+    val otpCode: String? = null
+) {
+    val isIncoming: Boolean
+        get() = type == SmsMessageType.INBOX
+}
+
+data class ConversationThread(
+    val threadId: Long,
+    val address: String,
+    val normalizedAddress: String,
+    val displayName: String,
+    val photoUri: String? = null,
+    val snippet: String,
+    val dateMillis: Long,
+    val unreadCount: Int,
+    val messageCount: Int,
+    val autoCategory: SmsCategory,
+    val manualCategory: SmsCategory? = null,
+    val isPinned: Boolean = false,
+    val pinnedAtMillis: Long = 0L,
+    val isArchived: Boolean = false,
+    val lastSubscriptionId: Int = -1,
+    val hasPendingScheduled: Boolean = false
+) {
+    val effectiveCategory: SmsCategory
+        get() = manualCategory ?: autoCategory
+}
+
+data class SimInfo(
+    val subscriptionId: Int,
+    val slotIndex: Int,
+    val displayName: String,
+    val carrierName: String,
+    val number: String = "",
+    val iconTint: Int = 0
+)
+
+data class DeviceContact(
+    val id: Long,
+    val name: String,
+    val phoneNumber: String,
+    val normalizedNumber: String,
+    val photoUri: String? = null
+)
+
+enum class AppLanguage {
+    SYSTEM,
+    PERSIAN,
+    ENGLISH
+}
+
+enum class AppThemeMode {
+    SYSTEM,
+    LIGHT,
+    DARK
+}
+
+data class UserPreferences(
+    val language: AppLanguage = AppLanguage.PERSIAN,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val dynamicColor: Boolean = true,
+    val defaultSimSubscriptionId: Int = -1
+)
+
+enum class ScheduledSmsStatus {
+    PENDING,
+    SENT,
+    FAILED,
+    CANCELLED
+}
+
+data class ScheduledSmsItem(
+    val id: Long,
+    val recipientAddress: String,
+    val recipientName: String,
+    val body: String,
+    val subscriptionId: Int,
+    val scheduledAtMillis: Long,
+    val status: ScheduledSmsStatus,
+    val createdAtMillis: Long
+)
