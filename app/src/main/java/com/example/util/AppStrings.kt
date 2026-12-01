@@ -108,7 +108,28 @@ data class AppStrings(
     val notificationDirectReply: String,
     val notificationMarkRead: String,
     val notificationCopyOtp: String,
-    val scheduledSentNotification: String
+    val scheduledSentNotification: String,
+    val voiceInput: String,
+    val voiceListening: String,
+    val voiceOfflineBadge: String,
+    val voiceStop: String,
+    val voiceMicPermissionDenied: String,
+    val voiceUnavailable: String,
+    val voiceNoMatch: String,
+    val voiceOfflinePackMissing: String,
+    val voiceGenericError: String,
+    val voiceLangFa: String,
+    val voiceLangEn: String,
+    val voiceHoldToSpeakHint: String,
+    val voiceSlideToCancel: String,
+    val voiceReleaseToCancel: String,
+    val voiceFinalizing: String,
+    val voiceCancelled: String,
+    val voiceOfflineDialogTitle: String,
+    val voiceOfflineDialogBody: String,
+    val voiceDownloadPackButton: String,
+    val voiceDownloadStarted: String,
+    val voiceOpenSpeechSettings: String
 ) {
     fun categoryLabel(category: SmsCategory): String = when (category) {
         SmsCategory.ALL -> categoryAll
@@ -222,7 +243,28 @@ val FaStrings = AppStrings(
     notificationDirectReply = "پاسخ سریع",
     notificationMarkRead = "خوانده شد",
     notificationCopyOtp = "کپی کد",
-    scheduledSentNotification = "پیامک زمان‌بندی‌شده ارسال شد"
+    scheduledSentNotification = "پیامک زمان‌بندی‌شده ارسال شد",
+    voiceInput = "تایپ صوتی آفلاین",
+    voiceListening = "در حال گوش دادن... صحبت کنید",
+    voiceOfflineBadge = "آفلاین",
+    voiceStop = "توقف ضبط",
+    voiceMicPermissionDenied = "برای تایپ صوتی، لطفاً دسترسی میکروفون را تایید کنید.",
+    voiceUnavailable = "سرویس تشخیص گفتار روی این دستگاه در دسترس نیست.",
+    voiceNoMatch = "صدایی تشخیص داده نشد؛ دوباره تلاش کنید.",
+    voiceOfflinePackMissing = "بسته زبان آفلاین این زبان روی گوشی نصب نیست. از تنظیمات Google Speech بسته زبان آفلاین را دانلود کنید.",
+    voiceGenericError = "خطا در تشخیص گفتار؛ دوباره امتحان کنید.",
+    voiceLangFa = "فارسی",
+    voiceLangEn = "EN",
+    voiceHoldToSpeakHint = "دکمه میکروفون را نگه دارید و صحبت کنید",
+    voiceSlideToCancel = "برای لغو بکشید",
+    voiceReleaseToCancel = "رها کنید تا لغو شود",
+    voiceFinalizing = "در حال تبدیل گفتار به متن...",
+    voiceCancelled = "ضبط لغو شد",
+    voiceOfflineDialogTitle = "بسته زبان آفلاین یافت نشد",
+    voiceOfflineDialogBody = "برای تایپ صوتی بدون اینترنت، بسته زبان آفلاین فارسی یا انگلیسی باید روی گوشی نصب باشد. می‌توانید دانلود خودکار را شروع کنید یا از تنظیمات Google Speech بسته زبان را اضافه نمایید.",
+    voiceDownloadPackButton = "دانلود خودکار بسته زبان",
+    voiceDownloadStarted = "درخواست دانلود بسته زبان آفلاین ارسال شد",
+    voiceOpenSpeechSettings = "باز کردن تنظیمات گفتار"
 )
 
 val EnStrings = AppStrings(
@@ -328,7 +370,28 @@ val EnStrings = AppStrings(
     notificationDirectReply = "Reply",
     notificationMarkRead = "Mark read",
     notificationCopyOtp = "Copy code",
-    scheduledSentNotification = "Scheduled SMS sent"
+    scheduledSentNotification = "Scheduled SMS sent",
+    voiceInput = "Offline voice typing",
+    voiceListening = "Listening... speak now",
+    voiceOfflineBadge = "Offline",
+    voiceStop = "Stop dictation",
+    voiceMicPermissionDenied = "Microphone permission is required for voice typing.",
+    voiceUnavailable = "On-device speech recognition is not available on this device.",
+    voiceNoMatch = "Didn't catch that. Please try again.",
+    voiceOfflinePackMissing = "Offline speech pack not installed for this language. Please download it in Android Speech Recognition settings.",
+    voiceGenericError = "Voice recognition error. Please try again.",
+    voiceLangFa = "فارسی",
+    voiceLangEn = "EN",
+    voiceHoldToSpeakHint = "Hold the mic button while speaking",
+    voiceSlideToCancel = "Slide to cancel",
+    voiceReleaseToCancel = "Release to cancel",
+    voiceFinalizing = "Converting speech to text...",
+    voiceCancelled = "Dictation cancelled",
+    voiceOfflineDialogTitle = "Offline Speech Pack Missing",
+    voiceOfflineDialogBody = "To use voice typing completely offline, install the Persian or English offline speech pack on your device. You can start an automatic download or open Android Speech Settings.",
+    voiceDownloadPackButton = "Download Offline Pack",
+    voiceDownloadStarted = "Offline language pack download requested",
+    voiceOpenSpeechSettings = "Open Speech Settings"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnStrings }

@@ -1,8 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -64,12 +68,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,15 +97,23 @@ import com.example.model.SmsMessage
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.CategoryPickerDialog
 import com.example.ui.components.ContactAvatar
+import com.example.ui.components.HoldToTalkMicButton
+import com.example.ui.components.OfflineVoicePackDialog
 import com.example.ui.components.ScheduleSmsBottomSheet
 import com.example.ui.components.SimPillBadge
+import com.example.ui.components.VoiceDictationOverlay
+import com.example.ui.components.VoiceLanguageChip
 import com.example.ui.theme.Sim1Accent
 import com.example.ui.theme.Sim2Accent
 import com.example.ui.viewmodel.ActiveConversationUiState
 import com.example.util.JalaliCalendar
 import com.example.util.LocalAppStrings
+import com.example.util.OfflineVoiceInputController
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.SmsClassifier
+import com.example.util.VoiceErrorType
+import com.example.util.VoiceInputState
+import com.example.util.VoiceLocale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -135,7 +151,59 @@ fun ConversationScreen(
     var showDeleteThreadDialog by remember { mutableStateOf(false) }
     var showScheduleSheet by remember { mutableStateOf(false) }
     var showSimDropdown by remember { mutableStateOf(false) }
+    var showOfflinePackDialog by remember { mutableStateOf(false) }
+    var isVoiceCancelZone by remember { mutableStateOf(false) }
     var selectedMessageForActions by remember { mutableStateOf<SmsMessage?>(null) }
+
+    var hasMicPermission by remember(context) {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val latestStrings by rememberUpdatedState(strings)
+    val latestOnFeedback by rememberUpdatedState(onFeedback)
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted
+        if (granted) {
+            latestOnFeedback(latestStrings.voiceHoldToSpeakHint)
+        } else {
+            latestOnFeedback(latestStrings.voiceMicPermissionDenied)
+        }
+    }
+
+    val voiceController = remember(context) {
+        val defaultLocale = if (strings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH
+        OfflineVoiceInputController(
+            context = context,
+            initialLocale = defaultLocale,
+            onFinalTranscript = { transcript ->
+                messageInput = OfflineVoiceInputController.appendTranscript(messageInput, transcript)
+            },
+            onError = { errorType ->
+                when (errorType) {
+                    VoiceErrorType.OFFLINE_PACK_MISSING -> showOfflinePackDialog = true
+                    VoiceErrorType.UNAVAILABLE -> latestOnFeedback(latestStrings.voiceUnavailable)
+                    VoiceErrorType.NO_MATCH -> latestOnFeedback(latestStrings.voiceNoMatch)
+                    VoiceErrorType.GENERIC -> latestOnFeedback(latestStrings.voiceGenericError)
+                }
+            }
+        )
+    }
+
+    val voiceState by voiceController.state.collectAsStateWithLifecycle()
+
+    DisposableEffect(voiceController) {
+        onDispose {
+            voiceController.destroy()
+        }
+    }
 
     LaunchedEffect(state.initialDraftText) {
         if (state.initialDraftText.isNotBlank() && messageInput.isBlank()) {
@@ -335,7 +403,14 @@ fun ConversationScreen(
                 )
             }
 
-            // Message Composer with Dual-SIM Picker + Schedule Button + Length Counter
+            // Live Offline Voice Dictation Overlay
+            VoiceDictationOverlay(
+                state = voiceState,
+                isCancelZone = isVoiceCancelZone,
+                onToggleLocale = { voiceController.toggleVoiceLocale() }
+            )
+
+            // Message Composer with Dual-SIM Picker + Offline Hold-to-Talk Voice + Schedule + Length Counter
             MessageComposerBar(
                 text = messageInput,
                 onTextChange = { messageInput = it },
@@ -347,6 +422,24 @@ fun ConversationScreen(
                     onSelectSim(it)
                     showSimDropdown = false
                 },
+                voiceState = voiceState,
+                isVoiceCancelZone = isVoiceCancelZone,
+                hasMicPermission = hasMicPermission,
+                onRequestMicPermission = {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onToggleVoiceLocale = { voiceController.toggleVoiceLocale() },
+                onVoiceHoldStart = { voiceController.startListening() },
+                onVoiceCancelZoneChange = { isVoiceCancelZone = it },
+                onVoiceHoldRelease = { voiceController.stopListening() },
+                onVoiceHoldCancel = {
+                    voiceController.cancelListening()
+                    onFeedback(strings.voiceCancelled)
+                },
+                onVoiceShortTap = {
+                    voiceController.cancelListening()
+                    onFeedback(strings.voiceHoldToSpeakHint)
+                },
                 onScheduleClick = {
                     if (messageInput.isNotBlank()) {
                         showScheduleSheet = true
@@ -355,6 +448,7 @@ fun ConversationScreen(
                 onSendClick = {
                     val body = messageInput.trim()
                     if (body.isNotEmpty()) {
+                        voiceController.cancelListening()
                         onSendMessage(body)
                         messageInput = ""
                     }
@@ -405,6 +499,27 @@ fun ConversationScreen(
                 showScheduleSheet = false
             },
             onDismiss = { showScheduleSheet = false }
+        )
+    }
+
+    if (showOfflinePackDialog) {
+        OfflineVoicePackDialog(
+            voiceLocale = voiceState.voiceLocale,
+            canAutoDownload = voiceController.canTriggerModelDownload(),
+            onAutoDownload = {
+                val triggered = voiceController.requestOfflineModelDownload(voiceState.voiceLocale)
+                showOfflinePackDialog = false
+                if (triggered) {
+                    onFeedback(strings.voiceDownloadStarted)
+                } else {
+                    OfflineVoiceInputController.openSpeechSettings(context)
+                }
+            },
+            onOpenSettings = {
+                showOfflinePackDialog = false
+                OfflineVoiceInputController.openSpeechSettings(context)
+            },
+            onDismiss = { showOfflinePackDialog = false }
         )
     }
 
@@ -672,6 +787,16 @@ private fun MessageComposerBar(
     showSimDropdown: Boolean,
     onToggleSimDropdown: (Boolean) -> Unit,
     onSelectSim: (Int) -> Unit,
+    voiceState: VoiceInputState,
+    isVoiceCancelZone: Boolean,
+    hasMicPermission: Boolean,
+    onRequestMicPermission: () -> Unit,
+    onToggleVoiceLocale: () -> Unit,
+    onVoiceHoldStart: () -> Unit,
+    onVoiceCancelZoneChange: (Boolean) -> Unit,
+    onVoiceHoldRelease: () -> Unit,
+    onVoiceHoldCancel: () -> Unit,
+    onVoiceShortTap: () -> Unit,
     onScheduleClick: () -> Unit,
     onSendClick: () -> Unit
 ) {
@@ -686,82 +811,90 @@ private fun MessageComposerBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Top micro-bar: Dual SIM selector pill + live SMS character/segment counter
+            // Top micro-bar: Dual SIM selector pill + Speech language chip + live SMS character/segment counter
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (currentSim != null) {
-                    Box {
-                        val accent = if (currentSim.slotIndex == 0) Sim1Accent else Sim2Accent
-                        val slotStr = PhoneNumberUtilsExt.localizeDigits(
-                            "${currentSim.slotIndex + 1}",
-                            strings.isPersian
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = accent.copy(alpha = 0.14f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = activeSims.size > 1) {
-                                    onToggleSimDropdown(true)
-                                }
-                                .testTag("composer_sim_selector")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (currentSim != null) {
+                        Box {
+                            val accent = if (currentSim.slotIndex == 0) Sim1Accent else Sim2Accent
+                            val slotStr = PhoneNumberUtilsExt.localizeDigits(
+                                "${currentSim.slotIndex + 1}",
+                                strings.isPersian
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = accent.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = activeSims.size > 1) {
+                                        onToggleSimDropdown(true)
+                                    }
+                                    .testTag("composer_sim_selector")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.SimCard,
-                                    contentDescription = strings.chooseSim,
-                                    tint = accent,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "${if (strings.isPersian) "سیم $slotStr" else "SIM $slotStr"} • ${currentSim.carrierName}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = accent,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SimCard,
+                                        contentDescription = strings.chooseSim,
+                                        tint = accent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "${if (strings.isPersian) "سیم $slotStr" else "SIM $slotStr"} • ${currentSim.carrierName}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
                             }
-                        }
 
-                        DropdownMenu(
-                            expanded = showSimDropdown,
-                            onDismissRequest = { onToggleSimDropdown(false) }
-                        ) {
-                            activeSims.forEach { sim ->
-                                val sNum = PhoneNumberUtilsExt.localizeDigits(
-                                    "${sim.slotIndex + 1}",
-                                    strings.isPersian
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            "${if (strings.isPersian) "سیم $sNum" else "SIM $sNum"} — ${sim.carrierName}"
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Filled.SimCard,
-                                            contentDescription = null,
-                                            tint = if (sim.slotIndex == 0) Sim1Accent else Sim2Accent
-                                        )
-                                    },
-                                    onClick = { onSelectSim(sim.subscriptionId) }
-                                )
+                            DropdownMenu(
+                                expanded = showSimDropdown,
+                                onDismissRequest = { onToggleSimDropdown(false) }
+                            ) {
+                                activeSims.forEach { sim ->
+                                    val sNum = PhoneNumberUtilsExt.localizeDigits(
+                                        "${sim.slotIndex + 1}",
+                                        strings.isPersian
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "${if (strings.isPersian) "سیم $sNum" else "SIM $sNum"} — ${sim.carrierName}"
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.SimCard,
+                                                contentDescription = null,
+                                                tint = if (sim.slotIndex == 0) Sim1Accent else Sim2Accent
+                                            )
+                                        },
+                                        onClick = { onSelectSim(sim.subscriptionId) }
+                                    )
+                                }
                             }
                         }
                     }
-                } else {
-                    Spacer(modifier = Modifier.width(1.dp))
+
+                    VoiceLanguageChip(
+                        voiceLocale = voiceState.voiceLocale,
+                        onToggle = onToggleVoiceLocale
+                    )
                 }
 
                 if (text.isNotEmpty()) {
@@ -774,11 +907,11 @@ private fun MessageComposerBar(
                 }
             }
 
-            // Input Row
+            // Input Row: Schedule + Text Input + Hold-to-Talk Mic + Send
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 IconButton(
                     onClick = onScheduleClick,
@@ -803,14 +936,16 @@ private fun MessageComposerBar(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         if (text.isEmpty()) {
                             Text(
                                 text = strings.typeMessage,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         BasicTextField(
@@ -827,6 +962,18 @@ private fun MessageComposerBar(
                         )
                     }
                 }
+
+                HoldToTalkMicButton(
+                    isListening = voiceState.isListening,
+                    isCancelZone = isVoiceCancelZone,
+                    hasMicPermission = hasMicPermission,
+                    onRequestPermission = onRequestMicPermission,
+                    onHoldStart = onVoiceHoldStart,
+                    onCancelZoneChange = onVoiceCancelZoneChange,
+                    onHoldRelease = onVoiceHoldRelease,
+                    onHoldCancel = onVoiceHoldCancel,
+                    onShortTap = onVoiceShortTap
+                )
 
                 FilledIconButton(
                     onClick = onSendClick,
