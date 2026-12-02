@@ -1,23 +1,30 @@
 package com.example.util
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.speech.ModelDownloadListener
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.Locale
+import java.util.concurrent.Executor
 
-enum class VoiceLocale(val tag: String) {
-    PERSIAN("fa-IR"),
-    ENGLISH("en-US")
+enum class VoiceLocale(val tag: String, val baseCode: String) {
+    PERSIAN("fa-IR", "fa"),
+    ENGLISH("en-US", "en")
 }
 
 enum class VoiceErrorType {
@@ -27,20 +34,33 @@ enum class VoiceErrorType {
     GENERIC
 }
 
+sealed interface VoiceModelDownloadState {
+    data object Idle : VoiceModelDownloadState
+    data object CheckingSupport : VoiceModelDownloadState
+    data class Downloading(val progressPercent: Int? = null) : VoiceModelDownloadState
+    data object Scheduled : VoiceModelDownloadState
+    data object Success : VoiceModelDownloadState
+    data object UnsupportedOffline : VoiceModelDownloadState
+    data class Error(val errorCode: Int, val isNetworkError: Boolean) : VoiceModelDownloadState
+}
+
 data class VoiceInputState(
     val isListening: Boolean = false,
     val isFinalizing: Boolean = false,
     val isOnDeviceMode: Boolean = false,
+    val useStandardFallback: Boolean = false,
     val rmsDb: Float = 0f,
     val partialText: String = "",
-    val voiceLocale: VoiceLocale = VoiceLocale.PERSIAN
+    val voiceLocale: VoiceLocale = VoiceLocale.PERSIAN,
+    val downloadState: VoiceModelDownloadState = VoiceModelDownloadState.Idle
 )
 
 /**
  * Manages offline-first on-device speech-to-text dictation using Android's
  * SpeechRecognizer (createOnDeviceSpeechRecognizer on Android 12+ with
- * EXTRA_PREFER_OFFLINE fallback on older Android versions), with race-safe
- * hold-to-talk finalization and API 33+ offline pack download support.
+ * checkRecognitionSupport + ModelDownloadListener on API 33/34+, plus seamless
+ * fallback to standard SpeechRecognizer when an OEM engine lacks an offline pack
+ * for a given locale such as fa-IR).
  */
 class OfflineVoiceInputController(
     private val context: Context,
@@ -53,8 +73,10 @@ class OfflineVoiceInputController(
     private var usingOnDeviceRecognizer: Boolean = false
     private var lastCapturedPartial: String = ""
     private var isCancelledByUser: Boolean = false
+    private var resolvedLocaleTags: MutableMap<VoiceLocale, String> = mutableMapOf()
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainExecutor = Executor { command -> mainHandler.post(command) }
     private var finalizeTimeoutRunnable: Runnable? = null
 
     private val _state = MutableStateFlow(
@@ -62,6 +84,7 @@ class OfflineVoiceInputController(
             isListening = false,
             isFinalizing = false,
             isOnDeviceMode = isOnDeviceAvailable(),
+            useStandardFallback = false,
             voiceLocale = initialLocale
         )
     )
@@ -82,7 +105,12 @@ class OfflineVoiceInputController(
 
     fun setVoiceLocale(locale: VoiceLocale) {
         val wasListening = _state.value.isListening
-        _state.update { it.copy(voiceLocale = locale) }
+        _state.update {
+            it.copy(
+                voiceLocale = locale,
+                downloadState = VoiceModelDownloadState.Idle
+            )
+        }
         if (wasListening) {
             cancelListening()
             startListening(locale)
@@ -97,6 +125,21 @@ class OfflineVoiceInputController(
         }
         setVoiceLocale(next)
         return next
+    }
+
+    fun enableStandardRecognizerFallback() {
+        destroyRecognizerOnly()
+        _state.update {
+            it.copy(
+                useStandardFallback = true,
+                isOnDeviceMode = false,
+                downloadState = VoiceModelDownloadState.Idle
+            )
+        }
+    }
+
+    fun resetDownloadState() {
+        _state.update { it.copy(downloadState = VoiceModelDownloadState.Idle) }
     }
 
     fun startListening(localeOverride: VoiceLocale? = null) {
@@ -117,7 +160,8 @@ class OfflineVoiceInputController(
             return
         }
 
-        val intent = buildRecognizerIntent(targetLocale)
+        val preferOffline = !_state.value.useStandardFallback
+        val intent = buildRecognizerIntent(targetLocale, preferOffline = preferOffline)
         _state.update {
             it.copy(
                 isListening = true,
@@ -177,28 +221,275 @@ class OfflineVoiceInputController(
         }
     }
 
-    fun requestOfflineModelDownload(locale: VoiceLocale = _state.value.voiceLocale): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
-        ensureRecognizer()
-        val recognizer = speechRecognizer ?: return false
-        return runCatching {
-            recognizer.triggerModelDownload(buildRecognizerIntent(locale))
-            true
-        }.getOrDefault(false)
+    /**
+     * Inspects actual on-device language availability on Android 13+ before attempting download.
+     */
+    fun checkOfflineModelSupport(locale: VoiceLocale = _state.value.voiceLocale) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            _state.update { it.copy(downloadState = VoiceModelDownloadState.UnsupportedOffline) }
+            return
+        }
+
+        ensureRecognizer(forceOnDevice = true)
+        val recognizer = speechRecognizer
+        if (recognizer == null) {
+            _state.update { it.copy(downloadState = VoiceModelDownloadState.UnsupportedOffline) }
+            return
+        }
+
+        _state.update { it.copy(downloadState = VoiceModelDownloadState.CheckingSupport) }
+        val checkIntent = buildCleanModelIntent(locale.tag)
+
+        runCatching {
+            recognizer.checkRecognitionSupport(
+                checkIntent,
+                mainExecutor,
+                object : RecognitionSupportCallback {
+                    override fun onSupportResult(recognitionSupport: RecognitionSupport) {
+                        val installed = findMatchingTag(
+                            recognitionSupport.installedOnDeviceLanguages,
+                            locale
+                        )
+                        val pending = findMatchingTag(
+                            recognitionSupport.pendingOnDeviceLanguages,
+                            locale
+                        )
+                        val supported = findMatchingTag(
+                            recognitionSupport.supportedOnDeviceLanguages,
+                            locale
+                        )
+
+                        when {
+                            installed != null -> {
+                                resolvedLocaleTags[locale] = installed
+                                _state.update {
+                                    it.copy(
+                                        useStandardFallback = false,
+                                        downloadState = VoiceModelDownloadState.Success
+                                    )
+                                }
+                            }
+                            pending != null -> {
+                                resolvedLocaleTags[locale] = pending
+                                _state.update {
+                                    it.copy(downloadState = VoiceModelDownloadState.Scheduled)
+                                }
+                            }
+                            supported != null -> {
+                                resolvedLocaleTags[locale] = supported
+                                _state.update {
+                                    it.copy(downloadState = VoiceModelDownloadState.Idle)
+                                }
+                            }
+                            else -> {
+                                _state.update {
+                                    it.copy(downloadState = VoiceModelDownloadState.UnsupportedOffline)
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onError(error: Int) {
+                        _state.update {
+                            it.copy(downloadState = VoiceModelDownloadState.Idle)
+                        }
+                    }
+                }
+            )
+        }.onFailure {
+            _state.update { it.copy(downloadState = VoiceModelDownloadState.Idle) }
+        }
+    }
+
+    /**
+     * Triggers offline model download with full Android 14+ ModelDownloadListener
+     * progress/error callbacks (and Android 13 support check before triggering).
+     */
+    fun requestOfflineModelDownload(locale: VoiceLocale = _state.value.voiceLocale) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            _state.update { it.copy(downloadState = VoiceModelDownloadState.UnsupportedOffline) }
+            return
+        }
+
+        ensureRecognizer(forceOnDevice = true)
+        val recognizer = speechRecognizer
+        if (recognizer == null) {
+            _state.update { it.copy(downloadState = VoiceModelDownloadState.UnsupportedOffline) }
+            return
+        }
+
+        _state.update { it.copy(downloadState = VoiceModelDownloadState.CheckingSupport) }
+
+        val checkIntent = buildCleanModelIntent(resolvedLocaleTags[locale] ?: locale.tag)
+        runCatching {
+            recognizer.checkRecognitionSupport(
+                checkIntent,
+                mainExecutor,
+                object : RecognitionSupportCallback {
+                    override fun onSupportResult(recognitionSupport: RecognitionSupport) {
+                        val installed = findMatchingTag(
+                            recognitionSupport.installedOnDeviceLanguages,
+                            locale
+                        )
+                        if (installed != null) {
+                            resolvedLocaleTags[locale] = installed
+                            _state.update {
+                                it.copy(
+                                    useStandardFallback = false,
+                                    downloadState = VoiceModelDownloadState.Success
+                                )
+                            }
+                            return
+                        }
+
+                        val pending = findMatchingTag(
+                            recognitionSupport.pendingOnDeviceLanguages,
+                            locale
+                        )
+                        if (pending != null) {
+                            resolvedLocaleTags[locale] = pending
+                            _state.update {
+                                it.copy(downloadState = VoiceModelDownloadState.Scheduled)
+                            }
+                            return
+                        }
+
+                        val downloadableTag = findMatchingTag(
+                            recognitionSupport.supportedOnDeviceLanguages,
+                            locale
+                        )
+                        if (downloadableTag == null) {
+                            _state.update {
+                                it.copy(downloadState = VoiceModelDownloadState.UnsupportedOffline)
+                            }
+                            return
+                        }
+
+                        resolvedLocaleTags[locale] = downloadableTag
+                        startModelDownloadWithTag(recognizer, downloadableTag)
+                    }
+
+                    override fun onError(error: Int) {
+                        // Some OEM recognizers don't implement checkRecognitionSupport;
+                        // fall through and attempt triggerModelDownload directly.
+                        startModelDownloadWithTag(recognizer, resolvedLocaleTags[locale] ?: locale.tag)
+                    }
+                }
+            )
+        }.onFailure {
+            startModelDownloadWithTag(recognizer, resolvedLocaleTags[locale] ?: locale.tag)
+        }
+    }
+
+    private fun startModelDownloadWithTag(recognizer: SpeechRecognizer, languageTag: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+
+        val downloadIntent = buildCleanModelIntent(languageTag)
+        _state.update { it.copy(downloadState = VoiceModelDownloadState.Downloading(progressPercent = null)) }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching {
+                recognizer.triggerModelDownload(
+                    downloadIntent,
+                    mainExecutor,
+                    object : ModelDownloadListener {
+                        override fun onProgress(completedPercent: Int) {
+                            _state.update {
+                                it.copy(
+                                    downloadState = VoiceModelDownloadState.Downloading(
+                                        progressPercent = completedPercent.coerceIn(0, 100)
+                                    )
+                                )
+                            }
+                        }
+
+                        override fun onSuccess() {
+                            _state.update {
+                                it.copy(
+                                    useStandardFallback = false,
+                                    downloadState = VoiceModelDownloadState.Success
+                                )
+                            }
+                        }
+
+                        override fun onScheduled() {
+                            _state.update {
+                                it.copy(downloadState = VoiceModelDownloadState.Scheduled)
+                            }
+                        }
+
+                        override fun onError(error: Int) {
+                            val isNetwork = error == SpeechRecognizer.ERROR_NETWORK ||
+                                error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                                error == SpeechRecognizer.ERROR_SERVER ||
+                                error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
+                            val isUnsupported = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                                error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                            _state.update {
+                                it.copy(
+                                    downloadState = if (isUnsupported) {
+                                        VoiceModelDownloadState.UnsupportedOffline
+                                    } else {
+                                        VoiceModelDownloadState.Error(
+                                            errorCode = error,
+                                            isNetworkError = isNetwork
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                )
+            }.onFailure {
+                _state.update {
+                    it.copy(
+                        downloadState = VoiceModelDownloadState.Error(
+                            errorCode = SpeechRecognizer.ERROR_CLIENT,
+                            isNetworkError = false
+                        )
+                    )
+                }
+            }
+        } else {
+            // Android 13 (API 33) only has 1-arg triggerModelDownload without progress callbacks
+            val triggered = runCatching {
+                recognizer.triggerModelDownload(downloadIntent)
+                true
+            }.getOrDefault(false)
+            _state.update {
+                it.copy(
+                    downloadState = if (triggered) {
+                        VoiceModelDownloadState.Scheduled
+                    } else {
+                        VoiceModelDownloadState.UnsupportedOffline
+                    }
+                )
+            }
+        }
     }
 
     fun destroy() {
         clearFinalizeTimeout()
         isCancelledByUser = true
         lastCapturedPartial = ""
+        destroyRecognizerOnly()
+        _state.update {
+            it.copy(
+                isListening = false,
+                isFinalizing = false,
+                partialText = "",
+                rmsDb = 0f,
+                downloadState = VoiceModelDownloadState.Idle
+            )
+        }
+    }
+
+    private fun destroyRecognizerOnly() {
         runCatching {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
         }
         speechRecognizer = null
-        _state.update {
-            it.copy(isListening = false, isFinalizing = false, partialText = "", rmsDb = 0f)
-        }
     }
 
     private fun clearFinalizeTimeout() {
@@ -206,12 +497,15 @@ class OfflineVoiceInputController(
         finalizeTimeoutRunnable = null
     }
 
-    private fun ensureRecognizer() {
-        if (speechRecognizer != null) return
-
-        val created = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+    private fun ensureRecognizer(forceOnDevice: Boolean = false) {
+        val wantOnDevice = (forceOnDevice || !_state.value.useStandardFallback) &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        ) {
+
+        if (speechRecognizer != null && usingOnDeviceRecognizer == wantOnDevice) return
+        destroyRecognizerOnly()
+
+        val created = if (wantOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             usingOnDeviceRecognizer = true
             runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }.getOrNull()
         } else {
@@ -225,19 +519,40 @@ class OfflineVoiceInputController(
         speechRecognizer = created
     }
 
-    private fun buildRecognizerIntent(locale: VoiceLocale): Intent {
+    private fun buildCleanModelIntent(languageTag: String): Intent {
         return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.tag)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, locale.tag)
-            putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+        }
+    }
+
+    private fun buildRecognizerIntent(locale: VoiceLocale, preferOffline: Boolean): Intent {
+        val languageTag = resolvedLocaleTags[locale] ?: locale.tag
+        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            if (preferOffline) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            }
+        }
+    }
+
+    private fun findMatchingTag(languages: List<String>, locale: VoiceLocale): String? {
+        val exact = languages.firstOrNull { it.equals(locale.tag, ignoreCase = true) }
+        if (exact != null) return exact
+        return languages.firstOrNull { tag ->
+            val lower = tag.lowercase(Locale.US)
+            lower == locale.baseCode || lower.startsWith("${locale.baseCode}-") || lower.startsWith("${locale.baseCode}_")
         }
     }
 
@@ -266,7 +581,6 @@ class OfflineVoiceInputController(
             clearFinalizeTimeout()
             val fallbackPartial = lastCapturedPartial.trim()
                 .ifEmpty { _state.value.partialText.trim() }
-            val currentLocale = _state.value.voiceLocale
             val wasCancelled = isCancelledByUser
 
             lastCapturedPartial = ""
@@ -276,7 +590,6 @@ class OfflineVoiceInputController(
 
             if (wasCancelled) return
 
-            // Preserve captured speech if recognizer ended with timeout/no-match on button release
             if (fallbackPartial.isNotEmpty() &&
                 (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
                     error == SpeechRecognizer.ERROR_NO_MATCH ||
@@ -294,7 +607,6 @@ class OfflineVoiceInputController(
                 SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
                 SpeechRecognizer.ERROR_NETWORK,
                 SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
-                    requestOfflineModelDownload(currentLocale)
                     onError(VoiceErrorType.OFFLINE_PACK_MISSING)
                 }
 
@@ -356,6 +668,19 @@ class OfflineVoiceInputController(
 
         fun openSpeechSettings(context: Context): Boolean {
             val candidates = listOf(
+                // Direct Google Speech Recognition & Synthesis offline pack settings
+                Intent().setComponent(
+                    ComponentName(
+                        "com.google.android.tts",
+                        "com.google.android.apps.speech.tts.googletts.settings.OfflineSpeechRecognitionSettingsActivity"
+                    )
+                ),
+                Intent().setComponent(
+                    ComponentName(
+                        "com.google.android.googlequicksearchbox",
+                        "com.google.android.voicesearch.greco3.languagepack.InstallActivity"
+                    )
+                ),
                 Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
                 Intent("com.android.settings.VOICE_INPUT_SETTINGS"),
                 Intent(Settings.ACTION_INPUT_METHOD_SETTINGS),
@@ -370,6 +695,21 @@ class OfflineVoiceInputController(
                 if (launched) return true
             }
             return false
+        }
+
+        fun openGoogleSpeechPlayStore(context: Context): Boolean {
+            val marketIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("market://details?id=com.google.android.tts")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(marketIntent); true }.getOrDefault(false)) {
+                return true
+            }
+            val webIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://play.google.com/store/apps/details?id=com.google.android.tts")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return runCatching { context.startActivity(webIntent); true }.getOrDefault(false)
         }
     }
 }

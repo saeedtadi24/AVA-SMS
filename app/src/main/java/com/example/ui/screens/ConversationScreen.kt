@@ -205,6 +205,12 @@ fun ConversationScreen(
         }
     }
 
+    LaunchedEffect(showOfflinePackDialog, voiceState.voiceLocale) {
+        if (showOfflinePackDialog) {
+            voiceController.checkOfflineModelSupport(voiceState.voiceLocale)
+        }
+    }
+
     LaunchedEffect(state.initialDraftText) {
         if (state.initialDraftText.isNotBlank() && messageInput.isBlank()) {
             messageInput = state.initialDraftText
@@ -505,21 +511,26 @@ fun ConversationScreen(
     if (showOfflinePackDialog) {
         OfflineVoicePackDialog(
             voiceLocale = voiceState.voiceLocale,
+            downloadState = voiceState.downloadState,
             canAutoDownload = voiceController.canTriggerModelDownload(),
             onAutoDownload = {
-                val triggered = voiceController.requestOfflineModelDownload(voiceState.voiceLocale)
+                voiceController.requestOfflineModelDownload(voiceState.voiceLocale)
+            },
+            onUseStandardRecognizer = {
+                voiceController.enableStandardRecognizerFallback()
                 showOfflinePackDialog = false
-                if (triggered) {
-                    onFeedback(strings.voiceDownloadStarted)
-                } else {
-                    OfflineVoiceInputController.openSpeechSettings(context)
-                }
+                onFeedback(strings.voiceStandardModeEnabled)
             },
             onOpenSettings = {
-                showOfflinePackDialog = false
                 OfflineVoiceInputController.openSpeechSettings(context)
             },
-            onDismiss = { showOfflinePackDialog = false }
+            onOpenGoogleSpeechPlayStore = {
+                OfflineVoiceInputController.openGoogleSpeechPlayStore(context)
+            },
+            onDismiss = {
+                voiceController.resetDownloadState()
+                showOfflinePackDialog = false
+            }
         )
     }
 

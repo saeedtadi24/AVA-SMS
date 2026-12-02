@@ -129,7 +129,19 @@ data class AppStrings(
     val voiceOfflineDialogBody: String,
     val voiceDownloadPackButton: String,
     val voiceDownloadStarted: String,
-    val voiceOpenSpeechSettings: String
+    val voiceOpenSpeechSettings: String,
+    val voiceCheckingSupport: String,
+    val voiceDownloadingPack: String,
+    val voiceDownloadScheduled: String,
+    val voiceDownloadSuccess: String,
+    val voiceDownloadNetworkError: String,
+    val voiceDownloadFailedGeneric: String,
+    val voiceOfflineNotSupportedByDevice: String,
+    val voiceUseStandardRecognizer: String,
+    val voiceStandardModeEnabled: String,
+    val voiceUpdateSpeechServices: String,
+    val voiceStandardBadge: String,
+    val voiceRetryDownload: String
 ) {
     fun categoryLabel(category: SmsCategory): String = when (category) {
         SmsCategory.ALL -> categoryAll
@@ -264,7 +276,19 @@ val FaStrings = AppStrings(
     voiceOfflineDialogBody = "برای تایپ صوتی بدون اینترنت، بسته زبان آفلاین فارسی یا انگلیسی باید روی گوشی نصب باشد. می‌توانید دانلود خودکار را شروع کنید یا از تنظیمات Google Speech بسته زبان را اضافه نمایید.",
     voiceDownloadPackButton = "دانلود خودکار بسته زبان",
     voiceDownloadStarted = "درخواست دانلود بسته زبان آفلاین ارسال شد",
-    voiceOpenSpeechSettings = "باز کردن تنظیمات گفتار"
+    voiceOpenSpeechSettings = "باز کردن تنظیمات گفتار گوشی",
+    voiceCheckingSupport = "در حال بررسی پشتیبانی آفلاین گوشی...",
+    voiceDownloadingPack = "در حال دانلود بسته زبان آفلاین...",
+    voiceDownloadScheduled = "دانلود در صف سیستم قرار گرفت (در پس‌زمینه و معمولاً روی Wi-Fi انجام می‌شود). برای بررسی پیشرفت، تنظیمات گفتار گوشی را باز کنید.",
+    voiceDownloadSuccess = "بسته زبان آفلاین با موفقیت نصب شد! حالا می‌توانید دکمه میکروفون را نگه دارید و صحبت کنید.",
+    voiceDownloadNetworkError = "خطای شبکه هنگام دانلود بسته زبان. اتصال اینترنت (یا فیلترشکن برای سرورهای گوگل) را بررسی کرده و دوباره تلاش کنید.",
+    voiceDownloadFailedGeneric = "سرویس گفتار گوشی دانلود خودکار را انجام نداد (کد خطا: %d). می‌توانید از تنظیمات گفتار گوشی بسته را نصب کنید یا موتور گفتار استاندارد را فعال کنید.",
+    voiceOfflineNotSupportedByDevice = "موتور آفلاین این گوشی بسته قابل دانلود خودکار برای این زبان ارائه نمی‌دهد. می‌توانید موتور گفتار استاندارد گوشی را فعال کنید یا بسته را از تنظیمات Google Speech نصب نمایید.",
+    voiceUseStandardRecognizer = "فعال‌سازی موتور گفتار استاندارد گوشی",
+    voiceStandardModeEnabled = "موتور گفتار استاندارد فعال شد؛ دکمه میکروفون را نگه دارید",
+    voiceUpdateSpeechServices = "نصب/به‌روزرسانی Google Speech",
+    voiceStandardBadge = "استاندارد",
+    voiceRetryDownload = "تلاش مجدد دانلود"
 )
 
 val EnStrings = AppStrings(
@@ -391,7 +415,19 @@ val EnStrings = AppStrings(
     voiceOfflineDialogBody = "To use voice typing completely offline, install the Persian or English offline speech pack on your device. You can start an automatic download or open Android Speech Settings.",
     voiceDownloadPackButton = "Download Offline Pack",
     voiceDownloadStarted = "Offline language pack download requested",
-    voiceOpenSpeechSettings = "Open Speech Settings"
+    voiceOpenSpeechSettings = "Open Speech Settings",
+    voiceCheckingSupport = "Checking device offline speech support...",
+    voiceDownloadingPack = "Downloading offline speech pack...",
+    voiceDownloadScheduled = "Download scheduled in the background (usually waits for Wi-Fi). You can also manage packs in Speech Settings.",
+    voiceDownloadSuccess = "Offline speech pack is ready! Hold the mic button to start dictating.",
+    voiceDownloadNetworkError = "Network error while downloading the speech pack. Check your internet connection and try again.",
+    voiceDownloadFailedGeneric = "Device speech service could not complete auto-download (error %d). Try Speech Settings or switch to standard speech recognition.",
+    voiceOfflineNotSupportedByDevice = "This device's on-device speech engine does not offer an auto-downloadable offline pack for this language. You can switch to standard speech recognition or install packs in Google Speech settings.",
+    voiceUseStandardRecognizer = "Use Standard Speech Recognition",
+    voiceStandardModeEnabled = "Standard speech recognition enabled; hold mic to speak",
+    voiceUpdateSpeechServices = "Update Speech Services by Google",
+    voiceStandardBadge = "Standard",
+    voiceRetryDownload = "Retry Download"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnStrings }
