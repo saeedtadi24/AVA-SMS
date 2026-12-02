@@ -42,7 +42,7 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 voskAndroid = "0.3.75"
 jna = "5.13.0"
-sherpaOnnx = "2.0.3"
+sherpaOnnx = "1.12.28"
 commonsCompress = "1.27.1"
 
 

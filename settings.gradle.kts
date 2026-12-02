@@ -20,9 +20,10 @@ dependencyResolutionManagement {
     google()
     mavenCentral()
     ivy {
-      url = uri("https://github.com/k2-fsa/sherpa-onnx/releases/download")
+      url = uri("https://huggingface.co/csukuangfj2/sherpa-onnx-libs/resolve/main/android/aar")
       patternLayout {
-        artifact("v[revision]/[artifact]-[revision].[ext]")
+        artifact("[artifact]-[revision].[ext]")
+        artifact("[revision]/[artifact]-[revision].[ext]")
       }
       metadataSources {
         artifact()
