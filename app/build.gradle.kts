@@ -68,6 +68,11 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  packaging {
+    jniLibs {
+      pickFirsts += "**/libc++_shared.so"
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -130,6 +135,10 @@ dependencies {
   implementation(libs.jna) {
     artifact { type = "aar" }
   }
+  implementation(libs.sherpa.onnx) {
+    artifact { type = "aar" }
+  }
+  implementation(libs.commons.compress)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

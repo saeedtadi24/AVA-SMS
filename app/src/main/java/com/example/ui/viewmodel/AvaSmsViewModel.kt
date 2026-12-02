@@ -16,12 +16,16 @@ import com.example.model.ScheduledSmsStatus
 import com.example.model.SimInfo
 import com.example.model.SmsCategory
 import com.example.model.SmsMessage
+import com.example.model.TtsEngineType
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
 import com.example.sms.SmsSendException
 import com.example.sms.SmsSendFailureReason
 import com.example.sms.SmsSender
+import com.example.tts.SherpaNeuralTtsEngine
+import com.example.tts.TtsModelManager
+import com.example.tts.TtsModelSpec
 import com.example.util.EnStrings
 import com.example.util.FaStrings
 import com.example.util.PhoneNumberUtilsExt
@@ -78,9 +82,13 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     private val repository = SmsRepository(appContext)
     private val preferencesRepository = PreferencesRepository(appContext)
     private val voiceModelManager = VoiceModelManager.getInstance(appContext)
+    private val ttsModelManager = TtsModelManager.getInstance(appContext)
 
     val voiceModelStates: StateFlow<Map<String, ModelInstallState>> = voiceModelManager.modelStates
     val voiceModelsStorageBytes: StateFlow<Long> = voiceModelManager.totalStorageBytes
+
+    val ttsModelStates: StateFlow<Map<String, ModelInstallState>> = ttsModelManager.modelStates
+    val ttsModelsStorageBytes: StateFlow<Long> = ttsModelManager.totalStorageBytes
 
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferencesFlow
         .stateIn(
@@ -657,12 +665,56 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { preferencesRepository.setDefaultVoiceLocale(locale) }
     }
 
+    fun setTtsEngineType(engine: TtsEngineType) {
+        viewModelScope.launch { preferencesRepository.setTtsEngineType(engine) }
+    }
+
     fun setTtsSpeechRate(rate: Float) {
         viewModelScope.launch { preferencesRepository.setTtsSpeechRate(rate) }
     }
 
     fun setTtsSpeechPitch(pitch: Float) {
         viewModelScope.launch { preferencesRepository.setTtsSpeechPitch(pitch) }
+    }
+
+    fun downloadTtsModel(spec: TtsModelSpec, installedToast: String) {
+        ttsModelManager.downloadModel(spec) {
+            viewModelScope.launch {
+                if (spec.locale == VoiceLocale.PERSIAN) {
+                    preferencesRepository.setActiveTtsPersianModelId(spec.id)
+                } else {
+                    preferencesRepository.setActiveTtsEnglishModelId(spec.id)
+                }
+                if (preferences.value.ttsEngineType == TtsEngineType.ANDROID_SYSTEM) {
+                    preferencesRepository.setTtsEngineType(TtsEngineType.NEURAL_OFFLINE)
+                }
+                _uiEvent.tryEmit(installedToast)
+            }
+        }
+    }
+
+    fun cancelTtsModelDownload(modelId: String) {
+        ttsModelManager.cancelDownload(modelId)
+    }
+
+    fun activateTtsModel(spec: TtsModelSpec, activatedToast: String) {
+        viewModelScope.launch {
+            if (spec.locale == VoiceLocale.PERSIAN) {
+                preferencesRepository.setActiveTtsPersianModelId(spec.id)
+            } else {
+                preferencesRepository.setActiveTtsEnglishModelId(spec.id)
+            }
+            if (preferences.value.ttsEngineType == TtsEngineType.ANDROID_SYSTEM) {
+                preferencesRepository.setTtsEngineType(TtsEngineType.NEURAL_OFFLINE)
+            }
+            _uiEvent.tryEmit(activatedToast)
+        }
+    }
+
+    fun deleteTtsModel(spec: TtsModelSpec, deletedToast: String) {
+        SherpaNeuralTtsEngine.getInstance().evictModel(spec.id)
+        ttsModelManager.deleteModel(spec.id)
+        _uiEvent.tryEmit(deletedToast)
     }
 
     fun downloadVoiceModel(spec: VoiceModelSpec, installedToast: String) {

@@ -100,6 +100,8 @@ import com.example.model.SmsCategory
 import com.example.model.SmsMessage
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
+import com.example.tts.TtsModelCatalog
+import com.example.tts.TtsModelSpec
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.CategoryPickerDialog
 import com.example.ui.components.ContactAvatar
@@ -110,6 +112,7 @@ import com.example.ui.components.OfflineVoicePackDialog
 import com.example.ui.components.ScheduleSmsBottomSheet
 import com.example.ui.components.SimPillBadge
 import com.example.ui.components.TtsLivePlaybackBar
+import com.example.ui.components.TtsMissingNeuralModelDialog
 import com.example.ui.components.TtsMissingVoiceDialog
 import com.example.ui.components.VoiceDictationOverlay
 import com.example.ui.components.VoiceLanguageChip
@@ -136,6 +139,7 @@ fun ConversationScreen(
     state: ActiveConversationUiState,
     preferences: UserPreferences,
     voiceModelStates: Map<String, ModelInstallState>,
+    ttsModelStates: Map<String, ModelInstallState>,
     activeSims: List<SimInfo>,
     selectedSimId: Int,
     showBackButton: Boolean = true,
@@ -153,6 +157,9 @@ fun ConversationScreen(
     onQuickDownloadVoiceModel: (VoiceModelSpec) -> Unit,
     onCancelVoiceModelDownload: (String) -> Unit,
     onSwitchToStandardVoiceEngine: () -> Unit,
+    onQuickDownloadTtsModel: (TtsModelSpec) -> Unit,
+    onCancelTtsModelDownload: (String) -> Unit,
+    onSwitchToSystemTtsEngine: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onTtsSpeechRateChange: (Float) -> Unit,
     onDraftConsumed: () -> Unit,
@@ -174,6 +181,7 @@ fun ConversationScreen(
     var showScheduleSheet by remember { mutableStateOf(false) }
     var showSimDropdown by remember { mutableStateOf(false) }
     var showOfflinePackDialog by remember { mutableStateOf(false) }
+    var missingNeuralTtsLocale by remember { mutableStateOf<VoiceLocale?>(null) }
     var missingTtsVoiceLocale by remember { mutableStateOf<VoiceLocale?>(null) }
     var isVoiceCancelZone by remember { mutableStateOf(false) }
     var selectedMessageForActions by remember { mutableStateOf<SmsMessage?>(null) }
@@ -267,18 +275,18 @@ fun ConversationScreen(
     val ttsController = remember(context) {
         SmsTtsController(
             context = context,
-            initialSpeechRate = preferences.ttsSpeechRate,
-            initialSpeechPitch = preferences.ttsSpeechPitch,
+            initialPreferences = preferences,
             defaultLocale = if (strings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH,
-            onMissingVoicePack = { locale -> missingTtsVoiceLocale = locale },
+            onMissingNeuralModel = { locale -> missingNeuralTtsLocale = locale },
+            onMissingSystemVoicePack = { locale -> missingTtsVoiceLocale = locale },
             onTtsUnavailable = { latestOnFeedback(latestStrings.ttsUnavailable) }
         )
     }
 
     val ttsState by ttsController.state.collectAsStateWithLifecycle()
 
-    LaunchedEffect(preferences.ttsSpeechRate, preferences.ttsSpeechPitch) {
-        ttsController.updateSpeechSettings(preferences.ttsSpeechRate, preferences.ttsSpeechPitch)
+    LaunchedEffect(preferences) {
+        ttsController.updatePreferences(preferences)
     }
 
     LaunchedEffect(state.threadId, state.address) {
@@ -693,6 +701,33 @@ fun ConversationScreen(
                 onFeedback(strings.voiceStandardModeEnabled)
             },
             onDismiss = { showOfflinePackDialog = false }
+        )
+    }
+
+    missingNeuralTtsLocale?.let { missingLocale ->
+        val recModel = remember(missingLocale) { TtsModelCatalog.recommendedForLocale(missingLocale) }
+        val recInstallState = ttsModelStates[recModel.id] ?: ModelInstallState.NotInstalled
+        LaunchedEffect(recInstallState) {
+            if (recInstallState is ModelInstallState.Installed) {
+                missingNeuralTtsLocale = null
+            }
+        }
+        TtsMissingNeuralModelDialog(
+            missingLocale = missingLocale,
+            recommendedModel = recModel,
+            installState = recInstallState,
+            onQuickDownload = { onQuickDownloadTtsModel(recModel) },
+            onCancelDownload = { onCancelTtsModelDownload(recModel.id) },
+            onOpenTtsSettings = {
+                missingNeuralTtsLocale = null
+                onOpenVoiceSettings()
+            },
+            onSwitchToSystemTts = {
+                onSwitchToSystemTtsEngine()
+                missingNeuralTtsLocale = null
+                onFeedback(strings.ttsSystemModeEnabled)
+            },
+            onDismiss = { missingNeuralTtsLocale = null }
         )
     }
 

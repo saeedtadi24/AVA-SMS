@@ -11,9 +11,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
+import com.example.model.TtsEngineType
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
+import com.example.tts.TtsModelCatalog
 import com.example.voice.VoiceModelCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -33,6 +35,9 @@ class PreferencesRepository(private val context: Context) {
         val ACTIVE_PERSIAN_MODEL_ID = stringPreferencesKey("active_persian_model_id")
         val ACTIVE_ENGLISH_MODEL_ID = stringPreferencesKey("active_english_model_id")
         val DEFAULT_VOICE_LOCALE = stringPreferencesKey("default_voice_locale")
+        val TTS_ENGINE_TYPE = stringPreferencesKey("tts_engine_type")
+        val ACTIVE_TTS_PERSIAN_MODEL_ID = stringPreferencesKey("active_tts_persian_model_id")
+        val ACTIVE_TTS_ENGLISH_MODEL_ID = stringPreferencesKey("active_tts_english_model_id")
         val TTS_SPEECH_RATE = floatPreferencesKey("tts_speech_rate")
         val TTS_SPEECH_PITCH = floatPreferencesKey("tts_speech_pitch")
     }
@@ -54,6 +59,10 @@ class PreferencesRepository(private val context: Context) {
             runCatching { VoiceDefaultLocale.valueOf(name) }.getOrDefault(VoiceDefaultLocale.FOLLOW_APP)
         } ?: VoiceDefaultLocale.FOLLOW_APP
 
+        val ttsEngine = prefs[Keys.TTS_ENGINE_TYPE]?.let { name ->
+            runCatching { TtsEngineType.valueOf(name) }.getOrDefault(TtsEngineType.NEURAL_OFFLINE)
+        } ?: TtsEngineType.NEURAL_OFFLINE
+
         UserPreferences(
             language = language,
             themeMode = themeMode,
@@ -65,6 +74,11 @@ class PreferencesRepository(private val context: Context) {
             activeEnglishModelId = prefs[Keys.ACTIVE_ENGLISH_MODEL_ID]
                 ?: VoiceModelCatalog.DEFAULT_ENGLISH_MODEL_ID,
             defaultVoiceLocale = defaultVoiceLocale,
+            ttsEngineType = ttsEngine,
+            activeTtsPersianModelId = prefs[Keys.ACTIVE_TTS_PERSIAN_MODEL_ID]
+                ?: TtsModelCatalog.DEFAULT_PERSIAN_MODEL_ID,
+            activeTtsEnglishModelId = prefs[Keys.ACTIVE_TTS_ENGLISH_MODEL_ID]
+                ?: TtsModelCatalog.DEFAULT_ENGLISH_MODEL_ID,
             ttsSpeechRate = (prefs[Keys.TTS_SPEECH_RATE] ?: 1.0f).coerceIn(0.5f, 2.0f),
             ttsSpeechPitch = (prefs[Keys.TTS_SPEECH_PITCH] ?: 1.0f).coerceIn(0.7f, 1.4f)
         )
@@ -100,6 +114,18 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setDefaultVoiceLocale(locale: VoiceDefaultLocale) {
         context.avaSmsDataStore.edit { it[Keys.DEFAULT_VOICE_LOCALE] = locale.name }
+    }
+
+    suspend fun setTtsEngineType(engine: TtsEngineType) {
+        context.avaSmsDataStore.edit { it[Keys.TTS_ENGINE_TYPE] = engine.name }
+    }
+
+    suspend fun setActiveTtsPersianModelId(modelId: String) {
+        context.avaSmsDataStore.edit { it[Keys.ACTIVE_TTS_PERSIAN_MODEL_ID] = modelId }
+    }
+
+    suspend fun setActiveTtsEnglishModelId(modelId: String) {
+        context.avaSmsDataStore.edit { it[Keys.ACTIVE_TTS_ENGLISH_MODEL_ID] = modelId }
     }
 
     suspend fun setTtsSpeechRate(rate: Float) {

@@ -60,9 +60,11 @@ import com.example.model.AppThemeMode
 import com.example.model.ScheduledSmsItem
 import com.example.model.ScheduledSmsStatus
 import com.example.model.SimInfo
+import com.example.model.TtsEngineType
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
+import com.example.tts.TtsModelSpec
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SimPillBadge
 import com.example.ui.components.TtsSettingsSection
@@ -287,6 +289,8 @@ fun SettingsScreen(
     isDefaultSmsApp: Boolean,
     voiceModelStates: Map<String, ModelInstallState>,
     voiceModelsStorageBytes: Long,
+    ttsModelStates: Map<String, ModelInstallState>,
+    ttsModelsStorageBytes: Long,
     onLanguageChange: (AppLanguage) -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
@@ -297,8 +301,13 @@ fun SettingsScreen(
     onCancelVoiceModelDownload: (String) -> Unit,
     onActivateVoiceModel: (VoiceModelSpec) -> Unit,
     onDeleteVoiceModel: (VoiceModelSpec) -> Unit,
+    onTtsEngineChange: (TtsEngineType) -> Unit,
     onTtsSpeechRateChange: (Float) -> Unit,
     onTtsSpeechPitchChange: (Float) -> Unit,
+    onDownloadTtsModel: (TtsModelSpec) -> Unit,
+    onCancelTtsModelDownload: (String) -> Unit,
+    onActivateTtsModel: (TtsModelSpec) -> Unit,
+    onDeleteTtsModel: (TtsModelSpec) -> Unit,
     onSetDefaultSmsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -384,11 +393,18 @@ fun SettingsScreen(
                 onDeleteModel = onDeleteVoiceModel
             )
 
-            // Offline Voice Playback (TTS) Speed, Pitch & Sample Test Section
+            // Offline Voice Playback (TTS) Engine Selector, Speed/Pitch & Free Neural Voice Models
             TtsSettingsSection(
                 preferences = preferences,
+                ttsModelStates = ttsModelStates,
+                ttsModelsStorageBytes = ttsModelsStorageBytes,
+                onTtsEngineChange = onTtsEngineChange,
                 onSpeechRateChange = onTtsSpeechRateChange,
-                onSpeechPitchChange = onTtsSpeechPitchChange
+                onSpeechPitchChange = onTtsSpeechPitchChange,
+                onDownloadTtsModel = onDownloadTtsModel,
+                onCancelTtsModelDownload = onCancelTtsModelDownload,
+                onActivateTtsModel = onActivateTtsModel,
+                onDeleteTtsModel = onDeleteTtsModel
             )
 
             // Language & Calendar Section

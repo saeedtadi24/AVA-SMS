@@ -52,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.telephony.DefaultSmsHelper
 import com.example.model.ScheduledSmsStatus
 import com.example.model.SmsCategory
+import com.example.model.TtsEngineType
 import com.example.model.VoiceEngineType
 import com.example.ui.components.EmptyStateView
 import com.example.ui.screens.ArchivedScreen
@@ -95,6 +96,8 @@ fun AvaSmsApp(
     val scheduledMessages by viewModel.scheduledMessages.collectAsStateWithLifecycle()
     val voiceModelStates by viewModel.voiceModelStates.collectAsStateWithLifecycle()
     val voiceModelsStorageBytes by viewModel.voiceModelsStorageBytes.collectAsStateWithLifecycle()
+    val ttsModelStates by viewModel.ttsModelStates.collectAsStateWithLifecycle()
+    val ttsModelsStorageBytes by viewModel.ttsModelsStorageBytes.collectAsStateWithLifecycle()
 
     var currentDestination by rememberSaveable { mutableStateOf(MainDestination.INBOX) }
     var showNewMessage by rememberSaveable { mutableStateOf(false) }
@@ -259,6 +262,8 @@ fun AvaSmsApp(
                                 isDefaultSmsApp = isDefaultSmsApp,
                                 voiceModelStates = voiceModelStates,
                                 voiceModelsStorageBytes = voiceModelsStorageBytes,
+                                ttsModelStates = ttsModelStates,
+                                ttsModelsStorageBytes = ttsModelsStorageBytes,
                                 onLanguageChange = viewModel::setLanguage,
                                 onThemeModeChange = viewModel::setThemeMode,
                                 onDynamicColorChange = viewModel::setDynamicColor,
@@ -275,8 +280,19 @@ fun AvaSmsApp(
                                 onDeleteVoiceModel = { spec ->
                                     viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
                                 },
+                                onTtsEngineChange = viewModel::setTtsEngineType,
                                 onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
                                 onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
+                                onDownloadTtsModel = { spec ->
+                                    viewModel.downloadTtsModel(spec, strings.settingsTtsModelInstalledToast)
+                                },
+                                onCancelTtsModelDownload = viewModel::cancelTtsModelDownload,
+                                onActivateTtsModel = { spec ->
+                                    viewModel.activateTtsModel(spec, strings.settingsTtsModelActivatedToast)
+                                },
+                                onDeleteTtsModel = { spec ->
+                                    viewModel.deleteTtsModel(spec, strings.settingsTtsModelDeletedToast)
+                                },
                                 onSetDefaultSmsClick = requestDefaultSms
                             )
                         }
@@ -297,6 +313,7 @@ fun AvaSmsApp(
                                     active = active,
                                     preferences = preferences,
                                     voiceModelStates = voiceModelStates,
+                                    ttsModelStates = ttsModelStates,
                                     activeSims = activeSims,
                                     selectedSimId = selectedSimId,
                                     showBackButton = false,
@@ -366,6 +383,7 @@ fun AvaSmsApp(
                             active = active,
                             preferences = preferences,
                             voiceModelStates = voiceModelStates,
+                            ttsModelStates = ttsModelStates,
                             activeSims = activeSims,
                             selectedSimId = selectedSimId,
                             showBackButton = true,
@@ -431,6 +449,8 @@ fun AvaSmsApp(
                             isDefaultSmsApp = isDefaultSmsApp,
                             voiceModelStates = voiceModelStates,
                             voiceModelsStorageBytes = voiceModelsStorageBytes,
+                            ttsModelStates = ttsModelStates,
+                            ttsModelsStorageBytes = ttsModelsStorageBytes,
                             onLanguageChange = viewModel::setLanguage,
                             onThemeModeChange = viewModel::setThemeMode,
                             onDynamicColorChange = viewModel::setDynamicColor,
@@ -447,8 +467,19 @@ fun AvaSmsApp(
                             onDeleteVoiceModel = { spec ->
                                 viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
                             },
+                            onTtsEngineChange = viewModel::setTtsEngineType,
                             onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
                             onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
+                            onDownloadTtsModel = { spec ->
+                                viewModel.downloadTtsModel(spec, strings.settingsTtsModelInstalledToast)
+                            },
+                            onCancelTtsModelDownload = viewModel::cancelTtsModelDownload,
+                            onActivateTtsModel = { spec ->
+                                viewModel.activateTtsModel(spec, strings.settingsTtsModelActivatedToast)
+                            },
+                            onDeleteTtsModel = { spec ->
+                                viewModel.deleteTtsModel(spec, strings.settingsTtsModelDeletedToast)
+                            },
                             onSetDefaultSmsClick = requestDefaultSms
                         )
                     }
@@ -464,6 +495,7 @@ private fun ConversationPaneHost(
     active: com.example.ui.viewmodel.ActiveConversationUiState,
     preferences: com.example.model.UserPreferences,
     voiceModelStates: Map<String, com.example.voice.ModelInstallState>,
+    ttsModelStates: Map<String, com.example.voice.ModelInstallState>,
     activeSims: List<com.example.model.SimInfo>,
     selectedSimId: Int,
     showBackButton: Boolean,
@@ -479,6 +511,7 @@ private fun ConversationPaneHost(
         state = active,
         preferences = preferences,
         voiceModelStates = voiceModelStates,
+        ttsModelStates = ttsModelStates,
         activeSims = activeSims,
         selectedSimId = selectedSimId,
         showBackButton = showBackButton,
@@ -519,6 +552,13 @@ private fun ConversationPaneHost(
         onCancelVoiceModelDownload = viewModel::cancelVoiceModelDownload,
         onSwitchToStandardVoiceEngine = {
             viewModel.setVoiceEngineType(VoiceEngineType.ANDROID_STANDARD)
+        },
+        onQuickDownloadTtsModel = { spec ->
+            viewModel.downloadTtsModel(spec, strings.settingsTtsModelInstalledToast)
+        },
+        onCancelTtsModelDownload = viewModel::cancelTtsModelDownload,
+        onSwitchToSystemTtsEngine = {
+            viewModel.setTtsEngineType(TtsEngineType.ANDROID_SYSTEM)
         },
         onOpenVoiceSettings = onOpenVoiceSettings,
         onTtsSpeechRateChange = viewModel::setTtsSpeechRate,

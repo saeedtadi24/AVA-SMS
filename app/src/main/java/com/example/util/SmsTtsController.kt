@@ -12,6 +12,12 @@ import android.os.Looper
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.example.model.TtsEngineType
+import com.example.model.UserPreferences
+import com.example.tts.ResolvedTtsModelFiles
+import com.example.tts.SherpaNeuralTtsEngine
+import com.example.tts.TtsModelManager
+import com.example.tts.TtsModelSpec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,32 +30,41 @@ sealed interface TtsPlaybackSource {
     data class Message(val messageId: Long, val isIncoming: Boolean) : TtsPlaybackSource
     data object Draft : TtsPlaybackSource
     data object Sample : TtsPlaybackSource
+    data class ModelPreview(val modelId: String) : TtsPlaybackSource
 }
 
 data class TtsPlaybackState(
     val isReady: Boolean = false,
+    val isSynthesizing: Boolean = false,
     val isSpeaking: Boolean = false,
     val activeSource: TtsPlaybackSource = TtsPlaybackSource.None,
     val previewText: String = "",
     val detectedLocale: VoiceLocale = VoiceLocale.PERSIAN,
+    val usingNeuralEngine: Boolean = true,
+    val activeVoiceNameFa: String = "",
+    val activeVoiceNameEn: String = "",
     val speechRate: Float = 1.0f,
     val speechPitch: Float = 1.0f,
     val progressFraction: Float = 0f,
-    val isPersianVoiceAvailable: Boolean = true,
-    val isEnglishVoiceAvailable: Boolean = true
+    val isSystemPersianAvailable: Boolean = false,
+    val isSystemEnglishAvailable: Boolean = false
 )
 
 /**
- * Offline Android TextToSpeech controller with automatic Persian/English language detection,
- * smart long-message chunking, AudioFocus management, live progress reporting,
- * instant speed/pitch adjustment, and missing voice pack detection.
+ * Unified offline Text-to-Speech controller supporting:
+ * 1) Phone-independent Sherpa-ONNX + Piper VITS Neural Offline models (multiple Persian & English voices)
+ * 2) Smart Hybrid mode (Neural first, automatic Android System TTS fallback)
+ * 3) Android System TTS mode
+ *
+ * Handles automatic Persian/English text detection, URL/OTP normalization, AudioFocus ducking,
+ * live progress tracking, instant speed changes, and missing-model guidance.
  */
 class SmsTtsController(
     context: Context,
-    initialSpeechRate: Float = 1.0f,
-    initialSpeechPitch: Float = 1.0f,
+    initialPreferences: UserPreferences = UserPreferences(),
     private val defaultLocale: VoiceLocale = VoiceLocale.PERSIAN,
-    private val onMissingVoicePack: (VoiceLocale) -> Unit = {},
+    private val onMissingNeuralModel: (VoiceLocale) -> Unit = {},
+    private val onMissingSystemVoicePack: (VoiceLocale) -> Unit = {},
     private val onTtsUnavailable: () -> Unit = {}
 ) {
     private val appContext = context.applicationContext
@@ -57,8 +72,12 @@ class SmsTtsController(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionCounter = AtomicInteger(0)
 
-    private var tts: TextToSpeech? = null
-    private var initFailed: Boolean = false
+    private val ttsModelManager = TtsModelManager.getInstance(appContext)
+    private val neuralEngine = SherpaNeuralTtsEngine.getInstance()
+
+    private var preferences: UserPreferences = initialPreferences
+    private var systemTts: TextToSpeech? = null
+    private var systemInitFailed: Boolean = false
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private var currentSessionId: Int = 0
@@ -66,48 +85,50 @@ class SmsTtsController(
     private var currentRawText: String = ""
     private var currentSource: TtsPlaybackSource = TtsPlaybackSource.None
     private var currentLocale: VoiceLocale = defaultLocale
-    private var pendingSpeakRequest: (() -> Unit)? = null
+    private var currentModelOverride: ResolvedTtsModelFiles? = null
+    private var pendingSystemSpeak: (() -> Unit)? = null
 
     private val _state = MutableStateFlow(
         TtsPlaybackState(
-            speechRate = initialSpeechRate.coerceIn(0.5f, 2.0f),
-            speechPitch = initialSpeechPitch.coerceIn(0.7f, 1.4f),
-            detectedLocale = defaultLocale
+            speechRate = initialPreferences.ttsSpeechRate.coerceIn(0.5f, 2.0f),
+            speechPitch = initialPreferences.ttsSpeechPitch.coerceIn(0.7f, 1.4f),
+            detectedLocale = defaultLocale,
+            usingNeuralEngine = initialPreferences.ttsEngineType != TtsEngineType.ANDROID_SYSTEM
         )
     )
     val state: StateFlow<TtsPlaybackState> = _state.asStateFlow()
 
     init {
-        initEngine()
+        initSystemTtsEngine()
     }
 
-    private fun initEngine() {
-        tts = runCatching {
+    private fun initSystemTtsEngine() {
+        systemTts = runCatching {
             TextToSpeech(appContext) { status ->
                 mainHandler.post {
                     if (status == TextToSpeech.SUCCESS) {
-                        configureEngineAttributes()
-                        refreshVoiceAvailability()
+                        configureSystemTtsAttributes()
+                        refreshSystemVoiceAvailability()
                         _state.update { it.copy(isReady = true) }
-                        pendingSpeakRequest?.let { pending ->
-                            pendingSpeakRequest = null
+                        pendingSystemSpeak?.let { pending ->
+                            pendingSystemSpeak = null
                             pending()
                         }
                     } else {
-                        initFailed = true
+                        systemInitFailed = true
                         _state.update { it.copy(isReady = false) }
-                        pendingSpeakRequest = null
+                        pendingSystemSpeak = null
                     }
                 }
             }
         }.getOrElse {
-            initFailed = true
+            systemInitFailed = true
             null
         }
     }
 
-    private fun configureEngineAttributes() {
-        val engine = tts ?: return
+    private fun configureSystemTtsAttributes() {
+        val engine = systemTts ?: return
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -118,147 +139,320 @@ class SmsTtsController(
 
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                val (sessionId, chunkIdx) = parseUtteranceId(utteranceId) ?: return
+                val (sessionId, chunkIndex) = parseUtteranceId(utteranceId) ?: return
                 mainHandler.post {
                     if (sessionId != currentSessionId) return@post
                     val total = currentChunks.size.coerceAtLeast(1)
-                    val fraction = ((chunkIdx + 0.15f) / total.toFloat()).coerceIn(0.05f, 0.95f)
+                    val progress = ((chunkIndex.toFloat() + 0.15f) / total.toFloat()).coerceIn(0.05f, 0.95f)
                     _state.update {
                         it.copy(
+                            isSynthesizing = false,
                             isSpeaking = true,
-                            progressFraction = fraction
+                            progressFraction = progress
                         )
                     }
                 }
             }
 
             override fun onDone(utteranceId: String?) {
-                val (sessionId, chunkIdx) = parseUtteranceId(utteranceId) ?: return
+                val (sessionId, chunkIndex) = parseUtteranceId(utteranceId) ?: return
                 mainHandler.post {
                     if (sessionId != currentSessionId) return@post
                     val total = currentChunks.size.coerceAtLeast(1)
-                    if (chunkIdx >= total - 1) {
+                    if (chunkIndex >= total - 1) {
                         finishPlaybackState()
                     } else {
-                        val fraction = ((chunkIdx + 1).toFloat() / total.toFloat()).coerceIn(0f, 0.98f)
-                        _state.update { it.copy(progressFraction = fraction) }
+                        val progress = ((chunkIndex + 1).toFloat() / total.toFloat()).coerceIn(0.1f, 0.98f)
+                        _state.update { it.copy(progressFraction = progress) }
                     }
                 }
             }
 
-            @Deprecated("Deprecated in Java")
+            @Deprecated("Deprecated in Android API")
             override fun onError(utteranceId: String?) {
-                handleUtteranceError(utteranceId)
+                handleSystemError(utteranceId)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                handleUtteranceError(utteranceId)
+                handleSystemError(utteranceId)
             }
         })
     }
 
-    private fun handleUtteranceError(utteranceId: String?) {
-        val (sessionId, _) = parseUtteranceId(utteranceId) ?: return
+    private fun handleSystemError(utteranceId: String?) {
+        val parsed = parseUtteranceId(utteranceId)
         mainHandler.post {
-            if (sessionId != currentSessionId) return@post
+            if (parsed != null && parsed.first != currentSessionId) return@post
             finishPlaybackState()
+            onTtsUnavailable()
         }
     }
 
-    fun refreshVoiceAvailability() {
-        val engine = tts ?: return
-        val faAvailable = isLocaleAvailable(engine, Locale("fa", "IR")) ||
-            isLocaleAvailable(engine, Locale("fa"))
-        val enAvailable = isLocaleAvailable(engine, Locale.US) ||
-            isLocaleAvailable(engine, Locale.ENGLISH)
+    fun refreshSystemVoiceAvailability() {
+        val engine = systemTts ?: return
+        val faAvailable = isSystemLocaleAvailable(engine, Locale("fa", "IR")) ||
+            isSystemLocaleAvailable(engine, Locale("fa"))
+        val enAvailable = isSystemLocaleAvailable(engine, Locale.US) ||
+            isSystemLocaleAvailable(engine, Locale.ENGLISH)
         _state.update {
             it.copy(
-                isPersianVoiceAvailable = faAvailable,
-                isEnglishVoiceAvailable = enAvailable
+                isSystemPersianAvailable = faAvailable,
+                isSystemEnglishAvailable = enAvailable
             )
         }
     }
 
-    fun updateSpeechSettings(rate: Float, pitch: Float) {
-        val cleanRate = rate.coerceIn(0.5f, 2.0f)
-        val cleanPitch = pitch.coerceIn(0.7f, 1.4f)
-        val wasSpeaking = _state.value.isSpeaking
-        val rateChanged = kotlin.math.abs(_state.value.speechRate - cleanRate) > 0.01f
-        val pitchChanged = kotlin.math.abs(_state.value.speechPitch - cleanPitch) > 0.01f
+    fun updatePreferences(newPrefs: UserPreferences) {
+        val oldRate = _state.value.speechRate
+        val oldPitch = _state.value.speechPitch
+        val clampedRate = newPrefs.ttsSpeechRate.coerceIn(0.5f, 2.0f)
+        val clampedPitch = newPrefs.ttsSpeechPitch.coerceIn(0.7f, 1.4f)
+        val rateOrPitchChanged = kotlin.math.abs(oldRate - clampedRate) > 0.01f ||
+            kotlin.math.abs(oldPitch - clampedPitch) > 0.01f
 
-        _state.update { it.copy(speechRate = cleanRate, speechPitch = cleanPitch) }
-        tts?.let { engine ->
-            runCatching { engine.setSpeechRate(cleanRate) }
-            runCatching { engine.setPitch(cleanPitch) }
+        preferences = newPrefs
+        _state.update {
+            it.copy(
+                speechRate = clampedRate,
+                speechPitch = clampedPitch
+            )
+        }
+        systemTts?.let { engine ->
+            runCatching { engine.setSpeechRate(clampedRate) }
+            runCatching { engine.setPitch(clampedPitch) }
         }
 
-        if (wasSpeaking && (rateChanged || pitchChanged) && currentRawText.isNotBlank()) {
-            speakInternal(
-                rawText = currentRawText,
-                source = currentSource,
-                localeOverride = currentLocale
-            )
+        // If actively speaking and user tapped quick speed preset, smoothly restart with new speed
+        if (rateOrPitchChanged && (_state.value.isSpeaking || _state.value.isSynthesizing) && currentRawText.isNotBlank()) {
+            val replayText = currentRawText
+            val replaySource = currentSource
+            val replayLocale = currentLocale
+            val replayOverride = currentModelOverride
+            speak(replayText, replaySource, replayLocale, replayOverride)
         }
     }
 
     fun toggleMessage(messageId: Long, text: String, isIncoming: Boolean) {
-        val active = _state.value.activeSource
-        if (_state.value.isSpeaking && active is TtsPlaybackSource.Message && active.messageId == messageId) {
+        val targetSource = TtsPlaybackSource.Message(messageId, isIncoming)
+        if ((_state.value.isSpeaking || _state.value.isSynthesizing) && _state.value.activeSource == targetSource) {
             stop()
             return
         }
-        speak(text = text, source = TtsPlaybackSource.Message(messageId, isIncoming))
+        speak(text = text, source = targetSource, localeOverride = null, modelOverride = null)
     }
 
-    fun toggleDraft(text: String) {
-        if (_state.value.isSpeaking && _state.value.activeSource is TtsPlaybackSource.Draft) {
+    fun toggleDraft(draftText: String) {
+        if ((_state.value.isSpeaking || _state.value.isSynthesizing) && _state.value.activeSource is TtsPlaybackSource.Draft) {
             stop()
             return
         }
-        speak(text = text, source = TtsPlaybackSource.Draft)
+        if (draftText.isBlank()) return
+        speak(text = draftText, source = TtsPlaybackSource.Draft, localeOverride = null, modelOverride = null)
     }
 
-    fun speakSample(text: String, locale: VoiceLocale) {
-        speak(text = text, source = TtsPlaybackSource.Sample, localeOverride = locale)
+    fun speakSample(sampleText: String, locale: VoiceLocale) {
+        if ((_state.value.isSpeaking || _state.value.isSynthesizing) &&
+            _state.value.activeSource is TtsPlaybackSource.Sample &&
+            _state.value.detectedLocale == locale
+        ) {
+            stop()
+            return
+        }
+        speak(text = sampleText, source = TtsPlaybackSource.Sample, localeOverride = locale, modelOverride = null)
     }
 
-    fun speak(
+    fun previewSpecificNeuralModel(spec: TtsModelSpec, sampleText: String) {
+        val source = TtsPlaybackSource.ModelPreview(spec.id)
+        if ((_state.value.isSpeaking || _state.value.isSynthesizing) && _state.value.activeSource == source) {
+            stop()
+            return
+        }
+        val resolved = ttsModelManager.resolveInstalledModel(spec.id) ?: run {
+            onMissingNeuralModel(spec.locale)
+            return
+        }
+        speak(text = sampleText, source = source, localeOverride = spec.locale, modelOverride = resolved)
+    }
+
+    private fun speak(
         text: String,
         source: TtsPlaybackSource,
-        localeOverride: VoiceLocale? = null
+        localeOverride: VoiceLocale?,
+        modelOverride: ResolvedTtsModelFiles?
     ) {
         val clean = text.trim()
         if (clean.isEmpty()) return
 
-        if (initFailed) {
-            onTtsUnavailable()
+        val targetLocale = localeOverride ?: detectLocale(clean, defaultLocale)
+
+        // Direct preview of a specific neural voice card always uses Sherpa-ONNX
+        if (modelOverride != null) {
+            speakWithNeuralEngine(clean, source, targetLocale, modelOverride)
             return
         }
 
-        if (!_state.value.isReady || tts == null) {
-            pendingSpeakRequest = { speakInternal(clean, source, localeOverride) }
-            return
+        val preferredModelId = if (targetLocale == VoiceLocale.PERSIAN) {
+            preferences.activeTtsPersianModelId
+        } else {
+            preferences.activeTtsEnglishModelId
         }
 
-        speakInternal(clean, source, localeOverride)
+        when (preferences.ttsEngineType) {
+            TtsEngineType.NEURAL_OFFLINE -> {
+                val resolved = ttsModelManager.findBestInstalledModelForLocale(targetLocale, preferredModelId)
+                if (resolved != null) {
+                    speakWithNeuralEngine(clean, source, targetLocale, resolved)
+                } else {
+                    stop()
+                    onMissingNeuralModel(targetLocale)
+                }
+            }
+
+            TtsEngineType.AUTO_HYBRID -> {
+                val resolved = ttsModelManager.findBestInstalledModelForLocale(targetLocale, preferredModelId)
+                if (resolved != null) {
+                    speakWithNeuralEngine(clean, source, targetLocale, resolved)
+                } else {
+                    // Fallback to Android system TTS if available for this locale, else prompt neural download
+                    val engine = systemTts
+                    val sysSupported = engine != null && _state.value.isReady && (
+                        if (targetLocale == VoiceLocale.PERSIAN) {
+                            isSystemLocaleAvailable(engine, Locale("fa", "IR")) ||
+                                isSystemLocaleAvailable(engine, Locale("fa"))
+                        } else {
+                            isSystemLocaleAvailable(engine, Locale.US) ||
+                                isSystemLocaleAvailable(engine, Locale.ENGLISH)
+                        }
+                    )
+                    if (sysSupported) {
+                        speakWithSystemEngine(clean, source, targetLocale)
+                    } else {
+                        stop()
+                        onMissingNeuralModel(targetLocale)
+                    }
+                }
+            }
+
+            TtsEngineType.ANDROID_SYSTEM -> {
+                speakWithSystemEngine(clean, source, targetLocale)
+            }
+        }
     }
 
-    private fun speakInternal(
+    private fun speakWithNeuralEngine(
         rawText: String,
         source: TtsPlaybackSource,
-        localeOverride: VoiceLocale?
+        targetLocale: VoiceLocale,
+        modelFiles: ResolvedTtsModelFiles
     ) {
-        val engine = tts ?: run {
+        // Stop any system TTS first
+        pendingSystemSpeak = null
+        runCatching { systemTts?.stop() }
+
+        val sanitized = sanitizeForSpeech(rawText, targetLocale)
+        if (sanitized.isBlank()) {
+            stop()
+            return
+        }
+
+        val chunks = splitIntoSpeechChunks(sanitized, maxChunkLength = 220)
+        if (chunks.isEmpty()) {
+            stop()
+            return
+        }
+
+        requestAudioFocus()
+        val sessionId = sessionCounter.incrementAndGet()
+        currentSessionId = sessionId
+        currentChunks = chunks
+        currentRawText = rawText
+        currentSource = source
+        currentLocale = targetLocale
+        currentModelOverride = modelFiles
+
+        _state.update {
+            it.copy(
+                isSynthesizing = true,
+                isSpeaking = true,
+                activeSource = source,
+                previewText = rawText.replace('\n', ' ').trim(),
+                detectedLocale = targetLocale,
+                usingNeuralEngine = true,
+                activeVoiceNameFa = modelFiles.spec.shortVoiceNameFa,
+                activeVoiceNameEn = modelFiles.spec.shortVoiceNameEn,
+                progressFraction = 0.05f
+            )
+        }
+
+        neuralEngine.speak(
+            modelFiles = modelFiles,
+            chunks = chunks,
+            locale = targetLocale,
+            speechRate = _state.value.speechRate,
+            speechPitch = _state.value.speechPitch,
+            onSynthesizing = {
+                mainHandler.post {
+                    if (sessionId != currentSessionId) return@post
+                    _state.update { it.copy(isSynthesizing = true, isSpeaking = true) }
+                }
+            },
+            onPlaybackStarted = {
+                mainHandler.post {
+                    if (sessionId != currentSessionId) return@post
+                    _state.update {
+                        it.copy(
+                            isSynthesizing = false,
+                            isSpeaking = true,
+                            progressFraction = maxOf(it.progressFraction, 0.12f)
+                        )
+                    }
+                }
+            },
+            onProgress = { fraction ->
+                mainHandler.post {
+                    if (sessionId != currentSessionId) return@post
+                    _state.update { it.copy(progressFraction = fraction) }
+                }
+            },
+            onCompleted = {
+                mainHandler.post {
+                    if (sessionId != currentSessionId) return@post
+                    finishPlaybackState()
+                }
+            },
+            onError = {
+                mainHandler.post {
+                    if (sessionId != currentSessionId) return@post
+                    finishPlaybackState()
+                    onTtsUnavailable()
+                }
+            }
+        )
+    }
+
+    private fun speakWithSystemEngine(
+        rawText: String,
+        source: TtsPlaybackSource,
+        targetLocale: VoiceLocale
+    ) {
+        neuralEngine.stop()
+
+        if (systemInitFailed) {
             onTtsUnavailable()
             return
         }
 
-        val targetLocale = localeOverride ?: detectLocale(rawText, defaultLocale)
-        val langResult = applyLanguage(engine, targetLocale)
+        val engine = systemTts
+        if (!_state.value.isReady || engine == null) {
+            pendingSystemSpeak = { speakWithSystemEngine(rawText, source, targetLocale) }
+            return
+        }
+
+        val langResult = applySystemLanguage(engine, targetLocale)
         if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            refreshVoiceAvailability()
+            refreshSystemVoiceAvailability()
             stop()
-            onMissingVoicePack(targetLocale)
+            onMissingSystemVoicePack(targetLocale)
             return
         }
 
@@ -284,16 +478,21 @@ class SmsTtsController(
         currentRawText = rawText
         currentSource = source
         currentLocale = targetLocale
+        currentModelOverride = null
 
         runCatching { engine.setSpeechRate(_state.value.speechRate) }
         runCatching { engine.setPitch(_state.value.speechPitch) }
 
         _state.update {
             it.copy(
+                isSynthesizing = false,
                 isSpeaking = true,
                 activeSource = source,
                 previewText = rawText.replace('\n', ' ').trim(),
                 detectedLocale = targetLocale,
+                usingNeuralEngine = false,
+                activeVoiceNameFa = "سیستم",
+                activeVoiceNameEn = "System",
                 progressFraction = 0.05f
             )
         }
@@ -314,16 +513,17 @@ class SmsTtsController(
     }
 
     fun stop() {
-        pendingSpeakRequest = null
+        pendingSystemSpeak = null
         currentSessionId = sessionCounter.incrementAndGet()
-        runCatching { tts?.stop() }
+        neuralEngine.stop()
+        runCatching { systemTts?.stop() }
         finishPlaybackState()
     }
 
     fun destroy() {
         stop()
-        runCatching { tts?.shutdown() }
-        tts = null
+        runCatching { systemTts?.shutdown() }
+        systemTts = null
     }
 
     private fun finishPlaybackState() {
@@ -331,8 +531,10 @@ class SmsTtsController(
         currentChunks = emptyList()
         currentRawText = ""
         currentSource = TtsPlaybackSource.None
+        currentModelOverride = null
         _state.update {
             it.copy(
+                isSynthesizing = false,
                 isSpeaking = false,
                 activeSource = TtsPlaybackSource.None,
                 previewText = "",
@@ -341,7 +543,7 @@ class SmsTtsController(
         }
     }
 
-    private fun applyLanguage(engine: TextToSpeech, locale: VoiceLocale): Int {
+    private fun applySystemLanguage(engine: TextToSpeech, locale: VoiceLocale): Int {
         return if (locale == VoiceLocale.PERSIAN) {
             val faIr = runCatching { engine.setLanguage(Locale("fa", "IR")) }
                 .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
@@ -363,7 +565,7 @@ class SmsTtsController(
         }
     }
 
-    private fun isLocaleAvailable(engine: TextToSpeech, locale: Locale): Boolean {
+    private fun isSystemLocaleAvailable(engine: TextToSpeech, locale: Locale): Boolean {
         val code = runCatching { engine.isLanguageAvailable(locale) }
             .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
         return code == TextToSpeech.LANG_AVAILABLE ||

@@ -19,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,14 +31,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,11 +64,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.tts.TtsModelSpec
 import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.TtsPlaybackSource
 import com.example.util.TtsPlaybackState
 import com.example.util.VoiceLocale
+import com.example.voice.ModelDownloadError
+import com.example.voice.ModelInstallState
 import java.util.Locale
 
 @Composable
@@ -72,7 +82,9 @@ fun TtsLivePlaybackBar(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
-    val visible = state.isSpeaking && state.activeSource !is TtsPlaybackSource.Sample
+    val visible = (state.isSpeaking || state.isSynthesizing) &&
+        state.activeSource !is TtsPlaybackSource.Sample &&
+        state.activeSource !is TtsPlaybackSource.ModelPreview
 
     val sourceLabel = when (val src = state.activeSource) {
         is TtsPlaybackSource.Message -> if (src.isIncoming) strings.ttsSourceIncoming else strings.ttsSourceSent
@@ -81,6 +93,12 @@ fun TtsLivePlaybackBar(
     }
     val langLabel = if (state.detectedLocale == VoiceLocale.PERSIAN) strings.voiceLangFa else "EN"
     val speedLabel = formatSpeedTag(state.speechRate, strings.isPersian)
+    val voiceName = if (strings.isPersian) state.activeVoiceNameFa else state.activeVoiceNameEn
+    val engineTag = if (state.usingNeuralEngine) {
+        if (voiceName.isNotBlank()) "${strings.ttsBadgeNeural} • $voiceName" else strings.ttsBadgeNeural
+    } else {
+        strings.ttsBadgeSystem
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -109,15 +127,26 @@ fun TtsLivePlaybackBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    TtsEqualizerBars()
+                    if (state.isSynthesizing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        TtsEqualizerBars()
+                    }
 
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = sourceLabel,
+                                text = if (state.isSynthesizing) strings.ttsSynthesizing else sourceLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -126,13 +155,26 @@ fun TtsLivePlaybackBar(
                             )
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = engineTag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.secondaryContainer
                             ) {
                                 Text(
                                     text = langLabel,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                 )
                             }
@@ -149,7 +191,6 @@ fun TtsLivePlaybackBar(
                         }
                     }
 
-                    // Quick Speed Cycle Pill
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer,
@@ -159,7 +200,7 @@ fun TtsLivePlaybackBar(
                             .testTag("tts_speed_cycle_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -178,31 +219,43 @@ fun TtsLivePlaybackBar(
                         }
                     }
 
-                    // Stop Button (48dp touch target)
                     IconButton(
                         onClick = onStop,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f))
+                            .background(MaterialTheme.colorScheme.errorContainer)
                             .testTag("tts_stop_button")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Stop,
                             contentDescription = strings.ttsStopSpeaking,
                             tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                LinearProgressIndicator(
-                    progress = { state.progressFraction.coerceIn(0.05f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                )
+                if (state.isSynthesizing) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { state.progressFraction.coerceIn(0.05f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    )
+                }
             }
         }
     }
@@ -212,8 +265,8 @@ fun TtsLivePlaybackBar(
 private fun TtsEqualizerBars() {
     val infinite = rememberInfiniteTransition(label = "ttsEq")
     val anim by infinite.animateFloat(
-        initialValue = 0.2f,
-        targetValue = 1f,
+        initialValue = 0.25f,
+        targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 480, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -221,6 +274,7 @@ private fun TtsEqualizerBars() {
         label = "ttsEqPulse"
     )
     val weights = listOf(0.55f, 1.0f, 0.72f, 0.9f)
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.5.dp),
@@ -338,6 +392,225 @@ fun MessageBubbleSpeakButton(
             modifier = Modifier.size(16.dp)
         )
     }
+}
+
+/**
+ * Shown in ConversationScreen when the user tries to speak a Persian/English message using
+ * the Built-in Neural Offline engine (or Hybrid without system support) before downloading
+ * a free Piper VITS neural voice model. Offers 1-tap quick download with live progress,
+ * full Settings model browser, or fallback to Android System TTS.
+ */
+@Composable
+fun TtsMissingNeuralModelDialog(
+    missingLocale: VoiceLocale,
+    recommendedModel: TtsModelSpec,
+    installState: ModelInstallState,
+    onQuickDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onOpenTtsSettings: () -> Unit,
+    onSwitchToSystemTts: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val langLabel = if (missingLocale == VoiceLocale.PERSIAN) strings.voiceLangFa else "English"
+    val bodyText = if (missingLocale == VoiceLocale.PERSIAN) {
+        strings.ttsNeuralMissingBodyFa
+    } else {
+        strings.ttsNeuralMissingBodyEn
+    }
+    val modelName = if (strings.isPersian) recommendedModel.nameFa else recommendedModel.nameEn
+    val sizeText = PhoneNumberUtilsExt.localizeDigits("${recommendedModel.sizeMb} MB", strings.isPersian)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.GraphicEq,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(text = "${strings.ttsNeuralMissingTitle} ($langLabel)")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = bodyText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = modelName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        when (installState) {
+                            is ModelInstallState.Downloading -> {
+                                val pct = PhoneNumberUtilsExt.localizeDigits("${installState.percent}%", strings.isPersian)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${strings.settingsVoiceDownloadFree}... ($pct)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    TextButton(
+                                        onClick = onCancelDownload,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = strings.cancel,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(strings.cancel, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (installState.percent / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                )
+                            }
+
+                            is ModelInstallState.Extracting -> {
+                                val pct = PhoneNumberUtilsExt.localizeDigits("${installState.percent}%", strings.isPersian)
+                                Text(
+                                    text = "${strings.settingsVoiceExtracting} ($pct)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                LinearProgressIndicator(
+                                    progress = { (installState.percent / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                )
+                            }
+
+                            is ModelInstallState.Error -> {
+                                val errMsg = when (installState.reason) {
+                                    ModelDownloadError.NO_INTERNET -> strings.settingsVoiceErrNoInternet
+                                    ModelDownloadError.HTTP_ERROR -> strings.settingsVoiceErrServer
+                                    ModelDownloadError.STORAGE_ERROR -> strings.settingsVoiceErrStorage
+                                    ModelDownloadError.EXTRACTION_ERROR -> strings.settingsVoiceErrExtract
+                                    ModelDownloadError.UNKNOWN -> strings.settingsVoiceErrUnknown
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = errMsg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                Button(
+                                    onClick = onQuickDownload,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("tts_neural_retry_download_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(strings.voiceRetryDownload)
+                                }
+                            }
+
+                            else -> {
+                                Button(
+                                    onClick = onQuickDownload,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("tts_neural_quick_download_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("${strings.ttsNeuralQuickDownload} ($sizeText)")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                FilledTonalButton(
+                    onClick = onOpenTtsSettings,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tts_neural_open_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(strings.ttsNeuralOpenSettings)
+                }
+
+                OutlinedButton(
+                    onClick = onSwitchToSystemTts,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tts_switch_to_system_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.RecordVoiceOver,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(strings.ttsSwitchToSystem)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancel)
+            }
+        }
+    )
 }
 
 @Composable
