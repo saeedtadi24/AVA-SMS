@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Cancel
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SimCard
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
@@ -101,10 +103,14 @@ import com.example.model.VoiceDefaultLocale
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.CategoryPickerDialog
 import com.example.ui.components.ContactAvatar
+import com.example.ui.components.DraftTtsPreviewChip
 import com.example.ui.components.HoldToTalkMicButton
+import com.example.ui.components.MessageBubbleSpeakButton
 import com.example.ui.components.OfflineVoicePackDialog
 import com.example.ui.components.ScheduleSmsBottomSheet
 import com.example.ui.components.SimPillBadge
+import com.example.ui.components.TtsLivePlaybackBar
+import com.example.ui.components.TtsMissingVoiceDialog
 import com.example.ui.components.VoiceDictationOverlay
 import com.example.ui.components.VoiceLanguageChip
 import com.example.ui.theme.Sim1Accent
@@ -115,6 +121,8 @@ import com.example.util.LocalAppStrings
 import com.example.util.OfflineVoiceInputController
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.SmsClassifier
+import com.example.util.SmsTtsController
+import com.example.util.TtsPlaybackSource
 import com.example.util.VoiceErrorType
 import com.example.util.VoiceInputState
 import com.example.util.VoiceLocale
@@ -146,6 +154,7 @@ fun ConversationScreen(
     onCancelVoiceModelDownload: (String) -> Unit,
     onSwitchToStandardVoiceEngine: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
+    onTtsSpeechRateChange: (Float) -> Unit,
     onDraftConsumed: () -> Unit,
     onFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -165,6 +174,7 @@ fun ConversationScreen(
     var showScheduleSheet by remember { mutableStateOf(false) }
     var showSimDropdown by remember { mutableStateOf(false) }
     var showOfflinePackDialog by remember { mutableStateOf(false) }
+    var missingTtsVoiceLocale by remember { mutableStateOf<VoiceLocale?>(null) }
     var isVoiceCancelZone by remember { mutableStateOf(false) }
     var selectedMessageForActions by remember { mutableStateOf<SmsMessage?>(null) }
 
@@ -251,6 +261,33 @@ fun ConversationScreen(
     DisposableEffect(voiceController) {
         onDispose {
             voiceController.destroy()
+        }
+    }
+
+    val ttsController = remember(context) {
+        SmsTtsController(
+            context = context,
+            initialSpeechRate = preferences.ttsSpeechRate,
+            initialSpeechPitch = preferences.ttsSpeechPitch,
+            defaultLocale = if (strings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH,
+            onMissingVoicePack = { locale -> missingTtsVoiceLocale = locale },
+            onTtsUnavailable = { latestOnFeedback(latestStrings.ttsUnavailable) }
+        )
+    }
+
+    val ttsState by ttsController.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(preferences.ttsSpeechRate, preferences.ttsSpeechPitch) {
+        ttsController.updateSpeechSettings(preferences.ttsSpeechRate, preferences.ttsSpeechPitch)
+    }
+
+    LaunchedEffect(state.threadId, state.address) {
+        ttsController.stop()
+    }
+
+    DisposableEffect(ttsController) {
+        onDispose {
+            ttsController.destroy()
         }
     }
 
@@ -454,10 +491,21 @@ fun ConversationScreen(
 
                     val msgSim = if (activeSims.size > 1) simsById[message.subscriptionId] else null
                     val isUnreadHighlight = message.id in state.unreadMessageIds
+                    val isSpeakingThis = ttsState.isSpeaking &&
+                        (ttsState.activeSource as? TtsPlaybackSource.Message)?.messageId == message.id
                     MessageBubbleRow(
                         message = message,
                         simInfo = msgSim,
                         isUnreadHighlight = isUnreadHighlight,
+                        isSpeakingThis = isSpeakingThis,
+                        onToggleSpeak = {
+                            voiceController.cancelListening()
+                            ttsController.toggleMessage(
+                                messageId = message.id,
+                                text = message.body,
+                                isIncoming = message.isIncoming
+                            )
+                        },
                         onCopyOtp = { otp ->
                             clipboard.setText(AnnotatedString(otp))
                             onFeedback("${strings.codeCopied}: $otp")
@@ -476,6 +524,16 @@ fun ConversationScreen(
                 )
             }
 
+            // Live TTS Voice Playback Bar (stop + quick speed cycle + progress)
+            TtsLivePlaybackBar(
+                state = ttsState,
+                onCycleSpeed = {
+                    val nextRate = SmsTtsController.nextSpeedPreset(ttsState.speechRate)
+                    onTtsSpeechRateChange(nextRate)
+                },
+                onStop = { ttsController.stop() }
+            )
+
             // Live Offline Voice Dictation Overlay
             VoiceDictationOverlay(
                 state = voiceState,
@@ -483,10 +541,17 @@ fun ConversationScreen(
                 onToggleLocale = { voiceController.toggleVoiceLocale() }
             )
 
-            // Message Composer with Dual-SIM Picker + Offline Hold-to-Talk Voice + Schedule + Length Counter
+            val isSpeakingDraft = ttsState.isSpeaking && ttsState.activeSource is TtsPlaybackSource.Draft
+
+            // Message Composer with Dual-SIM Picker + Draft TTS Preview + Offline Hold-to-Talk Voice + Schedule + Length Counter
             MessageComposerBar(
                 text = messageInput,
-                onTextChange = { messageInput = it },
+                onTextChange = { updated ->
+                    if (ttsState.activeSource is TtsPlaybackSource.Draft && ttsState.isSpeaking) {
+                        ttsController.stop()
+                    }
+                    messageInput = updated
+                },
                 activeSims = activeSims,
                 currentSim = currentSim,
                 showSimDropdown = showSimDropdown,
@@ -495,6 +560,11 @@ fun ConversationScreen(
                     onSelectSim(it)
                     showSimDropdown = false
                 },
+                isSpeakingDraft = isSpeakingDraft,
+                onToggleDraftSpeak = {
+                    voiceController.cancelListening()
+                    ttsController.toggleDraft(messageInput)
+                },
                 voiceState = voiceState,
                 isVoiceCancelZone = isVoiceCancelZone,
                 hasMicPermission = hasMicPermission,
@@ -502,7 +572,10 @@ fun ConversationScreen(
                     micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 },
                 onToggleVoiceLocale = { voiceController.toggleVoiceLocale() },
-                onVoiceHoldStart = { voiceController.startListening() },
+                onVoiceHoldStart = {
+                    ttsController.stop()
+                    voiceController.startListening()
+                },
                 onVoiceCancelZoneChange = { isVoiceCancelZone = it },
                 onVoiceHoldRelease = { voiceController.stopListening() },
                 onVoiceHoldCancel = {
@@ -522,6 +595,7 @@ fun ConversationScreen(
                     val body = messageInput.trim()
                     if (body.isNotEmpty()) {
                         voiceController.cancelListening()
+                        ttsController.stop()
                         val grantedNow = ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.SEND_SMS
@@ -576,6 +650,7 @@ fun ConversationScreen(
             onScheduleConfirmed = { triggerAtMillis ->
                 val body = messageInput.trim()
                 if (body.isNotEmpty()) {
+                    ttsController.stop()
                     onScheduleMessage(body, triggerAtMillis)
                     messageInput = ""
                 }
@@ -621,7 +696,28 @@ fun ConversationScreen(
         )
     }
 
+    missingTtsVoiceLocale?.let { missingLocale ->
+        TtsMissingVoiceDialog(
+            missingLocale = missingLocale,
+            onInstallTtsData = {
+                missingTtsVoiceLocale = null
+                SmsTtsController.openInstallTtsData(context)
+            },
+            onOpenTtsSettings = {
+                missingTtsVoiceLocale = null
+                SmsTtsController.openTtsSettings(context)
+            },
+            onOpenGoogleSpeechStore = {
+                missingTtsVoiceLocale = null
+                OfflineVoiceInputController.openGoogleSpeechPlayStore(context)
+            },
+            onDismiss = { missingTtsVoiceLocale = null }
+        )
+    }
+
     selectedMessageForActions?.let { msg ->
+        val isSpeakingSelected = ttsState.isSpeaking &&
+            (ttsState.activeSource as? TtsPlaybackSource.Message)?.messageId == msg.id
         AlertDialog(
             onDismissRequest = { selectedMessageForActions = null },
             title = { Text(JalaliCalendar.formatFullDateTime(msg.dateMillis, strings.isPersian)) },
@@ -660,6 +756,35 @@ fun ConversationScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                voiceController.cancelListening()
+                                ttsController.toggleMessage(
+                                    messageId = msg.id,
+                                    text = msg.body,
+                                    isIncoming = msg.isIncoming
+                                )
+                                selectedMessageForActions = null
+                            }
+                            .padding(12.dp)
+                            .testTag("message_dialog_tts_action"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSpeakingSelected) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (isSpeakingSelected) strings.ttsStopSpeaking else strings.ttsSpeakMessage,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                     Row(
                         modifier = Modifier
@@ -794,6 +919,8 @@ private fun MessageBubbleRow(
     message: SmsMessage,
     simInfo: SimInfo?,
     isUnreadHighlight: Boolean = false,
+    isSpeakingThis: Boolean = false,
+    onToggleSpeak: () -> Unit = {},
     onCopyOtp: (String) -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -812,10 +939,11 @@ private fun MessageBubbleRow(
         isIncoming -> MaterialTheme.colorScheme.surfaceContainerHigh
         else -> MaterialTheme.colorScheme.primary
     }
-    val bubbleBorder = if (highlightUnread) {
-        BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
-    } else {
-        null
+    val bubbleBorder = when {
+        isSpeakingThis && isIncoming -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        isSpeakingThis -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.tertiaryContainer)
+        highlightUnread -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+        else -> null
     }
     val textColor = when {
         highlightUnread -> MaterialTheme.colorScheme.onSurface
@@ -892,9 +1020,16 @@ private fun MessageBubbleRow(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.align(Alignment.End)
                 ) {
+                    MessageBubbleSpeakButton(
+                        messageId = message.id,
+                        isSpeakingThis = isSpeakingThis,
+                        isIncoming = isIncoming,
+                        baseTint = textColor.copy(alpha = 0.8f),
+                        onClick = onToggleSpeak
+                    )
                     if (simInfo != null) {
                         SimPillBadge(simInfo = simInfo, compact = true)
                     }
@@ -1002,6 +1137,8 @@ private fun MessageComposerBar(
     showSimDropdown: Boolean,
     onToggleSimDropdown: (Boolean) -> Unit,
     onSelectSim: (Int) -> Unit,
+    isSpeakingDraft: Boolean,
+    onToggleDraftSpeak: () -> Unit,
     voiceState: VoiceInputState,
     isVoiceCancelZone: Boolean,
     hasMicPermission: Boolean,
@@ -1110,6 +1247,13 @@ private fun MessageComposerBar(
                         voiceLocale = voiceState.voiceLocale,
                         onToggle = onToggleVoiceLocale
                     )
+
+                    if (text.isNotBlank()) {
+                        DraftTtsPreviewChip(
+                            isSpeakingDraft = isSpeakingDraft,
+                            onClick = onToggleDraftSpeak
+                        )
+                    }
                 }
 
                 if (text.isNotEmpty()) {

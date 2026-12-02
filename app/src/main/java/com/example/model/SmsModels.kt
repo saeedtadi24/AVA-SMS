@@ -112,7 +112,9 @@ data class UserPreferences(
     val voiceEngineType: VoiceEngineType = VoiceEngineType.VOSK_OFFLINE,
     val activePersianModelId: String = "vosk-model-small-fa-0.42",
     val activeEnglishModelId: String = "vosk-model-small-en-us-0.15",
-    val defaultVoiceLocale: VoiceDefaultLocale = VoiceDefaultLocale.FOLLOW_APP
+    val defaultVoiceLocale: VoiceDefaultLocale = VoiceDefaultLocale.FOLLOW_APP,
+    val ttsSpeechRate: Float = 1.0f,
+    val ttsSpeechPitch: Float = 1.0f
 )
 
 enum class ScheduledSmsStatus {

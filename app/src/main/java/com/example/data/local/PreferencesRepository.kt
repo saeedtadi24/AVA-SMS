@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -32,6 +33,8 @@ class PreferencesRepository(private val context: Context) {
         val ACTIVE_PERSIAN_MODEL_ID = stringPreferencesKey("active_persian_model_id")
         val ACTIVE_ENGLISH_MODEL_ID = stringPreferencesKey("active_english_model_id")
         val DEFAULT_VOICE_LOCALE = stringPreferencesKey("default_voice_locale")
+        val TTS_SPEECH_RATE = floatPreferencesKey("tts_speech_rate")
+        val TTS_SPEECH_PITCH = floatPreferencesKey("tts_speech_pitch")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.avaSmsDataStore.data.map { prefs ->
@@ -61,7 +64,9 @@ class PreferencesRepository(private val context: Context) {
                 ?: VoiceModelCatalog.DEFAULT_PERSIAN_MODEL_ID,
             activeEnglishModelId = prefs[Keys.ACTIVE_ENGLISH_MODEL_ID]
                 ?: VoiceModelCatalog.DEFAULT_ENGLISH_MODEL_ID,
-            defaultVoiceLocale = defaultVoiceLocale
+            defaultVoiceLocale = defaultVoiceLocale,
+            ttsSpeechRate = (prefs[Keys.TTS_SPEECH_RATE] ?: 1.0f).coerceIn(0.5f, 2.0f),
+            ttsSpeechPitch = (prefs[Keys.TTS_SPEECH_PITCH] ?: 1.0f).coerceIn(0.7f, 1.4f)
         )
     }
 
@@ -95,5 +100,13 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setDefaultVoiceLocale(locale: VoiceDefaultLocale) {
         context.avaSmsDataStore.edit { it[Keys.DEFAULT_VOICE_LOCALE] = locale.name }
+    }
+
+    suspend fun setTtsSpeechRate(rate: Float) {
+        context.avaSmsDataStore.edit { it[Keys.TTS_SPEECH_RATE] = rate.coerceIn(0.5f, 2.0f) }
+    }
+
+    suspend fun setTtsSpeechPitch(pitch: Float) {
+        context.avaSmsDataStore.edit { it[Keys.TTS_SPEECH_PITCH] = pitch.coerceIn(0.7f, 1.4f) }
     }
 }

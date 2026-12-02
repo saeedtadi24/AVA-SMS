@@ -275,6 +275,8 @@ fun AvaSmsApp(
                                 onDeleteVoiceModel = { spec ->
                                     viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
                                 },
+                                onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
+                                onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
                                 onSetDefaultSmsClick = requestDefaultSms
                             )
                         }
@@ -445,6 +447,8 @@ fun AvaSmsApp(
                             onDeleteVoiceModel = { spec ->
                                 viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
                             },
+                            onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
+                            onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
                             onSetDefaultSmsClick = requestDefaultSms
                         )
                     }
@@ -517,6 +521,7 @@ private fun ConversationPaneHost(
             viewModel.setVoiceEngineType(VoiceEngineType.ANDROID_STANDARD)
         },
         onOpenVoiceSettings = onOpenVoiceSettings,
+        onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
         onDraftConsumed = viewModel::consumeInitialDraft,
         onFeedback = viewModel::emitFeedback
     )

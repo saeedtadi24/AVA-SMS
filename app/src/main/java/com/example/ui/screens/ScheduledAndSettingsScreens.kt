@@ -65,6 +65,7 @@ import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SimPillBadge
+import com.example.ui.components.TtsSettingsSection
 import com.example.ui.components.VoiceModelSettingsSection
 import com.example.util.JalaliCalendar
 import com.example.util.LocalAppStrings
@@ -296,6 +297,8 @@ fun SettingsScreen(
     onCancelVoiceModelDownload: (String) -> Unit,
     onActivateVoiceModel: (VoiceModelSpec) -> Unit,
     onDeleteVoiceModel: (VoiceModelSpec) -> Unit,
+    onTtsSpeechRateChange: (Float) -> Unit,
+    onTtsSpeechPitchChange: (Float) -> Unit,
     onSetDefaultSmsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -379,6 +382,13 @@ fun SettingsScreen(
                 onCancelDownload = onCancelVoiceModelDownload,
                 onActivateModel = onActivateVoiceModel,
                 onDeleteModel = onDeleteVoiceModel
+            )
+
+            // Offline Voice Playback (TTS) Speed, Pitch & Sample Test Section
+            TtsSettingsSection(
+                preferences = preferences,
+                onSpeechRateChange = onTtsSpeechRateChange,
+                onSpeechPitchChange = onTtsSpeechPitchChange
             )
 
             // Language & Calendar Section

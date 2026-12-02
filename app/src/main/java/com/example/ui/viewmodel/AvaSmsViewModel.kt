@@ -657,6 +657,14 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { preferencesRepository.setDefaultVoiceLocale(locale) }
     }
 
+    fun setTtsSpeechRate(rate: Float) {
+        viewModelScope.launch { preferencesRepository.setTtsSpeechRate(rate) }
+    }
+
+    fun setTtsSpeechPitch(pitch: Float) {
+        viewModelScope.launch { preferencesRepository.setTtsSpeechPitch(pitch) }
+    }
+
     fun downloadVoiceModel(spec: VoiceModelSpec, installedToast: String) {
         voiceModelManager.downloadModel(spec) {
             viewModelScope.launch {
