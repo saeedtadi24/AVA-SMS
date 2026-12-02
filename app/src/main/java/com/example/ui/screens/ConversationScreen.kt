@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,6 +58,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -94,6 +96,8 @@ import com.example.model.ScheduledSmsItem
 import com.example.model.SimInfo
 import com.example.model.SmsCategory
 import com.example.model.SmsMessage
+import com.example.model.UserPreferences
+import com.example.model.VoiceDefaultLocale
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.CategoryPickerDialog
 import com.example.ui.components.ContactAvatar
@@ -114,11 +118,16 @@ import com.example.util.SmsClassifier
 import com.example.util.VoiceErrorType
 import com.example.util.VoiceInputState
 import com.example.util.VoiceLocale
+import com.example.voice.ModelInstallState
+import com.example.voice.VoiceModelCatalog
+import com.example.voice.VoiceModelSpec
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationScreen(
     state: ActiveConversationUiState,
+    preferences: UserPreferences,
+    voiceModelStates: Map<String, ModelInstallState>,
     activeSims: List<SimInfo>,
     selectedSimId: Int,
     showBackButton: Boolean = true,
@@ -133,6 +142,10 @@ fun ConversationScreen(
     onSetCategory: (SmsCategory?) -> Unit,
     onDeleteThread: () -> Unit,
     onDeleteMessage: (Long) -> Unit,
+    onQuickDownloadVoiceModel: (VoiceModelSpec) -> Unit,
+    onCancelVoiceModelDownload: (String) -> Unit,
+    onSwitchToStandardVoiceEngine: () -> Unit,
+    onOpenVoiceSettings: () -> Unit,
     onDraftConsumed: () -> Unit,
     onFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -179,10 +192,15 @@ fun ConversationScreen(
     }
 
     val voiceController = remember(context) {
-        val defaultLocale = if (strings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH
+        val defaultLocale = when (preferences.defaultVoiceLocale) {
+            VoiceDefaultLocale.PERSIAN -> VoiceLocale.PERSIAN
+            VoiceDefaultLocale.ENGLISH -> VoiceLocale.ENGLISH
+            VoiceDefaultLocale.FOLLOW_APP -> if (strings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH
+        }
         OfflineVoiceInputController(
             context = context,
             initialLocale = defaultLocale,
+            initialPreferences = preferences,
             onFinalTranscript = { transcript ->
                 messageInput = OfflineVoiceInputController.appendTranscript(messageInput, transcript)
             },
@@ -199,15 +217,13 @@ fun ConversationScreen(
 
     val voiceState by voiceController.state.collectAsStateWithLifecycle()
 
+    LaunchedEffect(preferences) {
+        voiceController.updatePreferences(preferences)
+    }
+
     DisposableEffect(voiceController) {
         onDispose {
             voiceController.destroy()
-        }
-    }
-
-    LaunchedEffect(showOfflinePackDialog, voiceState.voiceLocale) {
-        if (showOfflinePackDialog) {
-            voiceController.checkOfflineModelSupport(voiceState.voiceLocale)
         }
     }
 
@@ -219,9 +235,27 @@ fun ConversationScreen(
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(state.messages.size) {
-        if (state.messages.isNotEmpty()) {
+    var hasScrolledInitial by remember(state.threadId, state.address) { mutableStateOf(false) }
+    var lastObservedCount by remember(state.threadId, state.address) { mutableStateOf(0) }
+
+    LaunchedEffect(state.threadId, state.address, state.messages.size, state.firstUnreadMessageId) {
+        if (state.messages.isEmpty()) return@LaunchedEffect
+        if (!hasScrolledInitial) {
+            hasScrolledInitial = true
+            lastObservedCount = state.messages.size
+            val firstUnreadIndex = state.firstUnreadMessageId?.let { targetId ->
+                state.messages.indexOfFirst { it.id == targetId }
+            } ?: -1
+            if (firstUnreadIndex >= 0) {
+                listState.scrollToItem(index = firstUnreadIndex, scrollOffset = -28)
+            } else {
+                listState.scrollToItem(state.messages.lastIndex)
+            }
+        } else if (state.messages.size > lastObservedCount) {
+            lastObservedCount = state.messages.size
             listState.animateScrollToItem(state.messages.lastIndex)
+        } else {
+            lastObservedCount = state.messages.size
         }
     }
 
@@ -387,10 +421,16 @@ fun ConversationScreen(
                         )
                     }
 
+                    if (state.firstUnreadMessageId != null && message.id == state.firstUnreadMessageId) {
+                        UnreadMessagesDivider(unreadCount = state.unreadMessageIds.size)
+                    }
+
                     val msgSim = if (activeSims.size > 1) simsById[message.subscriptionId] else null
+                    val isUnreadHighlight = message.id in state.unreadMessageIds
                     MessageBubbleRow(
                         message = message,
                         simInfo = msgSim,
+                        isUnreadHighlight = isUnreadHighlight,
                         onCopyOtp = { otp ->
                             clipboard.setText(AnnotatedString(otp))
                             onFeedback("${strings.codeCopied}: $otp")
@@ -509,28 +549,38 @@ fun ConversationScreen(
     }
 
     if (showOfflinePackDialog) {
+        val recommendedModel = remember(voiceState.voiceLocale) {
+            VoiceModelCatalog.modelsForLocale(voiceState.voiceLocale)
+                .firstOrNull { it.isRecommended }
+                ?: VoiceModelCatalog.modelsForLocale(voiceState.voiceLocale).firstOrNull()
+        }
+        val recommendedInstallState = recommendedModel?.let { voiceModelStates[it.id] }
+            ?: ModelInstallState.NotInstalled
+
         OfflineVoicePackDialog(
             voiceLocale = voiceState.voiceLocale,
-            downloadState = voiceState.downloadState,
-            canAutoDownload = voiceController.canTriggerModelDownload(),
-            onAutoDownload = {
-                voiceController.requestOfflineModelDownload(voiceState.voiceLocale)
+            recommendedModel = recommendedModel,
+            recommendedInstallState = recommendedInstallState,
+            onQuickDownloadRecommended = {
+                if (recommendedModel != null) {
+                    onQuickDownloadVoiceModel(recommendedModel)
+                }
+            },
+            onCancelQuickDownload = {
+                if (recommendedModel != null) {
+                    onCancelVoiceModelDownload(recommendedModel.id)
+                }
+            },
+            onOpenAppVoiceSettings = {
+                showOfflinePackDialog = false
+                onOpenVoiceSettings()
             },
             onUseStandardRecognizer = {
-                voiceController.enableStandardRecognizerFallback()
+                onSwitchToStandardVoiceEngine()
                 showOfflinePackDialog = false
                 onFeedback(strings.voiceStandardModeEnabled)
             },
-            onOpenSettings = {
-                OfflineVoiceInputController.openSpeechSettings(context)
-            },
-            onOpenGoogleSpeechPlayStore = {
-                OfflineVoiceInputController.openGoogleSpeechPlayStore(context)
-            },
-            onDismiss = {
-                voiceController.resetDownloadState()
-                showOfflinePackDialog = false
-            }
+            onDismiss = { showOfflinePackDialog = false }
         )
     }
 
@@ -612,16 +662,73 @@ private fun DateDividerHeader(text: String) {
     }
 }
 
+@Composable
+private fun UnreadMessagesDivider(unreadCount: Int) {
+    val strings = LocalAppStrings.current
+    val countText = PhoneNumberUtilsExt.localizeDigits(unreadCount.coerceAtLeast(1).toString(), strings.isPersian)
+    val label = if (unreadCount <= 1) {
+        strings.unreadDividerSingle
+    } else {
+        String.format(strings.unreadDividerMultipleFormat, countText)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp)
+            .testTag("unread_messages_divider"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        }
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubbleRow(
     message: SmsMessage,
     simInfo: SimInfo?,
+    isUnreadHighlight: Boolean = false,
     onCopyOtp: (String) -> Unit,
     onLongClick: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val isIncoming = message.isIncoming
+    val highlightUnread = isIncoming && isUnreadHighlight
 
     val bubbleShape = if (isIncoming) {
         RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
@@ -629,15 +736,20 @@ private fun MessageBubbleRow(
         RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
     }
 
-    val bubbleColor = if (isIncoming) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.primary
+    val bubbleColor = when {
+        highlightUnread -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
+        isIncoming -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> MaterialTheme.colorScheme.primary
     }
-    val textColor = if (isIncoming) {
-        MaterialTheme.colorScheme.onSurface
+    val bubbleBorder = if (highlightUnread) {
+        BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
     } else {
-        MaterialTheme.colorScheme.onPrimary
+        null
+    }
+    val textColor = when {
+        highlightUnread -> MaterialTheme.colorScheme.onSurface
+        isIncoming -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onPrimary
     }
 
     Column(
@@ -647,6 +759,7 @@ private fun MessageBubbleRow(
         Surface(
             shape = bubbleShape,
             color = bubbleColor,
+            border = bubbleBorder,
             modifier = Modifier
                 .widthIn(max = 310.dp)
                 .clip(bubbleShape)
@@ -656,6 +769,26 @@ private fun MessageBubbleRow(
                 )
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                if (highlightUnread) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                        Text(
+                            text = strings.unreadBadgeNew,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
                 Text(
                     text = message.body,
                     style = MaterialTheme.typography.bodyLarge,

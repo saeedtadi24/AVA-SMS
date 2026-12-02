@@ -123,7 +123,13 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
+  implementation(libs.okhttp)
+  implementation(libs.vosk.android) {
+    exclude(group = "net.java.dev.jna", module = "jna")
+  }
+  implementation(libs.jna) {
+    artifact { type = "aar" }
+  }
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

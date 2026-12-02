@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -575,7 +576,13 @@ fun ConversationRowItem(
     val containerColor = when {
         isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         isActivePane -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+        hasUnread -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
         else -> MaterialTheme.colorScheme.surface
+    }
+    val rowBorder = if (hasUnread && !isSelected && !isActivePane) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f))
+    } else {
+        null
     }
 
     Surface(
@@ -589,6 +596,7 @@ fun ConversationRowItem(
             )
             .testTag("conversation_row_${thread.threadId}"),
         color = containerColor,
+        border = rowBorder,
         shape = RoundedCornerShape(18.dp)
     ) {
         Row(

@@ -50,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.telephony.DefaultSmsHelper
 import com.example.model.ScheduledSmsStatus
 import com.example.model.SmsCategory
+import com.example.model.VoiceEngineType
 import com.example.ui.components.EmptyStateView
 import com.example.ui.screens.ArchivedScreen
 import com.example.ui.screens.ConversationScreen
@@ -90,6 +91,8 @@ fun AvaSmsApp(
     val activeConversation by viewModel.activeConversation.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val scheduledMessages by viewModel.scheduledMessages.collectAsStateWithLifecycle()
+    val voiceModelStates by viewModel.voiceModelStates.collectAsStateWithLifecycle()
+    val voiceModelsStorageBytes by viewModel.voiceModelsStorageBytes.collectAsStateWithLifecycle()
 
     var currentDestination by rememberSaveable { mutableStateOf(MainDestination.INBOX) }
     var showNewMessage by rememberSaveable { mutableStateOf(false) }
@@ -245,10 +248,24 @@ fun AvaSmsApp(
                                 preferences = preferences,
                                 activeSims = activeSims,
                                 isDefaultSmsApp = isDefaultSmsApp,
+                                voiceModelStates = voiceModelStates,
+                                voiceModelsStorageBytes = voiceModelsStorageBytes,
                                 onLanguageChange = viewModel::setLanguage,
                                 onThemeModeChange = viewModel::setThemeMode,
                                 onDynamicColorChange = viewModel::setDynamicColor,
                                 onDefaultSimChange = viewModel::setDefaultSimSubscriptionId,
+                                onVoiceEngineChange = viewModel::setVoiceEngineType,
+                                onDefaultVoiceLocaleChange = viewModel::setDefaultVoiceLocale,
+                                onDownloadVoiceModel = { spec ->
+                                    viewModel.downloadVoiceModel(spec, strings.settingsVoiceModelInstalledToast)
+                                },
+                                onCancelVoiceModelDownload = viewModel::cancelVoiceModelDownload,
+                                onActivateVoiceModel = { spec ->
+                                    viewModel.activateVoiceModel(spec, strings.settingsVoiceModelActivatedToast)
+                                },
+                                onDeleteVoiceModel = { spec ->
+                                    viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
+                                },
                                 onSetDefaultSmsClick = requestDefaultSms
                             )
                         }
@@ -267,9 +284,14 @@ fun AvaSmsApp(
                                 ConversationPaneHost(
                                     viewModel = viewModel,
                                     active = active,
+                                    preferences = preferences,
+                                    voiceModelStates = voiceModelStates,
                                     activeSims = activeSims,
                                     selectedSimId = selectedSimId,
-                                    showBackButton = false
+                                    showBackButton = false,
+                                    onOpenVoiceSettings = {
+                                        currentDestination = MainDestination.SETTINGS
+                                    }
                                 )
                             } else {
                                 EmptyStateView(
@@ -324,9 +346,15 @@ fun AvaSmsApp(
                         active != null -> ConversationPaneHost(
                             viewModel = viewModel,
                             active = active,
+                            preferences = preferences,
+                            voiceModelStates = voiceModelStates,
                             activeSims = activeSims,
                             selectedSimId = selectedSimId,
-                            showBackButton = true
+                            showBackButton = true,
+                            onOpenVoiceSettings = {
+                                viewModel.closeConversation()
+                                currentDestination = MainDestination.SETTINGS
+                            }
                         )
                         showNewMessage -> NewMessageScreen(
                             contacts = contacts,
@@ -383,10 +411,24 @@ fun AvaSmsApp(
                             preferences = preferences,
                             activeSims = activeSims,
                             isDefaultSmsApp = isDefaultSmsApp,
+                            voiceModelStates = voiceModelStates,
+                            voiceModelsStorageBytes = voiceModelsStorageBytes,
                             onLanguageChange = viewModel::setLanguage,
                             onThemeModeChange = viewModel::setThemeMode,
                             onDynamicColorChange = viewModel::setDynamicColor,
                             onDefaultSimChange = viewModel::setDefaultSimSubscriptionId,
+                            onVoiceEngineChange = viewModel::setVoiceEngineType,
+                            onDefaultVoiceLocaleChange = viewModel::setDefaultVoiceLocale,
+                            onDownloadVoiceModel = { spec ->
+                                viewModel.downloadVoiceModel(spec, strings.settingsVoiceModelInstalledToast)
+                            },
+                            onCancelVoiceModelDownload = viewModel::cancelVoiceModelDownload,
+                            onActivateVoiceModel = { spec ->
+                                viewModel.activateVoiceModel(spec, strings.settingsVoiceModelActivatedToast)
+                            },
+                            onDeleteVoiceModel = { spec ->
+                                viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
+                            },
                             onSetDefaultSmsClick = requestDefaultSms
                         )
                     }
@@ -400,9 +442,12 @@ fun AvaSmsApp(
 private fun ConversationPaneHost(
     viewModel: AvaSmsViewModel,
     active: com.example.ui.viewmodel.ActiveConversationUiState,
+    preferences: com.example.model.UserPreferences,
+    voiceModelStates: Map<String, com.example.voice.ModelInstallState>,
     activeSims: List<com.example.model.SimInfo>,
     selectedSimId: Int,
-    showBackButton: Boolean
+    showBackButton: Boolean,
+    onOpenVoiceSettings: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
@@ -412,6 +457,8 @@ private fun ConversationPaneHost(
 
     ConversationScreen(
         state = active,
+        preferences = preferences,
+        voiceModelStates = voiceModelStates,
         activeSims = activeSims,
         selectedSimId = selectedSimId,
         showBackButton = showBackButton,
@@ -446,6 +493,14 @@ private fun ConversationPaneHost(
         onDeleteMessage = { msgId ->
             viewModel.deleteMessage(msgId, strings.defaultSmsRequiredAction)
         },
+        onQuickDownloadVoiceModel = { spec ->
+            viewModel.downloadVoiceModel(spec, strings.settingsVoiceModelInstalledToast)
+        },
+        onCancelVoiceModelDownload = viewModel::cancelVoiceModelDownload,
+        onSwitchToStandardVoiceEngine = {
+            viewModel.setVoiceEngineType(VoiceEngineType.ANDROID_STANDARD)
+        },
+        onOpenVoiceSettings = onOpenVoiceSettings,
         onDraftConsumed = viewModel::consumeInitialDraft,
         onFeedback = viewModel::emitFeedback
     )

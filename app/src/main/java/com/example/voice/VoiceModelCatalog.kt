@@ -1,0 +1,147 @@
+package com.example.voice
+
+import androidx.compose.runtime.Immutable
+import com.example.util.VoiceLocale
+
+enum class ModelTier {
+    LIGHTWEIGHT,
+    BALANCED,
+    PRO_HIGH_ACCURACY
+}
+
+enum class ModelDownloadError {
+    NO_INTERNET,
+    HTTP_ERROR,
+    STORAGE_ERROR,
+    EXTRACTION_ERROR,
+    UNKNOWN
+}
+
+sealed interface ModelInstallState {
+    data object NotInstalled : ModelInstallState
+    data class Downloading(
+        val bytesRead: Long,
+        val totalBytes: Long,
+        val percent: Int
+    ) : ModelInstallState
+
+    data class Extracting(val percent: Int) : ModelInstallState
+    data class Installed(val sizeOnDiskBytes: Long) : ModelInstallState
+    data class Error(val reason: ModelDownloadError) : ModelInstallState
+}
+
+@Immutable
+data class VoiceModelSpec(
+    val id: String,
+    val locale: VoiceLocale,
+    val tier: ModelTier,
+    val nameFa: String,
+    val nameEn: String,
+    val descriptionFa: String,
+    val descriptionEn: String,
+    val sizeMb: Int,
+    val speedLabelFa: String,
+    val speedLabelEn: String,
+    val accuracyLabelFa: String,
+    val accuracyLabelEn: String,
+    val downloadUrl: String,
+    val isRecommended: Boolean = false
+)
+
+/**
+ * Curated catalog of free, open-source (Apache 2.0) official Vosk offline speech recognition models.
+ * Users can download, switch between, or remove any model right from Settings.
+ */
+object VoiceModelCatalog {
+
+    const val DEFAULT_PERSIAN_MODEL_ID = "vosk-model-small-fa-0.42"
+    const val DEFAULT_ENGLISH_MODEL_ID = "vosk-model-small-en-us-0.15"
+
+    val models: List<VoiceModelSpec> = listOf(
+        VoiceModelSpec(
+            id = "vosk-model-small-fa-0.42",
+            locale = VoiceLocale.PERSIAN,
+            tier = ModelTier.BALANCED,
+            nameFa = "فارسی هوشمند موبایل (v0.42)",
+            nameEn = "Persian Mobile Smart (v0.42)",
+            descriptionFa = "بهترین انتخاب برای گوشی؛ بسیار سبک، سریع و دقیق در مکالمات روزمره فارسی.",
+            descriptionEn = "Best choice for phones: compact, fast, and accurate for everyday Persian speech.",
+            sizeMb = 53,
+            speedLabelFa = "سرعت بالا",
+            speedLabelEn = "Fast",
+            accuracyLabelFa = "دقت عالی",
+            accuracyLabelEn = "Great accuracy",
+            downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-small-fa-0.42.zip",
+            isRecommended = true
+        ),
+        VoiceModelSpec(
+            id = "vosk-model-small-fa-0.5",
+            locale = VoiceLocale.PERSIAN,
+            tier = ModelTier.LIGHTWEIGHT,
+            nameFa = "فارسی سبک کلاسیک (v0.5)",
+            nameEn = "Persian Classic Lite (v0.5)",
+            descriptionFa = "مدل جایگزین سبک با مصرف رم پایین، مناسب دستگاه‌های اقتصادی.",
+            descriptionEn = "Lightweight alternative model with low memory footprint for budget devices.",
+            sizeMb = 60,
+            speedLabelFa = "سرعت بالا",
+            speedLabelEn = "Fast",
+            accuracyLabelFa = "دقت خوب",
+            accuracyLabelEn = "Good accuracy",
+            downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-small-fa-0.5.zip",
+            isRecommended = false
+        ),
+        VoiceModelSpec(
+            id = "vosk-model-fa-0.42",
+            locale = VoiceLocale.PERSIAN,
+            tier = ModelTier.PRO_HIGH_ACCURACY,
+            nameFa = "فارسی حرفه‌ای واژگان گسترده (v0.42)",
+            nameEn = "Persian Pro Large Vocab (v0.42)",
+            descriptionFa = "بالاترین دقت تشخیص فارسی با دایره لغات بسیار وسیع (نیازمند فضای ذخیره و رم بالا).",
+            descriptionEn = "Highest Persian accuracy with huge vocabulary (requires high storage & RAM).",
+            sizeMb = 1600,
+            speedLabelFa = "سرعت متوسط",
+            speedLabelEn = "Medium speed",
+            accuracyLabelFa = "حداکثر دقت",
+            accuracyLabelEn = "Max accuracy",
+            downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-fa-0.42.zip",
+            isRecommended = false
+        ),
+        VoiceModelSpec(
+            id = "vosk-model-small-en-us-0.15",
+            locale = VoiceLocale.ENGLISH,
+            tier = ModelTier.LIGHTWEIGHT,
+            nameFa = "انگلیسی سریع موبایل (v0.15)",
+            nameEn = "English US Mobile Fast (v0.15)",
+            descriptionFa = "مدل فوق‌سبک و سریع برای تایپ صوتی آفلاین انگلیسی روی موبایل.",
+            descriptionEn = "Ultra-light, snappy offline US English model tuned for mobile dictation.",
+            sizeMb = 40,
+            speedLabelFa = "خیلی سریع",
+            speedLabelEn = "Very fast",
+            accuracyLabelFa = "دقت خوب",
+            accuracyLabelEn = "Good accuracy",
+            downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
+            isRecommended = true
+        ),
+        VoiceModelSpec(
+            id = "vosk-model-en-us-0.22-lgraph",
+            locale = VoiceLocale.ENGLISH,
+            tier = ModelTier.BALANCED,
+            nameFa = "انگلیسی پیشرفته دقیق (v0.22)",
+            nameEn = "English US Enhanced (v0.22)",
+            descriptionFa = "مدل میان‌رده انگلیسی با دقت بالاتر و گراف سبک بهینه‌شده.",
+            descriptionEn = "Mid-size US English model with stronger acoustic accuracy and light graph.",
+            sizeMb = 128,
+            speedLabelFa = "سرعت مناسب",
+            speedLabelEn = "Balanced speed",
+            accuracyLabelFa = "دقت بسیار بالا",
+            accuracyLabelEn = "High accuracy",
+            downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip",
+            isRecommended = false
+        )
+    )
+
+    fun findById(id: String): VoiceModelSpec? = models.firstOrNull { it.id == id }
+
+    fun modelsForLocale(locale: VoiceLocale): List<VoiceModelSpec> =
+        models.filter { it.locale == locale }
+}

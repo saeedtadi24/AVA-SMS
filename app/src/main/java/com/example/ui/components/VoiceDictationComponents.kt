@@ -42,9 +42,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -76,11 +74,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.example.model.VoiceEngineType
 import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.VoiceInputState
 import com.example.util.VoiceLocale
-import com.example.util.VoiceModelDownloadState
+import com.example.voice.ModelDownloadError
+import com.example.voice.ModelInstallState
+import com.example.voice.VoiceModelSpec
 import kotlin.math.abs
 
 @Composable
@@ -210,8 +211,8 @@ fun VoiceDictationOverlay(
                         modifier = Modifier.weight(1f)
                     )
 
-                    // Offline / Standard mode status pill
                     if (!isCancelZone) {
+                        val isStandard = state.activeEngine == VoiceEngineType.ANDROID_STANDARD
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.tertiaryContainer
@@ -222,7 +223,7 @@ fun VoiceDictationOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (state.useStandardFallback) {
+                                    imageVector = if (isStandard) {
                                         Icons.Filled.RecordVoiceOver
                                     } else {
                                         Icons.Filled.CloudOff
@@ -232,7 +233,7 @@ fun VoiceDictationOverlay(
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = if (state.useStandardFallback) {
+                                    text = if (isStandard) {
                                         strings.voiceStandardBadge
                                     } else {
                                         strings.voiceOfflineBadge
@@ -392,7 +393,6 @@ fun HoldToTalkMicButton(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!latestHasPermission) {
-                        // Wait for finger up then request RECORD_AUDIO permission cleanly
                         do {
                             val event = awaitPointerEvent()
                         } while (event.changes.any { it.pressed })
@@ -449,31 +449,29 @@ fun HoldToTalkMicButton(
 @Composable
 fun OfflineVoicePackDialog(
     voiceLocale: VoiceLocale,
-    downloadState: VoiceModelDownloadState,
-    canAutoDownload: Boolean,
-    onAutoDownload: () -> Unit,
+    recommendedModel: VoiceModelSpec?,
+    recommendedInstallState: ModelInstallState,
+    onQuickDownloadRecommended: () -> Unit,
+    onCancelQuickDownload: () -> Unit,
+    onOpenAppVoiceSettings: () -> Unit,
     onUseStandardRecognizer: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenGoogleSpeechPlayStore: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val langLabel = if (voiceLocale == VoiceLocale.PERSIAN) strings.voiceLangFa else "English"
-    val isBusy = downloadState is VoiceModelDownloadState.CheckingSupport ||
-        downloadState is VoiceModelDownloadState.Downloading
+    val isInstalled = recommendedInstallState is ModelInstallState.Installed
 
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
-            val icon = when (downloadState) {
-                is VoiceModelDownloadState.Success -> Icons.Filled.CheckCircle
-                is VoiceModelDownloadState.Scheduled -> Icons.Filled.Schedule
-                is VoiceModelDownloadState.Error -> Icons.Filled.ErrorOutline
+            val icon = when (recommendedInstallState) {
+                is ModelInstallState.Installed -> Icons.Filled.CheckCircle
+                is ModelInstallState.Error -> Icons.Filled.ErrorOutline
                 else -> Icons.Filled.CloudOff
             }
-            val tint = when (downloadState) {
-                is VoiceModelDownloadState.Success -> MaterialTheme.colorScheme.primary
-                is VoiceModelDownloadState.Error -> MaterialTheme.colorScheme.error
+            val tint = when (recommendedInstallState) {
+                is ModelInstallState.Installed -> MaterialTheme.colorScheme.primary
+                is ModelInstallState.Error -> MaterialTheme.colorScheme.error
                 else -> MaterialTheme.colorScheme.tertiary
             }
             Icon(imageVector = icon, contentDescription = null, tint = tint)
@@ -483,74 +481,8 @@ fun OfflineVoicePackDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                when (downloadState) {
-                    is VoiceModelDownloadState.Idle -> {
-                        Text(
-                            text = strings.voiceOfflineDialogBody,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    is VoiceModelDownloadState.CheckingSupport -> {
-                        Text(
-                            text = strings.voiceCheckingSupport,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                        )
-                    }
-
-                    is VoiceModelDownloadState.Downloading -> {
-                        val pct = downloadState.progressPercent
-                        val statusText = if (pct != null) {
-                            val pctStr = PhoneNumberUtilsExt.localizeDigits("$pct%", strings.isPersian)
-                            "${strings.voiceDownloadingPack} ($pctStr)"
-                        } else {
-                            strings.voiceDownloadingPack
-                        }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (pct != null) {
-                            LinearProgressIndicator(
-                                progress = { pct / 100f },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                            )
-                        }
-                    }
-
-                    is VoiceModelDownloadState.Scheduled -> {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = strings.voiceDownloadScheduled,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
-                    is VoiceModelDownloadState.Success -> {
+                when (recommendedInstallState) {
+                    is ModelInstallState.Installed -> {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.primaryContainer,
@@ -565,26 +497,53 @@ fun OfflineVoicePackDialog(
                         }
                     }
 
-                    is VoiceModelDownloadState.UnsupportedOffline -> {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = strings.voiceOfflineNotSupportedByDevice,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
+                    is ModelInstallState.Downloading -> {
+                        val pctStr = PhoneNumberUtilsExt.localizeDigits(
+                            "${recommendedInstallState.percent}%",
+                            strings.isPersian
+                        )
+                        Text(
+                            text = "${strings.voiceDownloadingPack} ($pctStr)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        LinearProgressIndicator(
+                            progress = { (recommendedInstallState.percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
                     }
 
-                    is VoiceModelDownloadState.Error -> {
-                        val errMsg = if (downloadState.isNetworkError) {
-                            strings.voiceDownloadNetworkError
-                        } else {
-                            String.format(strings.voiceDownloadFailedGeneric, downloadState.errorCode)
+                    is ModelInstallState.Extracting -> {
+                        val pctStr = PhoneNumberUtilsExt.localizeDigits(
+                            "${recommendedInstallState.percent}%",
+                            strings.isPersian
+                        )
+                        Text(
+                            text = "${strings.settingsVoiceExtracting} ($pctStr)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                        LinearProgressIndicator(
+                            progress = { (recommendedInstallState.percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    }
+
+                    is ModelInstallState.Error -> {
+                        val errMsg = when (recommendedInstallState.reason) {
+                            ModelDownloadError.NO_INTERNET -> strings.settingsVoiceErrNoInternet
+                            ModelDownloadError.HTTP_ERROR -> strings.settingsVoiceErrServer
+                            ModelDownloadError.STORAGE_ERROR -> strings.settingsVoiceErrStorage
+                            ModelDownloadError.EXTRACTION_ERROR -> strings.settingsVoiceErrExtract
+                            ModelDownloadError.UNKNOWN -> strings.settingsVoiceErrUnknown
                         }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -599,10 +558,17 @@ fun OfflineVoicePackDialog(
                             )
                         }
                     }
+
+                    is ModelInstallState.NotInstalled -> {
+                        Text(
+                            text = strings.voiceDialogVoskMissingBody,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
-                // Action buttons based on current download state
-                if (downloadState is VoiceModelDownloadState.Success) {
+                if (isInstalled) {
                     Button(
                         onClick = onDismiss,
                         shape = RoundedCornerShape(14.dp),
@@ -619,32 +585,60 @@ fun OfflineVoicePackDialog(
                         Text(strings.confirm)
                     }
                 } else {
-                    if (canAutoDownload && downloadState !is VoiceModelDownloadState.UnsupportedOffline) {
-                        Button(
-                            onClick = onAutoDownload,
-                            enabled = !isBusy,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("offline_pack_download_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                if (downloadState is VoiceModelDownloadState.Error) {
-                                    strings.voiceRetryDownload
-                                } else {
-                                    strings.voiceDownloadPackButton
-                                }
-                            )
+                    val isBusy = recommendedInstallState is ModelInstallState.Downloading ||
+                        recommendedInstallState is ModelInstallState.Extracting
+
+                    if (recommendedModel != null) {
+                        val sizeStr = PhoneNumberUtilsExt.localizeDigits(
+                            "${recommendedModel.sizeMb} MB",
+                            strings.isPersian
+                        )
+                        if (isBusy) {
+                            OutlinedButton(
+                                onClick = onCancelQuickDownload,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("offline_pack_cancel_download_button")
+                            ) {
+                                Text(strings.cancel)
+                            }
+                        } else {
+                            Button(
+                                onClick = onQuickDownloadRecommended,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("offline_pack_download_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("${strings.voiceDialogQuickDownload} ($sizeStr)")
+                            }
                         }
                     }
 
                     FilledTonalButton(
+                        onClick = onOpenAppVoiceSettings,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("offline_pack_open_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.voiceDialogOpenModelSettings)
+                    }
+
+                    OutlinedButton(
                         onClick = onUseStandardRecognizer,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -659,42 +653,11 @@ fun OfflineVoicePackDialog(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(strings.voiceUseStandardRecognizer)
                     }
-
-                    OutlinedButton(
-                        onClick = onOpenSettings,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("offline_pack_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Settings,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(strings.voiceOpenSpeechSettings)
-                    }
-
-                    TextButton(
-                        onClick = onOpenGoogleSpeechPlayStore,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("offline_pack_update_speech_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SystemUpdate,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.voiceUpdateSpeechServices)
-                    }
                 }
             }
         },
         confirmButton = {
-            if (downloadState !is VoiceModelDownloadState.Success) {
+            if (!isInstalled) {
                 TextButton(onClick = onDismiss) {
                     Text(strings.cancel)
                 }

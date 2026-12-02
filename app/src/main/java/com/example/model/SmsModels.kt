@@ -92,11 +92,27 @@ enum class AppThemeMode {
     DARK
 }
 
+enum class VoiceEngineType {
+    VOSK_OFFLINE,
+    ANDROID_ON_DEVICE,
+    ANDROID_STANDARD
+}
+
+enum class VoiceDefaultLocale {
+    FOLLOW_APP,
+    PERSIAN,
+    ENGLISH
+}
+
 data class UserPreferences(
     val language: AppLanguage = AppLanguage.PERSIAN,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val dynamicColor: Boolean = true,
-    val defaultSimSubscriptionId: Int = -1
+    val defaultSimSubscriptionId: Int = -1,
+    val voiceEngineType: VoiceEngineType = VoiceEngineType.VOSK_OFFLINE,
+    val activePersianModelId: String = "vosk-model-small-fa-0.42",
+    val activeEnglishModelId: String = "vosk-model-small-en-us-0.15",
+    val defaultVoiceLocale: VoiceDefaultLocale = VoiceDefaultLocale.FOLLOW_APP
 )
 
 enum class ScheduledSmsStatus {

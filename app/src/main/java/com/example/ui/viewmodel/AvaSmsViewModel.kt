@@ -17,7 +17,13 @@ import com.example.model.SimInfo
 import com.example.model.SmsCategory
 import com.example.model.SmsMessage
 import com.example.model.UserPreferences
+import com.example.model.VoiceDefaultLocale
+import com.example.model.VoiceEngineType
 import com.example.util.PhoneNumberUtilsExt
+import com.example.util.VoiceLocale
+import com.example.voice.ModelInstallState
+import com.example.voice.VoiceModelManager
+import com.example.voice.VoiceModelSpec
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -48,7 +54,15 @@ data class ActiveConversationUiState(
     val manualCategory: SmsCategory?,
     val messages: List<SmsMessage>,
     val pendingScheduled: List<ScheduledSmsItem>,
-    val initialDraftText: String = ""
+    val initialDraftText: String = "",
+    val unreadMessageIds: Set<Long> = emptySet(),
+    val firstUnreadMessageId: Long? = null
+)
+
+private data class ActiveChatSession(
+    val key: ActiveConversationKey?,
+    val messages: List<SmsMessage>,
+    val unreadIds: Set<Long>
 )
 
 class AvaSmsViewModel(application: Application) : AndroidViewModel(application) {
@@ -56,6 +70,10 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     private val appContext = application.applicationContext
     private val repository = SmsRepository(appContext)
     private val preferencesRepository = PreferencesRepository(appContext)
+    private val voiceModelManager = VoiceModelManager.getInstance(appContext)
+
+    val voiceModelStates: StateFlow<Map<String, ModelInstallState>> = voiceModelManager.modelStates
+    val voiceModelsStorageBytes: StateFlow<Long> = voiceModelManager.totalStorageBytes
 
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferencesFlow
         .stateIn(
@@ -87,6 +105,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _activeConversationKey = MutableStateFlow<ActiveConversationKey?>(null)
     private val _activeMessages = MutableStateFlow<List<SmsMessage>>(emptyList())
+    private val _sessionUnreadIds = MutableStateFlow<Set<Long>>(emptySet())
     private val _pendingDraftText = MutableStateFlow("")
 
     private val _uiEvent = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -167,14 +186,23 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             initialValue = emptyMap()
         )
 
-    val activeConversation: StateFlow<ActiveConversationUiState?> = combine(
+    private val activeChatSession = combine(
         _activeConversationKey,
-        allConversations,
         _activeMessages,
+        _sessionUnreadIds
+    ) { key, messages, unreadIds ->
+        ActiveChatSession(key = key, messages = messages, unreadIds = unreadIds)
+    }
+
+    val activeConversation: StateFlow<ActiveConversationUiState?> = combine(
+        activeChatSession,
+        allConversations,
         scheduledMessages,
         _pendingDraftText
-    ) { key, threads, messages, scheduled, draft ->
-        if (key == null) return@combine null
+    ) { session, threads, scheduled, draft ->
+        val key = session.key ?: return@combine null
+        val messages = session.messages
+        val unreadIds = session.unreadIds
         val matchedThread = threads.firstOrNull {
             (key.threadId > 0L && it.threadId == key.threadId) ||
                 PhoneNumberUtilsExt.matchKey(it.address) == PhoneNumberUtilsExt.matchKey(key.address)
@@ -185,6 +213,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             it.status == ScheduledSmsStatus.PENDING &&
                 PhoneNumberUtilsExt.matchKey(it.recipientAddress) == matchKey
         }
+        val firstUnreadId = messages.firstOrNull { it.id in unreadIds }?.id
         ActiveConversationUiState(
             threadId = matchedThread?.threadId ?: key.threadId,
             address = effectiveAddress,
@@ -196,7 +225,9 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             manualCategory = matchedThread?.manualCategory,
             messages = messages,
             pendingScheduled = pendingForRecipient,
-            initialDraftText = draft
+            initialDraftText = draft,
+            unreadMessageIds = unreadIds,
+            firstUnreadMessageId = firstUnreadId
         )
     }.stateIn(
         scope = viewModelScope,
@@ -280,6 +311,8 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openConversation(thread: ConversationThread) {
         _pendingDraftText.value = ""
+        _sessionUnreadIds.value = emptySet()
+        _activeMessages.value = emptyList()
         _activeConversationKey.value = ActiveConversationKey(
             threadId = thread.threadId,
             address = thread.address,
@@ -293,10 +326,13 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             _selectedSimId.value = thread.lastSubscriptionId
         }
         viewModelScope.launch {
-            if (thread.unreadCount > 0) {
+            val loadedMessages = repository.getMessagesForThread(thread.threadId, thread.address)
+            val unreadIds = computeUnreadMessageIds(loadedMessages, thread.unreadCount)
+            _sessionUnreadIds.value = unreadIds
+            _activeMessages.value = loadedMessages
+            if (thread.unreadCount > 0 || unreadIds.isNotEmpty()) {
                 repository.markThreadAsRead(thread.threadId)
             }
-            _activeMessages.value = repository.getMessagesForThread(thread.threadId, thread.address)
         }
     }
 
@@ -311,6 +347,8 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             PhoneNumberUtilsExt.matchKey(it.phoneNumber) == matchKey
         }
         _pendingDraftText.value = draftBody
+        _sessionUnreadIds.value = emptySet()
+        _activeMessages.value = emptyList()
         _activeConversationKey.value = ActiveConversationKey(
             threadId = existing?.threadId ?: -1L,
             address = existing?.address ?: cleanAddr,
@@ -318,14 +356,35 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             photoUri = existing?.photoUri ?: matchedContact?.photoUri
         )
         viewModelScope.launch {
-            if (existing != null && existing.unreadCount > 0) {
+            val targetThreadId = existing?.threadId ?: -1L
+            val targetAddress = existing?.address ?: cleanAddr
+            val loadedMessages = repository.getMessagesForThread(targetThreadId, targetAddress)
+            val unreadIds = computeUnreadMessageIds(loadedMessages, existing?.unreadCount ?: 0)
+            _sessionUnreadIds.value = unreadIds
+            _activeMessages.value = loadedMessages
+            if (existing != null && (existing.unreadCount > 0 || unreadIds.isNotEmpty())) {
                 repository.markThreadAsRead(existing.threadId)
             }
-            _activeMessages.value = repository.getMessagesForThread(
-                existing?.threadId ?: -1L,
-                existing?.address ?: cleanAddr
-            )
         }
+    }
+
+    private fun computeUnreadMessageIds(
+        messages: List<SmsMessage>,
+        fallbackUnreadCount: Int
+    ): Set<Long> {
+        val explicitlyUnread = messages
+            .filter { it.isIncoming && !it.isRead }
+            .map { it.id }
+            .toSet()
+        if (explicitlyUnread.isNotEmpty()) return explicitlyUnread
+        if (fallbackUnreadCount > 0) {
+            return messages
+                .filter { it.isIncoming }
+                .takeLast(fallbackUnreadCount)
+                .map { it.id }
+                .toSet()
+        }
+        return emptySet()
     }
 
     fun openConversationFromNotification(threadId: Long, address: String) {
@@ -343,6 +402,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     fun closeConversation() {
         _activeConversationKey.value = null
         _activeMessages.value = emptyList()
+        _sessionUnreadIds.value = emptySet()
         _pendingDraftText.value = ""
     }
 
@@ -534,6 +594,49 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setDefaultSimSubscriptionId(subId: Int) {
         viewModelScope.launch { preferencesRepository.setDefaultSimSubscriptionId(subId) }
+    }
+
+    fun setVoiceEngineType(engine: VoiceEngineType) {
+        viewModelScope.launch { preferencesRepository.setVoiceEngineType(engine) }
+    }
+
+    fun setDefaultVoiceLocale(locale: VoiceDefaultLocale) {
+        viewModelScope.launch { preferencesRepository.setDefaultVoiceLocale(locale) }
+    }
+
+    fun downloadVoiceModel(spec: VoiceModelSpec, installedToast: String) {
+        voiceModelManager.downloadModel(spec) {
+            viewModelScope.launch {
+                if (spec.locale == VoiceLocale.PERSIAN) {
+                    preferencesRepository.setActivePersianModelId(spec.id)
+                } else {
+                    preferencesRepository.setActiveEnglishModelId(spec.id)
+                }
+                preferencesRepository.setVoiceEngineType(VoiceEngineType.VOSK_OFFLINE)
+                _uiEvent.tryEmit(installedToast)
+            }
+        }
+    }
+
+    fun cancelVoiceModelDownload(modelId: String) {
+        voiceModelManager.cancelDownload(modelId)
+    }
+
+    fun activateVoiceModel(spec: VoiceModelSpec, activatedToast: String) {
+        viewModelScope.launch {
+            if (spec.locale == VoiceLocale.PERSIAN) {
+                preferencesRepository.setActivePersianModelId(spec.id)
+            } else {
+                preferencesRepository.setActiveEnglishModelId(spec.id)
+            }
+            preferencesRepository.setVoiceEngineType(VoiceEngineType.VOSK_OFFLINE)
+            _uiEvent.tryEmit(activatedToast)
+        }
+    }
+
+    fun deleteVoiceModel(spec: VoiceModelSpec, deletedToast: String) {
+        voiceModelManager.deleteModel(spec.id)
+        _uiEvent.tryEmit(deletedToast)
     }
 
     fun emitFeedback(message: String) {

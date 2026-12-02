@@ -61,11 +61,16 @@ import com.example.model.ScheduledSmsItem
 import com.example.model.ScheduledSmsStatus
 import com.example.model.SimInfo
 import com.example.model.UserPreferences
+import com.example.model.VoiceDefaultLocale
+import com.example.model.VoiceEngineType
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SimPillBadge
+import com.example.ui.components.VoiceModelSettingsSection
 import com.example.util.JalaliCalendar
 import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
+import com.example.voice.ModelInstallState
+import com.example.voice.VoiceModelSpec
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -279,10 +284,18 @@ fun SettingsScreen(
     preferences: UserPreferences,
     activeSims: List<SimInfo>,
     isDefaultSmsApp: Boolean,
+    voiceModelStates: Map<String, ModelInstallState>,
+    voiceModelsStorageBytes: Long,
     onLanguageChange: (AppLanguage) -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onDefaultSimChange: (Int) -> Unit,
+    onVoiceEngineChange: (VoiceEngineType) -> Unit,
+    onDefaultVoiceLocaleChange: (VoiceDefaultLocale) -> Unit,
+    onDownloadVoiceModel: (VoiceModelSpec) -> Unit,
+    onCancelVoiceModelDownload: (String) -> Unit,
+    onActivateVoiceModel: (VoiceModelSpec) -> Unit,
+    onDeleteVoiceModel: (VoiceModelSpec) -> Unit,
     onSetDefaultSmsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -354,6 +367,19 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            // Offline Voice Typing & Free Multi-Model Manager Section
+            VoiceModelSettingsSection(
+                preferences = preferences,
+                modelStates = voiceModelStates,
+                totalStorageBytes = voiceModelsStorageBytes,
+                onEngineChange = onVoiceEngineChange,
+                onDefaultVoiceLocaleChange = onDefaultVoiceLocaleChange,
+                onDownloadModel = onDownloadVoiceModel,
+                onCancelDownload = onCancelVoiceModelDownload,
+                onActivateModel = onActivateVoiceModel,
+                onDeleteModel = onDeleteVoiceModel
+            )
 
             // Language & Calendar Section
             SettingsSectionCard(
