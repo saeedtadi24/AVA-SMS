@@ -177,8 +177,35 @@ fun ConversationScreen(
         )
     }
 
+    var hasSendSmsPermission by remember(context) {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.SEND_SMS
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var pendingSendBody by remember { mutableStateOf<String?>(null) }
+
     val latestStrings by rememberUpdatedState(strings)
     val latestOnFeedback by rememberUpdatedState(onFeedback)
+    val latestOnSendMessage by rememberUpdatedState(onSendMessage)
+
+    val sendSmsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasSendSmsPermission = granted
+        val queued = pendingSendBody
+        pendingSendBody = null
+        if (granted && !queued.isNullOrBlank()) {
+            latestOnSendMessage(queued)
+            if (messageInput.trim() == queued) {
+                messageInput = ""
+            }
+        } else if (!granted) {
+            latestOnFeedback(latestStrings.smsErrorPermission)
+        }
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -495,8 +522,18 @@ fun ConversationScreen(
                     val body = messageInput.trim()
                     if (body.isNotEmpty()) {
                         voiceController.cancelListening()
-                        onSendMessage(body)
-                        messageInput = ""
+                        val grantedNow = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.SEND_SMS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        hasSendSmsPermission = grantedNow
+                        if (grantedNow) {
+                            onSendMessage(body)
+                            messageInput = ""
+                        } else {
+                            pendingSendBody = body
+                            sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                        }
                     }
                 }
             )
@@ -590,6 +627,40 @@ fun ConversationScreen(
             title = { Text(JalaliCalendar.formatFullDateTime(msg.dateMillis, strings.isPersian)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!msg.isIncoming && msg.deliveryStatus == DeliveryStatus.FAILED) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    val grantedNow = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.SEND_SMS
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (grantedNow) {
+                                        onSendMessage(msg.body)
+                                    } else {
+                                        pendingSendBody = msg.body
+                                        sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                                    }
+                                    selectedMessageForActions = null
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                strings.retrySend,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

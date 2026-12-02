@@ -19,11 +19,18 @@ import com.example.model.SmsMessage
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
+import com.example.sms.SmsSendException
+import com.example.sms.SmsSendFailureReason
+import com.example.sms.SmsSender
+import com.example.util.EnStrings
+import com.example.util.FaStrings
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.VoiceLocale
 import com.example.voice.ModelInstallState
 import com.example.voice.VoiceModelManager
 import com.example.voice.VoiceModelSpec
+import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -239,6 +246,43 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         refreshSystemState()
         observeSmsStoreChanges()
         observeDefaultSimPreference()
+        observeSmsSendStatus()
+    }
+
+    private fun observeSmsSendStatus() {
+        viewModelScope.launch {
+            SmsSender.statusEvents.collect { event ->
+                if (DefaultSmsHelper.hasReadSmsPermission(appContext)) {
+                    repository.refreshThreadsOnly()
+                    reloadActiveConversationMessages()
+                }
+                if (!event.success) {
+                    val reason = event.failureReason ?: SmsSendFailureReason.GENERIC_FAILURE
+                    _uiEvent.tryEmit(localizeSendFailure(reason))
+                }
+            }
+        }
+    }
+
+    private fun localizeSendFailure(reason: SmsSendFailureReason): String {
+        val isFa = when (preferences.value.language) {
+            AppLanguage.PERSIAN -> true
+            AppLanguage.ENGLISH -> false
+            AppLanguage.SYSTEM -> {
+                val lang = Locale.getDefault().language.lowercase(Locale.US)
+                lang == "fa" || lang == "per" || lang == "fas"
+            }
+        }
+        val strings = if (isFa) FaStrings else EnStrings
+        return when (reason) {
+            SmsSendFailureReason.PERMISSION_DENIED -> strings.smsErrorPermission
+            SmsSendFailureReason.INVALID_RECIPIENT -> strings.smsErrorInvalidRecipient
+            SmsSendFailureReason.NO_SERVICE -> strings.smsErrorNoService
+            SmsSendFailureReason.RADIO_OFF -> strings.smsErrorRadioOff
+            SmsSendFailureReason.LIMIT_EXCEEDED -> strings.smsErrorLimitExceeded
+            SmsSendFailureReason.SHORT_CODE_BLOCKED -> strings.smsErrorShortCodeBlocked
+            SmsSendFailureReason.GENERIC_FAILURE -> strings.smsErrorGeneric
+        }
     }
 
     private fun observeSmsStoreChanges() {
@@ -432,8 +476,17 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             if (result.isSuccess) {
                 repository.refreshThreadsOnly()
                 reloadActiveConversationMessages()
+                delay(650L)
+                repository.refreshThreadsOnly()
+                reloadActiveConversationMessages()
             } else {
-                _uiEvent.tryEmit(result.exceptionOrNull()?.localizedMessage ?: errorFallbackMessage)
+                val ex = result.exceptionOrNull()
+                val msg = if (ex is SmsSendException) {
+                    localizeSendFailure(ex.reason)
+                } else {
+                    ex?.localizedMessage ?: errorFallbackMessage
+                }
+                _uiEvent.tryEmit(msg)
             }
         }
     }

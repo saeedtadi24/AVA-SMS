@@ -32,6 +32,41 @@ object PhoneNumberUtilsExt {
         return if (norm.length > 10) norm.takeLast(10) else norm
     }
 
+    /**
+     * Sanitizes a recipient phone number for SmsManager:
+     * converts Persian/Arabic digits to ASCII, removes invisible RTL/LTR bidi marks,
+     * and strips formatting spaces/dashes/parentheses while preserving leading '+'.
+     */
+    fun sanitizeForSmsSend(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val withoutBidi = raw.filterNot { ch ->
+            ch == '\u200E' || ch == '\u200F' ||
+                ch in '\u202A'..'\u202E' ||
+                ch in '\u2066'..'\u2069' ||
+                ch == '\uFEFF'
+        }
+        val ascii = toEnglishDigits(withoutBidi.trim())
+        if (ascii.any { it.isLetter() }) {
+            return ascii
+        }
+        return buildString {
+            ascii.forEachIndexed { idx, ch ->
+                when {
+                    ch in '0'..'9' -> append(ch)
+                    ch == '+' && isEmpty() -> append(ch)
+                    ch == '*' || ch == '#' -> append(ch)
+                    idx == 0 && ch == '+' -> append(ch)
+                }
+            }
+        }
+    }
+
+    fun isSendableSmsAddress(sanitized: String): Boolean {
+        if (sanitized.isBlank()) return false
+        if (sanitized.any { it.isLetter() }) return false
+        return sanitized.any { it in '0'..'9' }
+    }
+
     fun toEnglishDigits(input: String): String {
         val sb = StringBuilder(input.length)
         for (c in input) {

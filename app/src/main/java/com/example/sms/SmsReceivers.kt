@@ -11,6 +11,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.IBinder
 import android.provider.Telephony
+import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
@@ -114,41 +115,82 @@ class HeadlessSmsSendService : Service() {
  */
 class SmsStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val uriStr = intent.getStringExtra(SmsSender.EXTRA_MESSAGE_URI) ?: return
-        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return
+        val action = intent.action ?: return
+        val uri = intent.getStringExtra(SmsSender.EXTRA_MESSAGE_URI)
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val partIndex = intent.getIntExtra(SmsSender.EXTRA_PART_INDEX, 0)
+        val totalParts = intent.getIntExtra(SmsSender.EXTRA_TOTAL_PARTS, 1).coerceAtLeast(1)
+        val errorCode = intent.getIntExtra("errorCode", -1)
+        val code = resultCode
         val pendingResult = goAsync()
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                when (intent.action) {
+                when (action) {
                     SmsSender.ACTION_SMS_SENT -> {
-                        val values = ContentValues()
-                        if (resultCode == Activity.RESULT_OK) {
-                            values.put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
-                            values.put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_PENDING)
-                        } else {
-                            values.put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_FAILED)
-                            values.put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_FAILED)
-                        }
-                        runCatching { context.contentResolver.update(uri, values, null, null) }
-                    }
-                    SmsSender.ACTION_SMS_DELIVERED -> {
-                        val values = ContentValues().apply {
-                            put(
-                                Telephony.Sms.STATUS,
-                                if (resultCode == Activity.RESULT_OK) {
-                                    Telephony.Sms.STATUS_COMPLETE
-                                } else {
-                                    Telephony.Sms.STATUS_FAILED
+                        if (code == Activity.RESULT_OK) {
+                            if (partIndex >= totalParts - 1) {
+                                if (uri != null) {
+                                    val values = ContentValues().apply {
+                                        put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
+                                        put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_PENDING)
+                                    }
+                                    runCatching { context.contentResolver.update(uri, values, null, null) }
                                 }
+                                SmsSender.emitStatusEvent(
+                                    SmsSendStatusEvent(success = true, resultCode = code)
+                                )
+                            }
+                        } else {
+                            if (uri != null) {
+                                val values = ContentValues().apply {
+                                    put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_FAILED)
+                                    put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_FAILED)
+                                }
+                                runCatching { context.contentResolver.update(uri, values, null, null) }
+                            }
+                            val reason = mapResultCodeToFailureReason(code)
+                            SmsSender.emitStatusEvent(
+                                SmsSendStatusEvent(
+                                    success = false,
+                                    failureReason = reason,
+                                    resultCode = code,
+                                    errorCode = errorCode
+                                )
                             )
                         }
-                        runCatching { context.contentResolver.update(uri, values, null, null) }
+                    }
+
+                    SmsSender.ACTION_SMS_DELIVERED -> {
+                        if (uri != null) {
+                            val values = ContentValues().apply {
+                                put(
+                                    Telephony.Sms.STATUS,
+                                    if (code == Activity.RESULT_OK) {
+                                        Telephony.Sms.STATUS_COMPLETE
+                                    } else {
+                                        Telephony.Sms.STATUS_FAILED
+                                    }
+                                )
+                            }
+                            runCatching { context.contentResolver.update(uri, values, null, null) }
+                        }
                     }
                 }
             } finally {
                 pendingResult.finish()
             }
+        }
+    }
+
+    private fun mapResultCodeToFailureReason(resultCode: Int): SmsSendFailureReason {
+        return when (resultCode) {
+            SmsManager.RESULT_ERROR_NO_SERVICE -> SmsSendFailureReason.NO_SERVICE
+            SmsManager.RESULT_ERROR_RADIO_OFF -> SmsSendFailureReason.RADIO_OFF
+            SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> SmsSendFailureReason.LIMIT_EXCEEDED
+            SmsManager.RESULT_ERROR_SHORT_CODE_NOT_ALLOWED,
+            SmsManager.RESULT_ERROR_SHORT_CODE_NEVER_ALLOWED -> SmsSendFailureReason.SHORT_CODE_BLOCKED
+            else -> SmsSendFailureReason.GENERIC_FAILURE
         }
     }
 }

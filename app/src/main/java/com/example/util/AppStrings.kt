@@ -181,7 +181,15 @@ data class AppStrings(
     val voiceDialogVoskMissingBody: String,
     val unreadDividerSingle: String,
     val unreadDividerMultipleFormat: String,
-    val unreadBadgeNew: String
+    val unreadBadgeNew: String,
+    val smsErrorPermission: String,
+    val smsErrorInvalidRecipient: String,
+    val smsErrorNoService: String,
+    val smsErrorRadioOff: String,
+    val smsErrorLimitExceeded: String,
+    val smsErrorShortCodeBlocked: String,
+    val smsErrorGeneric: String,
+    val retrySend: String
 ) {
     fun categoryLabel(category: SmsCategory): String = when (category) {
         SmsCategory.ALL -> categoryAll
@@ -368,7 +376,15 @@ val FaStrings = AppStrings(
     voiceDialogVoskMissingBody = "هنوز هیچ مدل آفلاین رایگانی برای این زبان دانلود نشده است. می‌توانید همین الان مدل پیشنهادی را رایگان دانلود کنید یا از بخش تنظیمات بین چند مدل مختلف انتخاب نمایید.",
     unreadDividerSingle = "۱ پیام خوانده‌نشده",
     unreadDividerMultipleFormat = "%s پیام خوانده‌نشده",
-    unreadBadgeNew = "جدید"
+    unreadBadgeNew = "جدید",
+    smsErrorPermission = "برای ارسال پیامک، دسترسی ارسال SMS باید تایید شود.",
+    smsErrorInvalidRecipient = "امکان ارسال پیامک به این سرشماره یا فرستنده متنی وجود ندارد.",
+    smsErrorNoService = "آنتن‌دهی سیم‌کارت برقرار نیست؛ ارسال پیامک ناموفق بود.",
+    smsErrorRadioOff = "حالت هواپیما فعال یا سیم‌کارت خاموش است؛ ارسال انجام نشد.",
+    smsErrorLimitExceeded = "محدودیت ارسال پیامک سیستم پر شده است؛ کمی بعد دوباره تلاش کنید.",
+    smsErrorShortCodeBlocked = "ارسال پیامک به این سرشماره خدماتی توسط تنظیمات گوشی مسدود شده است.",
+    smsErrorGeneric = "ارسال پیامک ناموفق بود؛ سیم‌کارت انتخابی و اعتبار آن را بررسی کنید.",
+    retrySend = "تلاش مجدد ارسال"
 )
 
 val EnStrings = AppStrings(
@@ -547,7 +563,15 @@ val EnStrings = AppStrings(
     voiceDialogVoskMissingBody = "No free offline speech model is downloaded for this language yet. You can download the recommended model right here or choose from multiple free models in Settings.",
     unreadDividerSingle = "1 Unread Message",
     unreadDividerMultipleFormat = "%s Unread Messages",
-    unreadBadgeNew = "New"
+    unreadBadgeNew = "New",
+    smsErrorPermission = "SMS sending permission is required to send messages.",
+    smsErrorInvalidRecipient = "Cannot send SMS to this sender ID or invalid number.",
+    smsErrorNoService = "No cellular service on the selected SIM. SMS could not be sent.",
+    smsErrorRadioOff = "Airplane mode is on or SIM radio is off. SMS could not be sent.",
+    smsErrorLimitExceeded = "System SMS rate limit reached. Please wait a moment and retry.",
+    smsErrorShortCodeBlocked = "Sending to this short code is blocked by Android settings.",
+    smsErrorGeneric = "Failed to send SMS. Check your selected SIM card and balance.",
+    retrySend = "Retry send"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnStrings }

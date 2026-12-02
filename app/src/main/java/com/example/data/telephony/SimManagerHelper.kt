@@ -52,12 +52,19 @@ object SimManagerHelper {
         }
     }
 
+    fun isValidSubscriptionId(subscriptionId: Int): Boolean {
+        return subscriptionId > 0 &&
+            subscriptionId != SubscriptionManager.INVALID_SUBSCRIPTION_ID &&
+            subscriptionId != SubscriptionManager.DEFAULT_SUBSCRIPTION_ID
+    }
+
     fun defaultSubscriptionId(): Int {
-        return SubscriptionManager.getDefaultSmsSubscriptionId()
+        val raw = SubscriptionManager.getDefaultSmsSubscriptionId()
+        return if (isValidSubscriptionId(raw)) raw else SubscriptionManager.INVALID_SUBSCRIPTION_ID
     }
 
     private fun defaultFallbackSim(): List<SimInfo> {
-        val defaultId = SubscriptionManager.getDefaultSmsSubscriptionId()
+        val defaultId = defaultSubscriptionId()
         return listOf(
             SimInfo(
                 subscriptionId = defaultId,
