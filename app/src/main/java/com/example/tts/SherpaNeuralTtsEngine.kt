@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.PlaybackParams
+import android.util.Log
 import com.example.util.VoiceLocale
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
@@ -14,22 +15,26 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 /**
  * High-performance offline Neural Text-to-Speech engine powered by Sherpa-ONNX + Piper VITS.
  * Completely independent of Android's system TTS engine — runs 100% locally via ONNX Runtime
- * with cached model loading, real-time AudioTrack PCM streaming, speed & pitch control,
- * and immediate cancellation.
+ * with cached model loading, direct PCM-16 AudioTrack playback on USAGE_MEDIA, proper drain-wait
+ * synchronization, speed & pitch control, and instant per-session cancellation.
  */
 class SherpaNeuralTtsEngine private constructor() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val engineMutex = Mutex()
+    private val playbackLock = Any()
 
     @Volatile
     private var cachedModelId: String? = null
@@ -43,7 +48,8 @@ class SherpaNeuralTtsEngine private constructor() {
     @Volatile
     private var activeTrack: AudioTrack? = null
 
-    private val isCancelled = AtomicBoolean(false)
+    @Volatile
+    private var activeCancelFlag: AtomicBoolean? = null
 
     fun speak(
         modelFiles: ResolvedTtsModelFiles,
@@ -58,7 +64,10 @@ class SherpaNeuralTtsEngine private constructor() {
         onError: (Throwable) -> Unit
     ) {
         stop()
-        isCancelled.set(false)
+
+        val sessionCancelled = AtomicBoolean(false)
+        val safeRate = speechRate.coerceIn(0.5f, 2.0f)
+        val safePitch = speechPitch.coerceIn(0.7f, 1.4f)
 
         val job = scope.launch {
             var track: AudioTrack? = null
@@ -66,84 +75,172 @@ class SherpaNeuralTtsEngine private constructor() {
                 onSynthesizing()
 
                 val tts = getOrLoadTts(modelFiles)
-                if (isCancelled.get() || !isActive) return@launch
+                if (sessionCancelled.get() || !isActive) return@launch
 
-                val sampleRate = tts.sampleRate().takeIf { it > 0 } ?: 22050
-                track = createAudioTrack(sampleRate, speechPitch)
-                activeTrack = track
-                track.play()
+                val chunkPairs = chunks
+                    .map { raw -> raw.trim() to normalizeTextForNeuralTts(raw, locale) }
+                    .filter { (raw, norm) -> raw.isNotBlank() || norm.isNotBlank() }
 
-                val normalizedChunks = chunks
-                    .map { normalizeTextForNeuralTts(it, locale) }
-                    .filter { it.isNotBlank() }
-
-                if (normalizedChunks.isEmpty()) {
+                if (chunkPairs.isEmpty()) {
                     onCompleted()
                     return@launch
                 }
 
+                var sampleRate = tts.sampleRate().takeIf { it > 0 } ?: 22050
                 var playbackNotified = false
-                val totalChunks = normalizedChunks.size
+                var totalFramesWritten = 0L
+                val totalChunks = chunkPairs.size
 
-                for ((index, chunk) in normalizedChunks.withIndex()) {
-                    if (isCancelled.get() || !isActive) break
+                for ((index, pair) in chunkPairs.withIndex()) {
+                    if (sessionCancelled.get() || !isActive) break
+                    val (rawChunk, normalizedChunk) = pair
+                    val primaryInput = normalizedChunk.ifBlank { rawChunk }
 
-                    tts.generateWithCallback(
-                        text = chunk,
-                        sid = 0,
-                        speed = speechRate.coerceIn(0.5f, 2.0f)
-                    ) { samples ->
-                        if (isCancelled.get() || !isActive) {
-                            return@generateWithCallback 0
-                        }
-                        if (samples.isNotEmpty()) {
-                            if (!playbackNotified) {
-                                playbackNotified = true
-                                onPlaybackStarted()
-                            }
-                            writeFloatSamples(track, samples)
-                        }
-                        if (isCancelled.get() || !isActive) 0 else 1
+                    // Use direct generate() instead of generateWithCallback() to avoid
+                    // Android JNI Kotlin-lambda callback aborts/silent returns in sherpa-onnx.
+                    var audio = engineMutex.withLock {
+                        if (sessionCancelled.get() || !isActive) null
+                        else tts.generate(text = primaryInput, sid = 0, speed = safeRate)
+                    } ?: break
+
+                    if (audio.samples.isEmpty() && rawChunk.isNotBlank() && rawChunk != primaryInput) {
+                        audio = engineMutex.withLock {
+                            if (sessionCancelled.get() || !isActive) null
+                            else tts.generate(text = rawChunk, sid = 0, speed = safeRate)
+                        } ?: break
                     }
 
-                    if (isCancelled.get() || !isActive) break
-                    val fraction = ((index + 1).toFloat() / totalChunks.toFloat()).coerceIn(0.05f, 1f)
-                    onProgress(fraction)
+                    if (sessionCancelled.get() || !isActive) break
+                    if (audio.samples.isEmpty()) continue
+
+                    val chunkSampleRate = audio.sampleRate.takeIf { it > 0 } ?: sampleRate
+                    if (track == null || chunkSampleRate != sampleRate) {
+                        if (track != null && totalFramesWritten > 0L) {
+                            awaitTrackDrain(
+                                track = track,
+                                targetFrames = totalFramesWritten,
+                                sampleRate = sampleRate,
+                                sessionCancelled = sessionCancelled,
+                                onHeadProgress = null
+                            )
+                            releaseTrackQuietly(track)
+                            synchronized(playbackLock) {
+                                if (activeTrack === track) activeTrack = null
+                            }
+                            totalFramesWritten = 0L
+                        }
+                        sampleRate = chunkSampleRate
+                        track = createAudioTrack(sampleRate, safePitch)
+                        synchronized(playbackLock) {
+                            if (sessionCancelled.get()) {
+                                releaseTrackQuietly(track)
+                                track = null
+                                return@launch
+                            }
+                            activeTrack = track
+                        }
+                        track.play()
+                    }
+
+                    val pcm16 = floatToPcm16(audio.samples)
+                    if (!playbackNotified) {
+                        playbackNotified = true
+                        onPlaybackStarted()
+                    }
+
+                    val currentTrack = track ?: break
+                    val writtenFrames = writePcm16Samples(
+                        track = currentTrack,
+                        samples = pcm16,
+                        sessionCancelled = sessionCancelled,
+                        chunkIndex = index,
+                        totalChunks = totalChunks,
+                        onProgress = onProgress
+                    )
+                    totalFramesWritten += writtenFrames
                 }
 
-                if (!isCancelled.get() && isActive) {
-                    // Brief drain so the tail of the final sentence finishes cleanly
-                    runCatching {
-                        track.stop()
+                if (sessionCancelled.get() || !isActive) return@launch
+
+                val finalTrack = track
+                if (finalTrack == null || totalFramesWritten <= 0L) {
+                    onError(IllegalStateException("Neural TTS generated 0 audio samples for text."))
+                    return@launch
+                }
+
+                // Append a short 120ms silence pad so the audio HAL flushes the final phoneme cleanly
+                val tailPadFrames = (sampleRate * 0.12f).toInt().coerceIn(512, 4800)
+                val silencePad = ShortArray(tailPadFrames)
+                val padWritten = writePcm16Samples(
+                    track = finalTrack,
+                    samples = silencePad,
+                    sessionCancelled = sessionCancelled,
+                    chunkIndex = totalChunks - 1,
+                    totalChunks = totalChunks,
+                    onProgress = null
+                )
+                totalFramesWritten += padWritten
+
+                // CRITICAL: Wait for AudioTrack hardware playback head to finish draining ALL frames
+                // before stopping/releasing the AudioTrack or hiding the live player bar!
+                awaitTrackDrain(
+                    track = finalTrack,
+                    targetFrames = totalFramesWritten,
+                    sampleRate = sampleRate,
+                    sessionCancelled = sessionCancelled,
+                    onHeadProgress = { headFraction ->
+                        onProgress(headFraction.coerceIn(0.15f, 0.99f))
                     }
+                )
+
+                if (!sessionCancelled.get() && isActive) {
+                    runCatching { finalTrack.stop() }
                     onProgress(1f)
                     onCompleted()
                 }
             } catch (_: CancellationException) {
                 // Normal stop
             } catch (t: Throwable) {
-                if (!isCancelled.get()) {
+                Log.e(TAG, "Neural TTS playback failed for model=${modelFiles.spec.id}", t)
+                if (!sessionCancelled.get()) {
                     onError(t)
                 }
             } finally {
                 releaseTrackQuietly(track)
-                if (activeTrack === track) {
-                    activeTrack = null
+                synchronized(playbackLock) {
+                    if (activeTrack === track) {
+                        activeTrack = null
+                    }
                 }
             }
         }
-        activePlaybackJob = job
+
+        synchronized(playbackLock) {
+            activeCancelFlag = sessionCancelled
+            activePlaybackJob = job
+        }
     }
 
     fun stop() {
-        isCancelled.set(true)
-        activeTrack?.let { track ->
+        val flagToCancel: AtomicBoolean?
+        val trackToStop: AudioTrack?
+        val jobToCancel: Job?
+        synchronized(playbackLock) {
+            flagToCancel = activeCancelFlag
+            trackToStop = activeTrack
+            jobToCancel = activePlaybackJob
+            activeCancelFlag = null
+            activeTrack = null
+            activePlaybackJob = null
+        }
+
+        flagToCancel?.set(true)
+        trackToStop?.let { track ->
             runCatching { track.pause() }
             runCatching { track.flush() }
             runCatching { track.stop() }
         }
-        activePlaybackJob?.cancel()
-        activePlaybackJob = null
+        jobToCancel?.cancel()
     }
 
     fun evictModel(modelId: String) {
@@ -168,6 +265,16 @@ class SherpaNeuralTtsEngine private constructor() {
             runCatching { existing?.release() }
             cachedTts = null
             cachedModelId = null
+
+            require(modelFiles.onnxFile.isFile) {
+                "Missing ONNX model file: ${modelFiles.onnxFile.name}"
+            }
+            require(modelFiles.tokensFile.isFile) {
+                "Missing tokens.txt file for model ${modelFiles.spec.id}"
+            }
+            require(modelFiles.espeakDataDir.isDirectory && File(modelFiles.espeakDataDir, "phontab").isFile) {
+                "Incomplete espeak-ng-data directory for model ${modelFiles.spec.id}"
+            }
 
             val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
             val vitsConfig = OfflineTtsVitsModelConfig(
@@ -200,45 +307,123 @@ class SherpaNeuralTtsEngine private constructor() {
         val minBufBytes = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT
-        ).coerceAtLeast(sampleRate / 4 * 4)
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(sampleRate / 10 * 2)
+
+        val bufferSizeBytes = (minBufBytes * 2).coerceAtLeast(sampleRate / 5 * 2)
 
         val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
         val format = AudioFormat.Builder()
             .setSampleRate(sampleRate)
-            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .build()
 
         val track = AudioTrack.Builder()
             .setAudioAttributes(attrs)
             .setAudioFormat(format)
-            .setBufferSizeInBytes(minBufBytes * 2)
+            .setBufferSizeInBytes(bufferSizeBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track.release() }
+            throw IllegalStateException("AudioTrack failed to initialize (sampleRate=$sampleRate)")
+        }
+
         val clampedPitch = speechPitch.coerceIn(0.7f, 1.4f)
-        if (kotlin.math.abs(clampedPitch - 1.0f) > 0.02f) {
+        if (abs(clampedPitch - 1.0f) > 0.02f) {
             runCatching {
                 val params = PlaybackParams().setPitch(clampedPitch)
                 track.playbackParams = params
+            }.onFailure { e ->
+                Log.w(TAG, "PlaybackParams pitch adjustment unsupported on this device: ${e.message}")
             }
         }
         return track
     }
 
-    private fun writeFloatSamples(track: AudioTrack, samples: FloatArray) {
+    private fun floatToPcm16(floatSamples: FloatArray): ShortArray {
+        val out = ShortArray(floatSamples.size)
+        for (i in floatSamples.indices) {
+            val clamped = floatSamples[i].coerceIn(-1.0f, 1.0f)
+            out[i] = (clamped * 32767.0f).toInt().toShort()
+        }
+        return out
+    }
+
+    private fun writePcm16Samples(
+        track: AudioTrack,
+        samples: ShortArray,
+        sessionCancelled: AtomicBoolean,
+        chunkIndex: Int,
+        totalChunks: Int,
+        onProgress: ((Float) -> Unit)?
+    ): Long {
         var offset = 0
-        val chunkSize = 2048
-        while (offset < samples.size && !isCancelled.get()) {
-            val count = minOf(chunkSize, samples.size - offset)
+        val sliceSize = 1024
+        var writtenTotal = 0L
+
+        while (offset < samples.size && !sessionCancelled.get()) {
+            val count = minOf(sliceSize, samples.size - offset)
             val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
-            if (written <= 0) break
+            if (written < 0) {
+                Log.e(TAG, "AudioTrack.write returned error code=$written")
+                break
+            }
+            if (written == 0) break
             offset += written
+            writtenTotal += written
+
+            if (onProgress != null && samples.isNotEmpty()) {
+                val chunkFrac = offset.toFloat() / samples.size.toFloat()
+                val overall = ((chunkIndex + chunkFrac * 0.85f) / totalChunks.coerceAtLeast(1).toFloat())
+                    .coerceIn(0.12f, 0.96f)
+                onProgress(overall)
+            }
+        }
+        return writtenTotal
+    }
+
+    private suspend fun awaitTrackDrain(
+        track: AudioTrack,
+        targetFrames: Long,
+        sampleRate: Int,
+        sessionCancelled: AtomicBoolean,
+        onHeadProgress: ((Float) -> Unit)?
+    ) {
+        if (targetFrames <= 0L || sampleRate <= 0) return
+
+        val startMs = System.currentTimeMillis()
+        var lastHead = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        var lastAdvanceMs = startMs
+        val initialRemainingFrames = (targetFrames - lastHead).coerceAtLeast(0L)
+        val expectedRemainingMs = ((initialRemainingFrames * 1000L) / sampleRate.toLong()).coerceAtLeast(150L)
+        val maxWaitMs = expectedRemainingMs + 1200L
+
+        while (!sessionCancelled.get()) {
+            val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            if (head >= targetFrames) break
+
+            val now = System.currentTimeMillis()
+            if (head > lastHead) {
+                lastHead = head
+                lastAdvanceMs = now
+                if (onHeadProgress != null) {
+                    val frac = (head.toFloat() / targetFrames.toFloat()).coerceIn(0.12f, 0.99f)
+                    onHeadProgress(frac)
+                }
+            } else if (now - lastAdvanceMs >= 450L && now - startMs >= expectedRemainingMs) {
+                // Hardware playback head stopped advancing after expected audio duration elapsed
+                break
+            }
+
+            if (now - startMs >= maxWaitMs) break
+            delay(30L)
         }
     }
 
@@ -253,6 +438,7 @@ class SherpaNeuralTtsEngine private constructor() {
     }
 
     companion object {
+        private const val TAG = "SherpaNeuralTts"
         private val PERSIAN_ARABIC_DIGITS = Regex("[۰-۹٠-٩]")
         private val LONG_DIGIT_CODE = Regex("(?<!\\d)(\\d{5,8})(?!\\d)")
         private val IRAN_PHONE_NUMBER = Regex("\\b(09\\d{9})\\b")
@@ -285,7 +471,6 @@ class SherpaNeuralTtsEngine private constructor() {
                 .replace("•", "، ")
                 .replace("|", "، ")
 
-            // Convert Persian/Arabic digits to standard ASCII digits for consistent phonemization
             s = PERSIAN_ARABIC_DIGITS.replace(s) { match ->
                 val ch = match.value[0]
                 when (ch) {
@@ -295,13 +480,11 @@ class SherpaNeuralTtsEngine private constructor() {
                 }
             }
 
-            // Format 11-digit Iranian mobile numbers into readable groups: 0912 345 67 89
             s = IRAN_PHONE_NUMBER.replace(s) { match ->
                 val num = match.groupValues[1]
                 "${num.substring(0, 4)} ${num.substring(4, 7)} ${num.substring(7, 9)} ${num.substring(9, 11)}"
             }
 
-            // Space out 5-8 digit OTP codes so they are read digit-by-digit instead of millions
             s = LONG_DIGIT_CODE.replace(s) { match ->
                 val digits = match.groupValues[1]
                 val separator = if (locale == VoiceLocale.PERSIAN) "، " else " "

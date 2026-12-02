@@ -12,6 +12,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import com.example.model.TtsEngineType
 import com.example.model.UserPreferences
 import com.example.tts.ResolvedTtsModelFiles
@@ -47,7 +48,8 @@ data class TtsPlaybackState(
     val speechPitch: Float = 1.0f,
     val progressFraction: Float = 0f,
     val isSystemPersianAvailable: Boolean = false,
-    val isSystemEnglishAvailable: Boolean = false
+    val isSystemEnglishAvailable: Boolean = false,
+    val lastErrorMessage: String? = null
 )
 
 /**
@@ -65,7 +67,7 @@ class SmsTtsController(
     private val defaultLocale: VoiceLocale = VoiceLocale.PERSIAN,
     private val onMissingNeuralModel: (VoiceLocale) -> Unit = {},
     private val onMissingSystemVoicePack: (VoiceLocale) -> Unit = {},
-    private val onTtsUnavailable: () -> Unit = {}
+    private val onTtsUnavailable: (String?) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -130,7 +132,7 @@ class SmsTtsController(
     private fun configureSystemTtsAttributes() {
         val engine = systemTts ?: return
         val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         runCatching { engine.setAudioAttributes(attrs) }
@@ -183,9 +185,13 @@ class SmsTtsController(
         val parsed = parseUtteranceId(utteranceId)
         mainHandler.post {
             if (parsed != null && parsed.first != currentSessionId) return@post
-            finishPlaybackState()
-            onTtsUnavailable()
+            finishPlaybackState(errorMessage = "System TTS playback error")
+            onTtsUnavailable(null)
         }
+    }
+
+    fun clearError() {
+        _state.update { it.copy(lastErrorMessage = null) }
     }
 
     fun refreshSystemVoiceAvailability() {
@@ -283,11 +289,12 @@ class SmsTtsController(
         val clean = text.trim()
         if (clean.isEmpty()) return
 
+        _state.update { it.copy(lastErrorMessage = null) }
         val targetLocale = localeOverride ?: detectLocale(clean, defaultLocale)
 
         // Direct preview of a specific neural voice card always uses Sherpa-ONNX
         if (modelOverride != null) {
-            speakWithNeuralEngine(clean, source, targetLocale, modelOverride)
+            speakWithNeuralEngine(clean, source, targetLocale, modelOverride, allowHybridFallback = false)
             return
         }
 
@@ -301,7 +308,7 @@ class SmsTtsController(
             TtsEngineType.NEURAL_OFFLINE -> {
                 val resolved = ttsModelManager.findBestInstalledModelForLocale(targetLocale, preferredModelId)
                 if (resolved != null) {
-                    speakWithNeuralEngine(clean, source, targetLocale, resolved)
+                    speakWithNeuralEngine(clean, source, targetLocale, resolved, allowHybridFallback = false)
                 } else {
                     stop()
                     onMissingNeuralModel(targetLocale)
@@ -311,7 +318,7 @@ class SmsTtsController(
             TtsEngineType.AUTO_HYBRID -> {
                 val resolved = ttsModelManager.findBestInstalledModelForLocale(targetLocale, preferredModelId)
                 if (resolved != null) {
-                    speakWithNeuralEngine(clean, source, targetLocale, resolved)
+                    speakWithNeuralEngine(clean, source, targetLocale, resolved, allowHybridFallback = true)
                 } else {
                     // Fallback to Android system TTS if available for this locale, else prompt neural download
                     val engine = systemTts
@@ -343,7 +350,8 @@ class SmsTtsController(
         rawText: String,
         source: TtsPlaybackSource,
         targetLocale: VoiceLocale,
-        modelFiles: ResolvedTtsModelFiles
+        modelFiles: ResolvedTtsModelFiles,
+        allowHybridFallback: Boolean
     ) {
         // Stop any system TTS first
         pendingSystemSpeak = null
@@ -380,7 +388,8 @@ class SmsTtsController(
                 usingNeuralEngine = true,
                 activeVoiceNameFa = modelFiles.spec.shortVoiceNameFa,
                 activeVoiceNameEn = modelFiles.spec.shortVoiceNameEn,
-                progressFraction = 0.05f
+                progressFraction = 0.05f,
+                lastErrorMessage = null
             )
         }
 
@@ -420,14 +429,33 @@ class SmsTtsController(
                     finishPlaybackState()
                 }
             },
-            onError = {
+            onError = { error ->
+                Log.e("SmsTtsController", "Neural TTS failed: ${error.message}", error)
                 mainHandler.post {
                     if (sessionId != currentSessionId) return@post
-                    finishPlaybackState()
-                    onTtsUnavailable()
+                    if (allowHybridFallback && canUseSystemLocale(targetLocale)) {
+                        speakWithSystemEngine(rawText, source, targetLocale)
+                    } else {
+                        val detail = error.message?.takeIf { it.isNotBlank() }
+                            ?: error::class.java.simpleName
+                        finishPlaybackState(errorMessage = detail)
+                        onTtsUnavailable(detail)
+                    }
                 }
             }
         )
+    }
+
+    private fun canUseSystemLocale(locale: VoiceLocale): Boolean {
+        val engine = systemTts ?: return false
+        if (!_state.value.isReady) return false
+        return if (locale == VoiceLocale.PERSIAN) {
+            isSystemLocaleAvailable(engine, Locale("fa", "IR")) ||
+                isSystemLocaleAvailable(engine, Locale("fa"))
+        } else {
+            isSystemLocaleAvailable(engine, Locale.US) ||
+                isSystemLocaleAvailable(engine, Locale.ENGLISH)
+        }
     }
 
     private fun speakWithSystemEngine(
@@ -438,7 +466,8 @@ class SmsTtsController(
         neuralEngine.stop()
 
         if (systemInitFailed) {
-            onTtsUnavailable()
+            finishPlaybackState(errorMessage = "Android system TTS is unavailable")
+            onTtsUnavailable(null)
             return
         }
 
@@ -505,8 +534,8 @@ class SmsTtsController(
                 engine.speak(chunk, queueMode, params, utteranceId)
             }.getOrDefault(TextToSpeech.ERROR)
             if (idx == 0 && status == TextToSpeech.ERROR) {
-                finishPlaybackState()
-                onTtsUnavailable()
+                finishPlaybackState(errorMessage = "System TTS failed to speak")
+                onTtsUnavailable(null)
                 return
             }
         }
@@ -526,7 +555,7 @@ class SmsTtsController(
         systemTts = null
     }
 
-    private fun finishPlaybackState() {
+    private fun finishPlaybackState(errorMessage: String? = null) {
         abandonAudioFocus()
         currentChunks = emptyList()
         currentRawText = ""
@@ -538,7 +567,8 @@ class SmsTtsController(
                 isSpeaking = false,
                 activeSource = TtsPlaybackSource.None,
                 previewText = "",
-                progressFraction = 0f
+                progressFraction = 0f,
+                lastErrorMessage = errorMessage ?: it.lastErrorMessage
             )
         }
     }
@@ -578,7 +608,7 @@ class SmsTtsController(
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)

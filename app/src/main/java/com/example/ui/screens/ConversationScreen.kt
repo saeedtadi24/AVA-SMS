@@ -279,7 +279,14 @@ fun ConversationScreen(
             defaultLocale = if (strings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH,
             onMissingNeuralModel = { locale -> missingNeuralTtsLocale = locale },
             onMissingSystemVoicePack = { locale -> missingTtsVoiceLocale = locale },
-            onTtsUnavailable = { latestOnFeedback(latestStrings.ttsUnavailable) }
+            onTtsUnavailable = { detail ->
+                val msg = if (!detail.isNullOrBlank()) {
+                    "${latestStrings.ttsUnavailable} ($detail)"
+                } else {
+                    latestStrings.ttsUnavailable
+                }
+                latestOnFeedback(msg)
+            }
         )
     }
 

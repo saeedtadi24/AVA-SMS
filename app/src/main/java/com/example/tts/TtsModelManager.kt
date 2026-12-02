@@ -314,6 +314,7 @@ class TtsModelManager private constructor(private val appContext: Context) {
         val totalArchiveBytes = archiveFile.length().coerceAtLeast(1L)
         var lastEmitMs = 0L
         val buffer = ByteArray(16 * 1024)
+        val pendingLinks = mutableListOf<Pair<File, File>>()
 
         val countingInput = CountingInputStream(BufferedInputStream(FileInputStream(archiveFile)))
         countingInput.use { rawIn ->
@@ -331,7 +332,20 @@ class TtsModelManager private constructor(private val appContext: Context) {
 
                         if (entry.isDirectory) {
                             outFile.mkdirs()
-                        } else if (!entry.isSymbolicLink && !entry.isLink) {
+                        } else if (entry.isSymbolicLink || entry.isLink) {
+                            val linkTargetName = entry.linkName
+                            if (!linkTargetName.isNullOrBlank()) {
+                                val resolvedTarget = if (entry.isSymbolicLink) {
+                                    File(outFile.parentFile ?: destDir, linkTargetName)
+                                } else {
+                                    File(destDir, linkTargetName)
+                                }
+                                val canonicalTarget = resolvedTarget.canonicalPath
+                                if (canonicalTarget.startsWith(canonicalDestRoot)) {
+                                    pendingLinks.add(outFile to resolvedTarget)
+                                }
+                            }
+                        } else {
                             outFile.parentFile?.mkdirs()
                             FileOutputStream(outFile).use { fos ->
                                 while (true) {
@@ -357,6 +371,16 @@ class TtsModelManager private constructor(private val appContext: Context) {
                 }
             }
         }
+
+        // Materialize any safe internal hardlinks/symlinks as regular copies so Android filesystems work reliably
+        for ((destFile, targetFile) in pendingLinks) {
+            if (!checkActive()) throw CancellationException("Extraction cancelled")
+            if (targetFile.isFile && !destFile.exists()) {
+                destFile.parentFile?.mkdirs()
+                runCatching { targetFile.copyTo(destFile, overwrite = false) }
+            }
+        }
+
         onProgress(100)
     }
 
@@ -377,7 +401,8 @@ class TtsModelManager private constructor(private val appContext: Context) {
         } ?: return null
         val tokensFile = File(dir, "tokens.txt")
         val espeakDir = File(dir, "espeak-ng-data")
-        if (!tokensFile.isFile || !espeakDir.isDirectory) return null
+        val phontabFile = File(espeakDir, "phontab")
+        if (!tokensFile.isFile || !espeakDir.isDirectory || !phontabFile.isFile) return null
 
         return ResolvedTtsModelFiles(
             spec = spec,
