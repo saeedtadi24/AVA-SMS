@@ -53,9 +53,14 @@ object SimManagerHelper {
     }
 
     fun isValidSubscriptionId(subscriptionId: Int): Boolean {
+        val isDefaultSentinel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            subscriptionId == SubscriptionManager.DEFAULT_SUBSCRIPTION_ID
+        } else {
+            subscriptionId == Int.MAX_VALUE
+        }
         return subscriptionId > 0 &&
             subscriptionId != SubscriptionManager.INVALID_SUBSCRIPTION_ID &&
-            subscriptionId != SubscriptionManager.DEFAULT_SUBSCRIPTION_ID
+            !isDefaultSentinel
     }
 
     fun defaultSubscriptionId(): Int {

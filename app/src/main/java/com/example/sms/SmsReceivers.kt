@@ -9,6 +9,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.IBinder
 import android.provider.Telephony
 import android.telephony.SmsManager
@@ -35,13 +36,15 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         if (messages.isNullOrEmpty()) return
 
         val pendingResult = goAsync()
-        val subId = intent.getIntExtra(
-            "subscription",
+        val extraSubIndex = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             intent.getIntExtra(
                 SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
                 SubscriptionManager.INVALID_SUBSCRIPTION_ID
             )
-        )
+        } else {
+            SubscriptionManager.INVALID_SUBSCRIPTION_ID
+        }
+        val subId = intent.getIntExtra("subscription", extraSubIndex)
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -84,6 +87,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
  */
 class MmsWapPushReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION) return
         // Required receiver declaration for Android Default SMS App eligibility.
     }
 }
