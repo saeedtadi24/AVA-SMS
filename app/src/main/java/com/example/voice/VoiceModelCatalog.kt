@@ -25,6 +25,12 @@ sealed interface ModelInstallState {
         val percent: Int
     ) : ModelInstallState
 
+    data class Paused(
+        val bytesRead: Long,
+        val totalBytes: Long,
+        val percent: Int
+    ) : ModelInstallState
+
     data class Extracting(val percent: Int) : ModelInstallState
     data class Installed(val sizeOnDiskBytes: Long) : ModelInstallState
     data class Error(val reason: ModelDownloadError) : ModelInstallState

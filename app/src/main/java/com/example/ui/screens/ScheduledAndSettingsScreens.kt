@@ -300,9 +300,11 @@ fun SettingsScreen(
     onVoiceEngineChange: (VoiceEngineType) -> Unit,
     onDefaultVoiceLocaleChange: (VoiceDefaultLocale) -> Unit,
     onDownloadVoiceModel: (VoiceModelSpec) -> Unit,
+    onPauseVoiceModelDownload: (String) -> Unit,
     onCancelVoiceModelDownload: (String) -> Unit,
     onActivateVoiceModel: (VoiceModelSpec) -> Unit,
     onDeleteVoiceModel: (VoiceModelSpec) -> Unit,
+    onShareVoiceModel: (VoiceModelSpec) -> Unit,
     onTtsEngineChange: (TtsEngineType) -> Unit,
     onTtsSpeechRateChange: (Float) -> Unit,
     onTtsSpeechPitchChange: (Float) -> Unit,
@@ -310,9 +312,12 @@ fun SettingsScreen(
     onTtsVoicePersonaChange: (TtsVoicePersona) -> Unit,
     onTtsConversationalModeChange: (Boolean) -> Unit,
     onDownloadTtsModel: (TtsModelSpec) -> Unit,
+    onPauseTtsModelDownload: (String) -> Unit,
     onCancelTtsModelDownload: (String) -> Unit,
     onActivateTtsModel: (TtsModelSpec) -> Unit,
     onDeleteTtsModel: (TtsModelSpec) -> Unit,
+    onShareTtsModel: (TtsModelSpec) -> Unit,
+    onOpenReceiveModel: () -> Unit,
     onSetDefaultSmsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -393,9 +398,12 @@ fun SettingsScreen(
                 onEngineChange = onVoiceEngineChange,
                 onDefaultVoiceLocaleChange = onDefaultVoiceLocaleChange,
                 onDownloadModel = onDownloadVoiceModel,
+                onPauseDownload = onPauseVoiceModelDownload,
                 onCancelDownload = onCancelVoiceModelDownload,
                 onActivateModel = onActivateVoiceModel,
-                onDeleteModel = onDeleteVoiceModel
+                onDeleteModel = onDeleteVoiceModel,
+                onShareModel = onShareVoiceModel,
+                onOpenReceiveModel = onOpenReceiveModel
             )
 
             // Offline Voice Playback (TTS) Engine Selector, Gender, Personality, Speed/Pitch & Free Neural Voice Models
@@ -410,9 +418,12 @@ fun SettingsScreen(
                 onVoicePersonaChange = onTtsVoicePersonaChange,
                 onConversationalModeChange = onTtsConversationalModeChange,
                 onDownloadTtsModel = onDownloadTtsModel,
+                onPauseTtsModelDownload = onPauseTtsModelDownload,
                 onCancelTtsModelDownload = onCancelTtsModelDownload,
                 onActivateTtsModel = onActivateTtsModel,
-                onDeleteTtsModel = onDeleteTtsModel
+                onDeleteTtsModel = onDeleteTtsModel,
+                onShareTtsModel = onShareTtsModel,
+                onOpenReceiveModel = onOpenReceiveModel
             )
 
             // Language & Calendar Section

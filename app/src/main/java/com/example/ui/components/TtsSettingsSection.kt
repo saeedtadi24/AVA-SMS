@@ -27,17 +27,20 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Man
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.Woman
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -107,9 +110,12 @@ fun TtsSettingsSection(
     onVoicePersonaChange: (TtsVoicePersona) -> Unit,
     onConversationalModeChange: (Boolean) -> Unit,
     onDownloadTtsModel: (TtsModelSpec) -> Unit,
+    onPauseTtsModelDownload: (String) -> Unit,
     onCancelTtsModelDownload: (String) -> Unit,
     onActivateTtsModel: (TtsModelSpec) -> Unit,
     onDeleteTtsModel: (TtsModelSpec) -> Unit,
+    onShareTtsModel: (TtsModelSpec) -> Unit,
+    onOpenReceiveModel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -781,6 +787,26 @@ fun TtsSettingsSection(
                     )
                 }
 
+                FilledTonalButton(
+                    onClick = onOpenReceiveModel,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tts_receive_model_p2p_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Wifi,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = strings.modelReceiveButton,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+
                 filteredModels.forEach { spec ->
                     val installState = ttsModelStates[spec.id] ?: ModelInstallState.NotInstalled
                     val isActiveForLocale = if (spec.locale == VoiceLocale.PERSIAN) {
@@ -803,9 +829,11 @@ fun TtsSettingsSection(
                         isPreviewing = isPreviewingThis,
                         isSynthesizingPreview = isPreviewingThis && ttsState.isSynthesizing,
                         onDownload = { onDownloadTtsModel(spec) },
+                        onPause = { onPauseTtsModelDownload(spec.id) },
                         onCancel = { onCancelTtsModelDownload(spec.id) },
                         onActivate = { onActivateTtsModel(spec) },
                         onPreview = { previewTts.previewSpecificNeuralModel(spec, sampleText) },
+                        onShare = { onShareTtsModel(spec) },
                         onDeleteRequest = { modelPendingDelete = spec }
                     )
                 }
@@ -1062,9 +1090,11 @@ private fun TtsVoiceModelCard(
     isPreviewing: Boolean,
     isSynthesizingPreview: Boolean,
     onDownload: () -> Unit,
+    onPause: () -> Unit,
     onCancel: () -> Unit,
     onActivate: () -> Unit,
     onPreview: () -> Unit,
+    onShare: () -> Unit,
     onDeleteRequest: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -1207,20 +1237,39 @@ private fun TtsVoiceModelCard(
                                 text = "$readMb / $totalMb ($pctText)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
                             )
-                            TextButton(
-                                onClick = onCancel,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier.testTag("cancel_tts_download_${spec.id}")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = strings.cancel,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(strings.cancel, style = MaterialTheme.typography.labelSmall)
+                                TextButton(
+                                    onClick = onPause,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("pause_tts_download_${spec.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Pause,
+                                        contentDescription = strings.downloadPause,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(strings.downloadPause, style = MaterialTheme.typography.labelSmall)
+                                }
+                                TextButton(
+                                    onClick = onCancel,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("cancel_tts_download_${spec.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = strings.cancel,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(strings.cancel, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                         LinearProgressIndicator(
@@ -1230,6 +1279,56 @@ private fun TtsVoiceModelCard(
                                 .height(7.dp)
                                 .clip(RoundedCornerShape(8.dp))
                         )
+                    }
+                }
+
+                is ModelInstallState.Paused -> {
+                    val readMb = formatTtsStorageMb(installState.bytesRead, strings.isPersian)
+                    val totalMb = formatTtsStorageMb(installState.totalBytes, strings.isPersian)
+                    val pctText = PhoneNumberUtilsExt.localizeDigits("${installState.percent}%", strings.isPersian)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "${strings.downloadPausedLabel} • $readMb / $totalMb ($pctText)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        LinearProgressIndicator(
+                            progress = { (installState.percent / 100f).coerceIn(0f, 1f) },
+                            color = MaterialTheme.colorScheme.secondary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onDownload,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("resume_tts_download_${spec.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.downloadResume)
+                            }
+                            OutlinedButton(
+                                onClick = onCancel,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("cancel_paused_tts_${spec.id}")
+                            ) {
+                                Text(strings.cancel)
+                            }
+                        }
                     }
                 }
 
@@ -1256,7 +1355,7 @@ private fun TtsVoiceModelCard(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (isActive) {
                             Surface(
@@ -1265,7 +1364,7 @@ private fun TtsVoiceModelCard(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center
                                 ) {
@@ -1273,14 +1372,15 @@ private fun TtsVoiceModelCard(
                                         imageVector = Icons.Filled.CheckCircle,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(17.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = strings.settingsVoiceActiveModel,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onPrimary,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -1288,7 +1388,7 @@ private fun TtsVoiceModelCard(
                             FilledTonalButton(
                                 onClick = onActivate,
                                 shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("activate_tts_model_${spec.id}")
@@ -1298,10 +1398,10 @@ private fun TtsVoiceModelCard(
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(5.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = strings.settingsVoiceSelectModel,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelSmall,
                                     maxLines = 1
                                 )
                             }
@@ -1311,7 +1411,7 @@ private fun TtsVoiceModelCard(
                         OutlinedButton(
                             onClick = onPreview,
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             modifier = Modifier.testTag("preview_tts_model_${spec.id}")
                         ) {
                             if (isSynthesizingPreview) {
@@ -1326,11 +1426,24 @@ private fun TtsVoiceModelCard(
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = if (isPreviewing) strings.voiceStop else strings.settingsTtsVoicePreview,
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onShare,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("share_tts_model_${spec.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = strings.modelShareAction,
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
 

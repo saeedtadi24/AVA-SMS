@@ -1,6 +1,8 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import android.telephony.SubscriptionManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -22,6 +24,12 @@ import com.example.model.TtsVoicePersona
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
+import com.example.share.BluetoothPeerDevice
+import com.example.share.InstalledBundleResult
+import com.example.share.ModelShareCoordinator
+import com.example.share.ModelShareUiState
+import com.example.share.ShareableModelInfo
+import com.example.share.ShareableModelKind
 import com.example.sms.SmsSendException
 import com.example.sms.SmsSendFailureReason
 import com.example.sms.SmsSender
@@ -35,6 +43,7 @@ import com.example.util.FaStrings
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.VoiceLocale
 import com.example.voice.ModelInstallState
+import com.example.voice.VoiceModelCatalog
 import com.example.voice.VoiceModelManager
 import com.example.voice.VoiceModelSpec
 import kotlinx.coroutines.delay
@@ -87,12 +96,20 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     private val preferencesRepository = PreferencesRepository(appContext)
     private val voiceModelManager = VoiceModelManager.getInstance(appContext)
     private val ttsModelManager = TtsModelManager.getInstance(appContext)
+    private val modelShareCoordinator = ModelShareCoordinator(
+        context = appContext,
+        voiceModelManager = voiceModelManager,
+        ttsModelManager = ttsModelManager,
+        onModelInstalledFromShare = { installed -> onSharedModelInstalled(installed) }
+    )
 
     val voiceModelStates: StateFlow<Map<String, ModelInstallState>> = voiceModelManager.modelStates
     val voiceModelsStorageBytes: StateFlow<Long> = voiceModelManager.totalStorageBytes
 
     val ttsModelStates: StateFlow<Map<String, ModelInstallState>> = ttsModelManager.modelStates
     val ttsModelsStorageBytes: StateFlow<Long> = ttsModelManager.totalStorageBytes
+
+    val modelShareState: StateFlow<ModelShareUiState> = modelShareCoordinator.state
 
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferencesFlow
         .stateIn(
@@ -726,6 +743,10 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun pauseTtsModelDownload(modelId: String) {
+        ttsModelManager.pauseDownload(modelId)
+    }
+
     fun cancelTtsModelDownload(modelId: String) {
         ttsModelManager.cancelDownload(modelId)
     }
@@ -778,6 +799,10 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun pauseVoiceModelDownload(modelId: String) {
+        voiceModelManager.pauseDownload(modelId)
+    }
+
     fun cancelVoiceModelDownload(modelId: String) {
         voiceModelManager.cancelDownload(modelId)
     }
@@ -797,6 +822,114 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteVoiceModel(spec: VoiceModelSpec, deletedToast: String) {
         voiceModelManager.deleteModel(spec.id)
         _uiEvent.tryEmit(deletedToast)
+    }
+
+    // Peer-to-Peer Model Sharing (Wi-Fi mDNS/HTTP, Bluetooth RFCOMM, FileProvider / .avamodel import)
+    fun shareVoiceModel(spec: VoiceModelSpec) {
+        modelShareCoordinator.startSendingModel(
+            ShareableModelInfo(
+                kind = ShareableModelKind.VOICE_STT,
+                modelId = spec.id,
+                nameFa = spec.nameFa,
+                nameEn = spec.nameEn,
+                sizeMb = spec.sizeMb
+            )
+        )
+    }
+
+    fun shareTtsModel(spec: TtsModelSpec) {
+        modelShareCoordinator.startSendingModel(
+            ShareableModelInfo(
+                kind = ShareableModelKind.NEURAL_TTS,
+                modelId = spec.id,
+                nameFa = spec.nameFa,
+                nameEn = spec.nameEn,
+                sizeMb = spec.sizeMb
+            )
+        )
+    }
+
+    fun openReceiveModelSheet() {
+        modelShareCoordinator.openReceiveSheet()
+    }
+
+    fun refreshReceivePeers() {
+        modelShareCoordinator.refreshReceivePeers()
+    }
+
+    fun refreshBluetoothShareState() {
+        modelShareCoordinator.refreshBluetoothHostingIfSending()
+    }
+
+    fun receiveModelFromWifi(host: String, port: Int, label: String = "") {
+        modelShareCoordinator.receiveFromWifiPeer(host, port, label)
+    }
+
+    fun receiveModelFromBluetooth(device: BluetoothPeerDevice) {
+        modelShareCoordinator.receiveFromBluetoothDevice(device)
+    }
+
+    fun importModelFromUri(uri: Uri) {
+        modelShareCoordinator.importFromFileUri(uri)
+    }
+
+    fun buildSystemShareIntent(chooserTitle: String): Intent? {
+        return modelShareCoordinator.buildSystemShareIntentForActiveBundle(chooserTitle)
+    }
+
+    fun cancelActiveShareTransfer() {
+        modelShareCoordinator.cancelActiveTransfer()
+    }
+
+    fun closeModelShare() {
+        modelShareCoordinator.close()
+    }
+
+    private fun onSharedModelInstalled(result: InstalledBundleResult) {
+        viewModelScope.launch {
+            when (result.kind) {
+                ShareableModelKind.VOICE_STT -> {
+                    val spec = VoiceModelCatalog.findById(result.modelId)
+                    if (spec != null) {
+                        if (spec.locale == VoiceLocale.PERSIAN) {
+                            preferencesRepository.setActivePersianModelId(spec.id)
+                        } else {
+                            preferencesRepository.setActiveEnglishModelId(spec.id)
+                        }
+                        preferencesRepository.setVoiceEngineType(VoiceEngineType.VOSK_OFFLINE)
+                    }
+                }
+                ShareableModelKind.NEURAL_TTS -> {
+                    val spec = TtsModelCatalog.findById(result.modelId)
+                    if (spec != null) {
+                        if (spec.locale == VoiceLocale.PERSIAN) {
+                            preferencesRepository.setActiveTtsPersianModelId(spec.id)
+                        } else {
+                            preferencesRepository.setActiveTtsEnglishModelId(spec.id)
+                        }
+                        syncGenderIfExplicitlyLocked(spec.gender)
+                        if (preferences.value.ttsEngineType == TtsEngineType.ANDROID_SYSTEM) {
+                            preferencesRepository.setTtsEngineType(TtsEngineType.NEURAL_OFFLINE)
+                        }
+                    }
+                }
+            }
+            val isFa = when (preferences.value.language) {
+                AppLanguage.PERSIAN -> true
+                AppLanguage.ENGLISH -> false
+                AppLanguage.SYSTEM -> {
+                    val lang = Locale.getDefault().language.lowercase(Locale.US)
+                    lang == "fa" || lang == "per" || lang == "fas"
+                }
+            }
+            val strings = if (isFa) FaStrings else EnStrings
+            _uiEvent.tryEmit(strings.modelShareReceivedToast)
+        }
+    }
+
+    override fun onCleared() {
+        modelShareCoordinator.close()
+        super.onCleared()
     }
 
     fun emitFeedback(message: String) {

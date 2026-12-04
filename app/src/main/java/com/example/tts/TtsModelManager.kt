@@ -64,6 +64,8 @@ class TtsModelManager private constructor(private val appContext: Context) {
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val pausedIds = ConcurrentHashMap.newKeySet<String>()
+    private val expectedTotalBytesById = ConcurrentHashMap<String, Long>()
 
     private val _modelStates = MutableStateFlow<Map<String, ModelInstallState>>(emptyMap())
     val modelStates: StateFlow<Map<String, ModelInstallState>> = _modelStates.asStateFlow()
@@ -91,7 +93,21 @@ class TtsModelManager private constructor(private val appContext: Context) {
                         totalDisk += size
                         updated[spec.id] = ModelInstallState.Installed(sizeOnDiskBytes = size)
                     } else {
-                        updated[spec.id] = ModelInstallState.NotInstalled
+                        val partFile = File(tempDir, "${spec.id}.tar.bz2.part")
+                        if (partFile.isFile && partFile.length() > 0L) {
+                            val total = expectedTotalBytesById[spec.id]
+                                ?: (spec.sizeMb * 1024L * 1024L).coerceAtLeast(partFile.length())
+                            val pct = ((partFile.length() * 100L) / total.coerceAtLeast(1L))
+                                .toInt()
+                                .coerceIn(0, 99)
+                            updated[spec.id] = ModelInstallState.Paused(
+                                bytesRead = partFile.length(),
+                                totalBytes = total,
+                                percent = pct
+                            )
+                        } else {
+                            updated[spec.id] = ModelInstallState.NotInstalled
+                        }
                     }
                 }
             }
@@ -155,6 +171,40 @@ class TtsModelManager private constructor(private val appContext: Context) {
         return null
     }
 
+    fun getInstalledModelStorageDir(modelId: String): File? {
+        return resolveInstalledModel(modelId)?.rootDir
+    }
+
+    /**
+     * Installs a verified Piper/VITS neural TTS model from a peer-shared directory (Wi-Fi / Bluetooth / .avamodel).
+     */
+    fun installFromSharedDirectory(modelId: String, extractedSourceDir: File): Boolean {
+        val spec = TtsModelCatalog.findById(modelId) ?: return false
+        val modelRoot = findNestedPiperModelDir(spec, extractedSourceDir) ?: return false
+
+        cancelDownload(spec.id)
+        SherpaNeuralTtsEngine.getInstance().evictModel(spec.id)
+
+        val targetDir = File(modelsRootDir, spec.id)
+        if (targetDir.exists()) targetDir.deleteRecursively()
+        targetDir.mkdirs()
+
+        val copiedOk = runCatching {
+            modelRoot.copyRecursively(targetDir, overwrite = true)
+        }.getOrDefault(false)
+
+        if (!copiedOk || locatePiperFiles(spec, targetDir) == null) {
+            targetDir.deleteRecursively()
+            return false
+        }
+
+        File(targetDir, READY_MARKER_FILE).writeText(".")
+        val diskBytes = calculateDirectorySize(targetDir)
+        updateState(spec.id, ModelInstallState.Installed(sizeOnDiskBytes = diskBytes))
+        recomputeTotalStorage()
+        return true
+    }
+
     fun downloadModel(
         spec: TtsModelSpec,
         onInstalled: (() -> Unit)? = null
@@ -166,17 +216,27 @@ class TtsModelManager private constructor(private val appContext: Context) {
             return
         }
 
+        pausedIds.remove(spec.id)
+
         val job = scope.launch {
             val partFile = File(tempDir, "${spec.id}.tar.bz2.part")
             val targetDir = File(modelsRootDir, spec.id)
 
             try {
+                partFile.parentFile?.mkdirs()
+                val existingBytes = if (partFile.isFile) partFile.length() else 0L
+                val initialExpected = expectedTotalBytesById[spec.id]
+                    ?: (spec.sizeMb * 1024L * 1024L).coerceAtLeast(existingBytes)
+                val initialPct = ((existingBytes * 100L) / initialExpected.coerceAtLeast(1L))
+                    .toInt()
+                    .coerceIn(0, 99)
+
                 updateState(
                     spec.id,
                     ModelInstallState.Downloading(
-                        bytesRead = 0L,
-                        totalBytes = spec.sizeMb * 1024L * 1024L,
-                        percent = 0
+                        bytesRead = existingBytes,
+                        totalBytes = initialExpected,
+                        percent = initialPct
                     )
                 )
 
@@ -184,66 +244,101 @@ class TtsModelManager private constructor(private val appContext: Context) {
                 var downloadedOk = false
 
                 for (url in urlsToTry) {
-                    if (!isActive) throw CancellationException("Download cancelled")
-                    val request = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "AVASMS-Android/1.0")
-                        .build()
+                    if (!isActive || pausedIds.contains(spec.id)) {
+                        throw CancellationException("Download paused or cancelled")
+                    }
 
-                    val call = httpClient.newCall(request)
-                    activeCalls[spec.id] = call
-
-                    val response = call.execute()
-                    response.use { resp ->
-                        if (!resp.isSuccessful) {
-                            return@use
+                    var resumeOffset = if (partFile.isFile) partFile.length() else 0L
+                    for (attempt in 0..1) {
+                        if (!isActive || pausedIds.contains(spec.id)) {
+                            throw CancellationException("Download paused or cancelled")
                         }
 
-                        val body = resp.body ?: return@use
-
-                        val contentLength = body.contentLength()
-                        val expectedBytes = if (contentLength > 0L) {
-                            contentLength
-                        } else {
-                            spec.sizeMb * 1024L * 1024L
+                        val reqBuilder = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "AVASMS-Android/1.0")
+                        if (resumeOffset > 0L) {
+                            reqBuilder.header("Range", "bytes=$resumeOffset-")
                         }
 
-                        if (partFile.exists()) partFile.delete()
-                        partFile.parentFile?.mkdirs()
+                        val call = httpClient.newCall(reqBuilder.build())
+                        activeCalls[spec.id] = call
 
-                        var downloaded = 0L
-                        var lastEmitMs = 0L
-                        val buffer = ByteArray(16 * 1024)
-
-                        body.byteStream().use { input ->
-                            FileOutputStream(partFile).use { output ->
-                                while (true) {
-                                    if (!isActive) throw CancellationException("Download cancelled")
-                                    val read = input.read(buffer)
-                                    if (read == -1) break
-                                    output.write(buffer, 0, read)
-                                    downloaded += read
-
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastEmitMs >= 120L) {
-                                        lastEmitMs = now
-                                        val pct = ((downloaded * 100L) / expectedBytes.coerceAtLeast(1L))
-                                            .toInt()
-                                            .coerceIn(0, 99)
-                                        updateState(
-                                            spec.id,
-                                            ModelInstallState.Downloading(
-                                                bytesRead = downloaded,
-                                                totalBytes = expectedBytes,
-                                                percent = pct
-                                            )
-                                        )
-                                    }
+                        val response = call.execute()
+                        var retryFromZero = false
+                        response.use { resp ->
+                            if (resp.code == 416 && resumeOffset > 0L) {
+                                val totalFromRange = parseTotalBytesFromContentRange(resp.header("Content-Range"))
+                                if (totalFromRange != null && resumeOffset == totalFromRange) {
+                                    downloadedOk = true
+                                    return@use
                                 }
-                                output.flush()
+                                partFile.delete()
+                                resumeOffset = 0L
+                                retryFromZero = true
+                                return@use
                             }
+
+                            if (!resp.isSuccessful) {
+                                return@use
+                            }
+
+                            val body = resp.body ?: return@use
+                            val isPartial = resp.code == 206 && resumeOffset > 0L
+                            if (!isPartial && resumeOffset > 0L) {
+                                resumeOffset = 0L
+                                if (partFile.exists()) partFile.delete()
+                            }
+
+                            val contentLength = body.contentLength()
+                            val totalFromRange = parseTotalBytesFromContentRange(resp.header("Content-Range"))
+                            val expectedBytes = when {
+                                totalFromRange != null && totalFromRange > 0L -> totalFromRange
+                                isPartial && contentLength > 0L -> resumeOffset + contentLength
+                                contentLength > 0L -> contentLength
+                                else -> (spec.sizeMb * 1024L * 1024L).coerceAtLeast(resumeOffset + 1L)
+                            }
+                            expectedTotalBytesById[spec.id] = expectedBytes
+
+                            var downloaded = resumeOffset
+                            var lastEmitMs = 0L
+                            val buffer = ByteArray(16 * 1024)
+
+                            body.byteStream().use { input ->
+                                FileOutputStream(partFile, isPartial).use { output ->
+                                    while (true) {
+                                        if (!isActive || pausedIds.contains(spec.id)) {
+                                            output.flush()
+                                            throw CancellationException("Download paused or cancelled")
+                                        }
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        output.write(buffer, 0, read)
+                                        downloaded += read
+
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastEmitMs >= 120L) {
+                                            lastEmitMs = now
+                                            val pct = ((downloaded * 100L) / expectedBytes.coerceAtLeast(1L))
+                                                .toInt()
+                                                .coerceIn(0, 99)
+                                            updateState(
+                                                spec.id,
+                                                ModelInstallState.Downloading(
+                                                    bytesRead = downloaded,
+                                                    totalBytes = expectedBytes,
+                                                    percent = pct
+                                                )
+                                            )
+                                        }
+                                    }
+                                    output.flush()
+                                }
+                            }
+                            downloadedOk = true
                         }
-                        downloadedOk = true
+                        if (downloadedOk) break
+                        if (!retryFromZero) break
                     }
                     if (downloadedOk) break
                 }
@@ -253,7 +348,9 @@ class TtsModelManager private constructor(private val appContext: Context) {
                     return@launch
                 }
 
-                if (!isActive) throw CancellationException("Cancelled before extraction")
+                if (!isActive || pausedIds.contains(spec.id)) {
+                    throw CancellationException("Paused or cancelled before extraction")
+                }
 
                 updateState(spec.id, ModelInstallState.Extracting(percent = 0))
                 if (targetDir.exists()) targetDir.deleteRecursively()
@@ -265,12 +362,13 @@ class TtsModelManager private constructor(private val appContext: Context) {
                     onProgress = { pct ->
                         updateState(spec.id, ModelInstallState.Extracting(percent = pct))
                     },
-                    checkActive = { isActive }
+                    checkActive = { isActive && !pausedIds.contains(spec.id) }
                 )
 
                 val modelRoot = findNestedPiperModelDir(spec, targetDir)
                 if (modelRoot == null) {
                     targetDir.deleteRecursively()
+                    partFile.delete()
                     updateState(spec.id, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
                     return@launch
                 }
@@ -278,27 +376,63 @@ class TtsModelManager private constructor(private val appContext: Context) {
                 val relativePath = modelRoot.relativeTo(targetDir).path.ifBlank { "." }
                 File(targetDir, READY_MARKER_FILE).writeText(relativePath)
                 partFile.delete()
+                expectedTotalBytesById.remove(spec.id)
 
                 val diskBytes = calculateDirectorySize(targetDir)
                 updateState(spec.id, ModelInstallState.Installed(sizeOnDiskBytes = diskBytes))
                 recomputeTotalStorage()
                 onInstalled?.invoke()
             } catch (_: CancellationException) {
-                partFile.delete()
-                if (!isModelInstalled(spec.id)) {
-                    targetDir.deleteRecursively()
-                    updateState(spec.id, ModelInstallState.NotInstalled)
+                if (pausedIds.contains(spec.id)) {
+                    val savedBytes = if (partFile.isFile) partFile.length() else 0L
+                    val total = expectedTotalBytesById[spec.id]
+                        ?: (spec.sizeMb * 1024L * 1024L).coerceAtLeast(savedBytes)
+                    val pct = ((savedBytes * 100L) / total.coerceAtLeast(1L))
+                        .toInt()
+                        .coerceIn(0, 99)
+                    updateState(
+                        spec.id,
+                        ModelInstallState.Paused(
+                            bytesRead = savedBytes,
+                            totalBytes = total,
+                            percent = pct
+                        )
+                    )
+                } else {
+                    partFile.delete()
+                    expectedTotalBytesById.remove(spec.id)
+                    if (!isModelInstalled(spec.id)) {
+                        targetDir.deleteRecursively()
+                        updateState(spec.id, ModelInstallState.NotInstalled)
+                    }
                 }
             } catch (io: IOException) {
-                partFile.delete()
-                val err = if (io.message?.contains("ENOSPC", ignoreCase = true) == true) {
-                    ModelDownloadError.STORAGE_ERROR
-                } else if (!isNetworkAvailable()) {
-                    ModelDownloadError.NO_INTERNET
+                if (pausedIds.contains(spec.id)) {
+                    val savedBytes = if (partFile.isFile) partFile.length() else 0L
+                    val total = expectedTotalBytesById[spec.id]
+                        ?: (spec.sizeMb * 1024L * 1024L).coerceAtLeast(savedBytes)
+                    val pct = ((savedBytes * 100L) / total.coerceAtLeast(1L))
+                        .toInt()
+                        .coerceIn(0, 99)
+                    updateState(
+                        spec.id,
+                        ModelInstallState.Paused(
+                            bytesRead = savedBytes,
+                            totalBytes = total,
+                            percent = pct
+                        )
+                    )
                 } else {
-                    ModelDownloadError.HTTP_ERROR
+                    val err = if (io.message?.contains("ENOSPC", ignoreCase = true) == true) {
+                        partFile.delete()
+                        ModelDownloadError.STORAGE_ERROR
+                    } else if (!isNetworkAvailable()) {
+                        ModelDownloadError.NO_INTERNET
+                    } else {
+                        ModelDownloadError.HTTP_ERROR
+                    }
+                    updateState(spec.id, ModelInstallState.Error(err))
                 }
-                updateState(spec.id, ModelInstallState.Error(err))
             } catch (_: SecurityException) {
                 partFile.delete()
                 targetDir.deleteRecursively()
@@ -318,7 +452,30 @@ class TtsModelManager private constructor(private val appContext: Context) {
         activeJobs[spec.id] = job
     }
 
+    fun pauseDownload(modelId: String) {
+        val currentState = _modelStates.value[modelId]
+        if (currentState !is ModelInstallState.Downloading) return
+        pausedIds.add(modelId)
+        activeCalls.remove(modelId)?.cancel()
+        activeJobs.remove(modelId)?.cancel()
+
+        val partFile = File(tempDir, "$modelId.tar.bz2.part")
+        val savedBytes = if (partFile.isFile) partFile.length() else currentState.bytesRead
+        val total = expectedTotalBytesById[modelId] ?: currentState.totalBytes.coerceAtLeast(savedBytes)
+        val pct = ((savedBytes * 100L) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
+        updateState(
+            modelId,
+            ModelInstallState.Paused(
+                bytesRead = savedBytes,
+                totalBytes = total,
+                percent = pct
+            )
+        )
+    }
+
     fun cancelDownload(modelId: String) {
+        pausedIds.remove(modelId)
+        expectedTotalBytesById.remove(modelId)
         activeCalls.remove(modelId)?.cancel()
         activeJobs.remove(modelId)?.cancel()
         File(tempDir, "$modelId.tar.bz2.part").delete()
@@ -335,6 +492,13 @@ class TtsModelManager private constructor(private val appContext: Context) {
             updateState(modelId, ModelInstallState.NotInstalled)
             recomputeTotalStorage()
         }
+    }
+
+    private fun parseTotalBytesFromContentRange(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val slashIdx = header.lastIndexOf('/')
+        if (slashIdx == -1 || slashIdx >= header.lastIndex) return null
+        return header.substring(slashIdx + 1).trim().toLongOrNull()
     }
 
     private fun extractTarBz2Safely(

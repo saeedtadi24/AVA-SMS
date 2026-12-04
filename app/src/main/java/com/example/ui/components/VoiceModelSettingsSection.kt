@@ -27,12 +27,16 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -85,9 +89,12 @@ fun VoiceModelSettingsSection(
     onEngineChange: (VoiceEngineType) -> Unit,
     onDefaultVoiceLocaleChange: (VoiceDefaultLocale) -> Unit,
     onDownloadModel: (VoiceModelSpec) -> Unit,
+    onPauseDownload: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
     onActivateModel: (VoiceModelSpec) -> Unit,
     onDeleteModel: (VoiceModelSpec) -> Unit,
+    onShareModel: (VoiceModelSpec) -> Unit,
+    onOpenReceiveModel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -367,6 +374,26 @@ fun VoiceModelSettingsSection(
                     )
                 }
 
+                FilledTonalButton(
+                    onClick = onOpenReceiveModel,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("voice_receive_model_p2p_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Wifi,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = strings.modelReceiveButton,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+
                 // Model Cards
                 filteredModels.forEach { spec ->
                     val installState = modelStates[spec.id] ?: ModelInstallState.NotInstalled
@@ -381,8 +408,10 @@ fun VoiceModelSettingsSection(
                         installState = installState,
                         isActive = isActiveForLocale && installState is ModelInstallState.Installed,
                         onDownload = { onDownloadModel(spec) },
+                        onPause = { onPauseDownload(spec.id) },
                         onCancel = { onCancelDownload(spec.id) },
                         onActivate = { onActivateModel(spec) },
+                        onShare = { onShareModel(spec) },
                         onDeleteRequest = { modelPendingDelete = spec }
                     )
                 }
@@ -538,8 +567,10 @@ private fun VoiceModelItemCard(
     installState: ModelInstallState,
     isActive: Boolean,
     onDownload: () -> Unit,
+    onPause: () -> Unit,
     onCancel: () -> Unit,
     onActivate: () -> Unit,
+    onShare: () -> Unit,
     onDeleteRequest: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -668,20 +699,39 @@ private fun VoiceModelItemCard(
                                 text = "$readMb / $totalMb ($pctText)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
                             )
-                            TextButton(
-                                onClick = onCancel,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier.testTag("cancel_download_${spec.id}")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = strings.cancel,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(strings.cancel, style = MaterialTheme.typography.labelSmall)
+                                TextButton(
+                                    onClick = onPause,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("pause_download_${spec.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Pause,
+                                        contentDescription = strings.downloadPause,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(strings.downloadPause, style = MaterialTheme.typography.labelSmall)
+                                }
+                                TextButton(
+                                    onClick = onCancel,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("cancel_download_${spec.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = strings.cancel,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(strings.cancel, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                         LinearProgressIndicator(
@@ -691,6 +741,62 @@ private fun VoiceModelItemCard(
                                 .height(7.dp)
                                 .clip(RoundedCornerShape(8.dp))
                         )
+                    }
+                }
+
+                is ModelInstallState.Paused -> {
+                    val readMb = formatStorageMb(installState.bytesRead, strings.isPersian)
+                    val totalMb = formatStorageMb(installState.totalBytes, strings.isPersian)
+                    val pctText = PhoneNumberUtilsExt.localizeDigits("${installState.percent}%", strings.isPersian)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${strings.downloadPausedLabel} • $readMb / $totalMb ($pctText)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.secondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { (installState.percent / 100f).coerceIn(0f, 1f) },
+                            color = MaterialTheme.colorScheme.secondary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onDownload,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("resume_download_${spec.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.downloadResume)
+                            }
+                            OutlinedButton(
+                                onClick = onCancel,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("cancel_paused_${spec.id}")
+                            ) {
+                                Text(strings.cancel)
+                            }
+                        }
                     }
                 }
 
@@ -717,7 +823,7 @@ private fun VoiceModelItemCard(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (isActive) {
                             Surface(
@@ -726,7 +832,7 @@ private fun VoiceModelItemCard(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center
                                 ) {
@@ -761,6 +867,19 @@ private fun VoiceModelItemCard(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(strings.settingsVoiceSelectModel)
                             }
+                        }
+
+                        IconButton(
+                            onClick = onShare,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("share_voice_model_${spec.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = strings.modelShareAction,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
 
                         IconButton(

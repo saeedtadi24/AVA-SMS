@@ -494,6 +494,51 @@ fun TtsMissingNeuralModelDialog(
                                 )
                             }
 
+                            is ModelInstallState.Paused -> {
+                                val pct = PhoneNumberUtilsExt.localizeDigits("${installState.percent}%", strings.isPersian)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${strings.downloadPausedLabel} ($pct)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    TextButton(
+                                        onClick = onCancelDownload,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text(strings.cancel, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (installState.percent / 100f).coerceIn(0f, 1f) },
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                )
+                                Button(
+                                    onClick = onQuickDownload,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("tts_neural_resume_download_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(strings.downloadResume)
+                                }
+                            }
+
                             is ModelInstallState.Extracting -> {
                                 val pct = PhoneNumberUtilsExt.localizeDigits("${installState.percent}%", strings.isPersian)
                                 Text(

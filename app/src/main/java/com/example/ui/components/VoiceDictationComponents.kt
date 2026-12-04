@@ -517,6 +517,27 @@ fun OfflineVoicePackDialog(
                         )
                     }
 
+                    is ModelInstallState.Paused -> {
+                        val pctStr = PhoneNumberUtilsExt.localizeDigits(
+                            "${recommendedInstallState.percent}%",
+                            strings.isPersian
+                        )
+                        Text(
+                            text = "${strings.downloadPausedLabel} ($pctStr)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                        LinearProgressIndicator(
+                            progress = { (recommendedInstallState.percent / 100f).coerceIn(0f, 1f) },
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    }
+
                     is ModelInstallState.Extracting -> {
                         val pctStr = PhoneNumberUtilsExt.localizeDigits(
                             "${recommendedInstallState.percent}%",
@@ -587,6 +608,7 @@ fun OfflineVoicePackDialog(
                 } else {
                     val isBusy = recommendedInstallState is ModelInstallState.Downloading ||
                         recommendedInstallState is ModelInstallState.Extracting
+                    val isPaused = recommendedInstallState is ModelInstallState.Paused
 
                     if (recommendedModel != null) {
                         val sizeStr = PhoneNumberUtilsExt.localizeDigits(
@@ -617,7 +639,10 @@ fun OfflineVoicePackDialog(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("${strings.voiceDialogQuickDownload} ($sizeStr)")
+                                Text(
+                                    if (isPaused) strings.downloadResume
+                                    else "${strings.voiceDialogQuickDownload} ($sizeStr)"
+                                )
                             }
                         }
                     }

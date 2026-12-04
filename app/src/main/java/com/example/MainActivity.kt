@@ -91,8 +91,17 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Case 2: Opened via system sms:/smsto:/mms:/mmsto: or ACTION_SEND/ACTION_SENDTO
+        // Case 2: Opened a shared .avamodel bundle (e.g. received via Bluetooth OPP or Quick Share)
         val action = intent.action
+        val dataUri = intent.data
+        if (action == Intent.ACTION_VIEW && dataUri != null &&
+            (dataUri.scheme == "content" || dataUri.scheme == "file")
+        ) {
+            viewModel.importModelFromUri(dataUri)
+            return
+        }
+
+        // Case 3: Opened via system sms:/smsto:/mms:/mmsto: or ACTION_SEND/ACTION_SENDTO
         if (action == Intent.ACTION_SENDTO || action == Intent.ACTION_SEND || action == Intent.ACTION_VIEW) {
             val recipient = intent.data?.schemeSpecificPart
                 ?.substringBefore('?')

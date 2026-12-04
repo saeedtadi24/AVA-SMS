@@ -55,6 +55,7 @@ import com.example.model.SmsCategory
 import com.example.model.TtsEngineType
 import com.example.model.VoiceEngineType
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.ModelShareDialog
 import com.example.ui.screens.ArchivedScreen
 import com.example.ui.screens.ConversationScreen
 import com.example.ui.screens.InboxScreen
@@ -98,6 +99,7 @@ fun AvaSmsApp(
     val voiceModelsStorageBytes by viewModel.voiceModelsStorageBytes.collectAsStateWithLifecycle()
     val ttsModelStates by viewModel.ttsModelStates.collectAsStateWithLifecycle()
     val ttsModelsStorageBytes by viewModel.ttsModelsStorageBytes.collectAsStateWithLifecycle()
+    val modelShareState by viewModel.modelShareState.collectAsStateWithLifecycle()
 
     var currentDestination by rememberSaveable { mutableStateOf(MainDestination.INBOX) }
     var showNewMessage by rememberSaveable { mutableStateOf(false) }
@@ -273,6 +275,7 @@ fun AvaSmsApp(
                                 onDownloadVoiceModel = { spec ->
                                     viewModel.downloadVoiceModel(spec, strings.settingsVoiceModelInstalledToast)
                                 },
+                                onPauseVoiceModelDownload = viewModel::pauseVoiceModelDownload,
                                 onCancelVoiceModelDownload = viewModel::cancelVoiceModelDownload,
                                 onActivateVoiceModel = { spec ->
                                     viewModel.activateVoiceModel(spec, strings.settingsVoiceModelActivatedToast)
@@ -280,6 +283,7 @@ fun AvaSmsApp(
                                 onDeleteVoiceModel = { spec ->
                                     viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
                                 },
+                                onShareVoiceModel = viewModel::shareVoiceModel,
                                 onTtsEngineChange = viewModel::setTtsEngineType,
                                 onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
                                 onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
@@ -289,6 +293,7 @@ fun AvaSmsApp(
                                 onDownloadTtsModel = { spec ->
                                     viewModel.downloadTtsModel(spec, strings.settingsTtsModelInstalledToast)
                                 },
+                                onPauseTtsModelDownload = viewModel::pauseTtsModelDownload,
                                 onCancelTtsModelDownload = viewModel::cancelTtsModelDownload,
                                 onActivateTtsModel = { spec ->
                                     viewModel.activateTtsModel(spec, strings.settingsTtsModelActivatedToast)
@@ -296,6 +301,8 @@ fun AvaSmsApp(
                                 onDeleteTtsModel = { spec ->
                                     viewModel.deleteTtsModel(spec, strings.settingsTtsModelDeletedToast)
                                 },
+                                onShareTtsModel = viewModel::shareTtsModel,
+                                onOpenReceiveModel = viewModel::openReceiveModelSheet,
                                 onSetDefaultSmsClick = requestDefaultSms
                             )
                         }
@@ -463,6 +470,7 @@ fun AvaSmsApp(
                             onDownloadVoiceModel = { spec ->
                                 viewModel.downloadVoiceModel(spec, strings.settingsVoiceModelInstalledToast)
                             },
+                            onPauseVoiceModelDownload = viewModel::pauseVoiceModelDownload,
                             onCancelVoiceModelDownload = viewModel::cancelVoiceModelDownload,
                             onActivateVoiceModel = { spec ->
                                 viewModel.activateVoiceModel(spec, strings.settingsVoiceModelActivatedToast)
@@ -470,6 +478,7 @@ fun AvaSmsApp(
                             onDeleteVoiceModel = { spec ->
                                 viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
                             },
+                            onShareVoiceModel = viewModel::shareVoiceModel,
                             onTtsEngineChange = viewModel::setTtsEngineType,
                             onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
                             onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
@@ -479,6 +488,7 @@ fun AvaSmsApp(
                             onDownloadTtsModel = { spec ->
                                 viewModel.downloadTtsModel(spec, strings.settingsTtsModelInstalledToast)
                             },
+                            onPauseTtsModelDownload = viewModel::pauseTtsModelDownload,
                             onCancelTtsModelDownload = viewModel::cancelTtsModelDownload,
                             onActivateTtsModel = { spec ->
                                 viewModel.activateTtsModel(spec, strings.settingsTtsModelActivatedToast)
@@ -486,6 +496,8 @@ fun AvaSmsApp(
                             onDeleteTtsModel = { spec ->
                                 viewModel.deleteTtsModel(spec, strings.settingsTtsModelDeletedToast)
                             },
+                            onShareTtsModel = viewModel::shareTtsModel,
+                            onOpenReceiveModel = viewModel::openReceiveModelSheet,
                             onSetDefaultSmsClick = requestDefaultSms
                         )
                     }
@@ -493,6 +505,19 @@ fun AvaSmsApp(
             }
         }
     }
+
+    ModelShareDialog(
+        state = modelShareState,
+        onRefreshPeers = viewModel::refreshReceivePeers,
+        onRefreshBluetoothState = viewModel::refreshBluetoothShareState,
+        onReceiveFromWifi = viewModel::receiveModelFromWifi,
+        onReceiveFromBluetooth = viewModel::receiveModelFromBluetooth,
+        onImportFromUri = viewModel::importModelFromUri,
+        onBuildSystemShareIntent = viewModel::buildSystemShareIntent,
+        onCancelTransfer = viewModel::cancelActiveShareTransfer,
+        onDismiss = viewModel::closeModelShare,
+        onFeedback = viewModel::emitFeedback
+    )
 }
 
 @Composable
