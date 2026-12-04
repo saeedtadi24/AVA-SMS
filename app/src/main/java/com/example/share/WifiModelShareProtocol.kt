@@ -51,8 +51,12 @@ data class WifiHostEndpoint(
 class WifiModelShareProtocol(context: Context) {
 
     private val appContext = context.applicationContext
-    private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
-    private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val nsdManager: NsdManager? by lazy {
+        runCatching { appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager }.getOrNull()
+    }
+    private val wifiManager: WifiManager? by lazy {
+        runCatching { appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager }.getOrNull()
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val httpClient = OkHttpClient.Builder()
