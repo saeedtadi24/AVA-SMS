@@ -16,21 +16,29 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.BusinessCenter
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Man
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Woman
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -46,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,15 +67,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.TtsEngineType
+import com.example.model.TtsVoiceGenderPreference
+import com.example.model.TtsVoicePersona
 import com.example.model.UserPreferences
 import com.example.tts.TtsModelCatalog
 import com.example.tts.TtsModelSpec
+import com.example.tts.TtsVoiceGender
 import com.example.util.LocalAppStrings
 import com.example.util.OfflineVoiceInputController
 import com.example.util.PhoneNumberUtilsExt
@@ -89,6 +103,9 @@ fun TtsSettingsSection(
     onTtsEngineChange: (TtsEngineType) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onSpeechPitchChange: (Float) -> Unit,
+    onVoiceGenderChange: (TtsVoiceGenderPreference) -> Unit,
+    onVoicePersonaChange: (TtsVoicePersona) -> Unit,
+    onConversationalModeChange: (Boolean) -> Unit,
     onDownloadTtsModel: (TtsModelSpec) -> Unit,
     onCancelTtsModelDownload: (String) -> Unit,
     onActivateTtsModel: (TtsModelSpec) -> Unit,
@@ -224,6 +241,177 @@ fun TtsSettingsSection(
                     selected = preferences.ttsEngineType == TtsEngineType.ANDROID_SYSTEM,
                     onClick = { onTtsEngineChange(TtsEngineType.ANDROID_SYSTEM) },
                     testTag = "tts_engine_system"
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+            // Voice Gender Selector (Auto / Female / Male)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = strings.settingsTtsGenderTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TtsGenderOptionTile(
+                        label = strings.settingsTtsGenderAuto,
+                        icon = Icons.Filled.AutoAwesome,
+                        selected = preferences.ttsVoiceGender == TtsVoiceGenderPreference.AUTO,
+                        onClick = { onVoiceGenderChange(TtsVoiceGenderPreference.AUTO) },
+                        testTag = "tts_gender_auto",
+                        modifier = Modifier.weight(1f)
+                    )
+                    TtsGenderOptionTile(
+                        label = strings.settingsTtsGenderFemale,
+                        icon = Icons.Filled.Woman,
+                        selected = preferences.ttsVoiceGender == TtsVoiceGenderPreference.FEMALE,
+                        onClick = { onVoiceGenderChange(TtsVoiceGenderPreference.FEMALE) },
+                        testTag = "tts_gender_female",
+                        modifier = Modifier.weight(1f)
+                    )
+                    TtsGenderOptionTile(
+                        label = strings.settingsTtsGenderMale,
+                        icon = Icons.Filled.Man,
+                        selected = preferences.ttsVoiceGender == TtsVoiceGenderPreference.MALE,
+                        onClick = { onVoiceGenderChange(TtsVoiceGenderPreference.MALE) },
+                        testTag = "tts_gender_male",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Helpful 1-tap suggestion when Female is selected without the native Persian female model installed yet
+                val femaleFaSpec = remember {
+                    TtsModelCatalog.recommendedForLocale(VoiceLocale.PERSIAN, TtsVoiceGenderPreference.FEMALE)
+                }
+                val femaleFaState = ttsModelStates[femaleFaSpec.id] ?: ModelInstallState.NotInstalled
+                if (preferences.ttsVoiceGender == TtsVoiceGenderPreference.FEMALE &&
+                    preferences.ttsEngineType != TtsEngineType.ANDROID_SYSTEM &&
+                    femaleFaState is ModelInstallState.NotInstalled
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = strings.settingsTtsFemaleModelHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalButton(
+                                onClick = { onDownloadTtsModel(femaleFaSpec) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("tts_quick_download_female_fa")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = strings.settingsTtsDownloadFemaleAction,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Voice Personality & Style Selector
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = strings.settingsTtsPersonaTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TtsVoicePersona.entries.forEach { persona ->
+                        val selected = preferences.ttsVoicePersona == persona
+                        val icon = when (persona) {
+                            TtsVoicePersona.CONVERSATIONAL -> Icons.Filled.RecordVoiceOver
+                            TtsVoicePersona.FRIENDLY -> Icons.Filled.Favorite
+                            TtsVoicePersona.FORMAL -> Icons.Filled.BusinessCenter
+                            TtsVoicePersona.CALM -> Icons.Filled.Spa
+                            TtsVoicePersona.ENERGETIC -> Icons.Filled.Bolt
+                        }
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onVoicePersonaChange(persona) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(strings.ttsPersonaLabel(persona)) },
+                            modifier = Modifier.testTag("tts_persona_${persona.name.lowercase()}")
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = strings.ttsPersonaDescription(preferences.ttsVoicePersona),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            // Conversational & Smart Number / Clock / Date Normalization Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = strings.settingsTtsConversationalModeTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = strings.settingsTtsConversationalModeDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = preferences.ttsConversationalMode,
+                    onCheckedChange = onConversationalModeChange,
+                    modifier = Modifier.testTag("settings_tts_conversational_switch")
                 )
             }
 
@@ -380,10 +568,11 @@ fun TtsSettingsSection(
             // Live preview status bar inside Settings
             if (ttsState.isSpeaking || ttsState.isSynthesizing) {
                 val activeVoice = if (strings.isPersian) ttsState.activeVoiceNameFa else ttsState.activeVoiceNameEn
+                val personaLabel = strings.ttsPersonaLabel(ttsState.activePersona)
                 val badge = if (ttsState.usingNeuralEngine) {
-                    if (activeVoice.isNotBlank()) "${strings.ttsBadgeNeural} • $activeVoice" else strings.ttsBadgeNeural
+                    if (activeVoice.isNotBlank()) "$activeVoice • $personaLabel" else "${strings.ttsBadgeNeural} • $personaLabel"
                 } else {
-                    strings.ttsBadgeSystem
+                    "${strings.ttsBadgeSystem} • $personaLabel"
                 }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -711,7 +900,9 @@ fun TtsSettingsSection(
     }
 
     missingNeuralLocale?.let { missingLoc ->
-        val recModel = remember(missingLoc) { TtsModelCatalog.recommendedForLocale(missingLoc) }
+        val recModel = remember(missingLoc, preferences.ttsVoiceGender) {
+            TtsModelCatalog.recommendedForLocale(missingLoc, preferences.ttsVoiceGender)
+        }
         val recState = ttsModelStates[recModel.id] ?: ModelInstallState.NotInstalled
         TtsMissingNeuralModelDialog(
             missingLocale = missingLoc,
@@ -752,6 +943,57 @@ fun TtsSettingsSection(
             },
             onDismiss = { missingSystemLocale = null }
         )
+    }
+}
+
+@Composable
+private fun TtsGenderOptionTile(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+        ),
+        modifier = modifier.testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -898,6 +1140,23 @@ private fun TtsVoiceModelCard(
                         showStar = true
                     )
                 }
+                TtsSpecPill(
+                    text = if (spec.gender == TtsVoiceGender.FEMALE) {
+                        strings.ttsGenderBadgeFemale
+                    } else {
+                        strings.ttsGenderBadgeMale
+                    },
+                    containerColor = if (spec.gender == TtsVoiceGender.FEMALE) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    },
+                    contentColor = if (spec.gender == TtsVoiceGender.FEMALE) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    }
+                )
                 TtsSpecPill(
                     text = sizeText,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,

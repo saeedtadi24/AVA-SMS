@@ -94,10 +94,11 @@ fun TtsLivePlaybackBar(
     val langLabel = if (state.detectedLocale == VoiceLocale.PERSIAN) strings.voiceLangFa else "EN"
     val speedLabel = formatSpeedTag(state.speechRate, strings.isPersian)
     val voiceName = if (strings.isPersian) state.activeVoiceNameFa else state.activeVoiceNameEn
+    val personaLabel = strings.ttsPersonaLabel(state.activePersona)
     val engineTag = if (state.usingNeuralEngine) {
-        if (voiceName.isNotBlank()) "${strings.ttsBadgeNeural} • $voiceName" else strings.ttsBadgeNeural
+        if (voiceName.isNotBlank()) "$voiceName • $personaLabel" else "${strings.ttsBadgeNeural} • $personaLabel"
     } else {
-        strings.ttsBadgeSystem
+        "${strings.ttsBadgeSystem} • $personaLabel"
     }
 
     AnimatedVisibility(

@@ -17,6 +17,8 @@ import com.example.model.SimInfo
 import com.example.model.SmsCategory
 import com.example.model.SmsMessage
 import com.example.model.TtsEngineType
+import com.example.model.TtsVoiceGenderPreference
+import com.example.model.TtsVoicePersona
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
@@ -24,8 +26,10 @@ import com.example.sms.SmsSendException
 import com.example.sms.SmsSendFailureReason
 import com.example.sms.SmsSender
 import com.example.tts.SherpaNeuralTtsEngine
+import com.example.tts.TtsModelCatalog
 import com.example.tts.TtsModelManager
 import com.example.tts.TtsModelSpec
+import com.example.tts.TtsVoiceGender
 import com.example.util.EnStrings
 import com.example.util.FaStrings
 import com.example.util.PhoneNumberUtilsExt
@@ -677,6 +681,34 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { preferencesRepository.setTtsSpeechPitch(pitch) }
     }
 
+    fun setTtsVoiceGender(gender: TtsVoiceGenderPreference) {
+        viewModelScope.launch {
+            preferencesRepository.setTtsVoiceGender(gender)
+            val targetGender = when (gender) {
+                TtsVoiceGenderPreference.FEMALE -> TtsVoiceGender.FEMALE
+                TtsVoiceGenderPreference.MALE -> TtsVoiceGender.MALE
+                TtsVoiceGenderPreference.AUTO -> null
+            }
+            if (targetGender != null) {
+                // Auto-select an already installed model of the chosen gender for each language if available
+                TtsModelCatalog.modelsForLocale(VoiceLocale.PERSIAN)
+                    .firstOrNull { it.gender == targetGender && ttsModelManager.isModelInstalled(it.id) }
+                    ?.let { preferencesRepository.setActiveTtsPersianModelId(it.id) }
+                TtsModelCatalog.modelsForLocale(VoiceLocale.ENGLISH)
+                    .firstOrNull { it.gender == targetGender && ttsModelManager.isModelInstalled(it.id) }
+                    ?.let { preferencesRepository.setActiveTtsEnglishModelId(it.id) }
+            }
+        }
+    }
+
+    fun setTtsVoicePersona(persona: TtsVoicePersona) {
+        viewModelScope.launch { preferencesRepository.setTtsVoicePersona(persona) }
+    }
+
+    fun setTtsConversationalMode(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setTtsConversationalMode(enabled) }
+    }
+
     fun downloadTtsModel(spec: TtsModelSpec, installedToast: String) {
         ttsModelManager.downloadModel(spec) {
             viewModelScope.launch {
@@ -685,6 +717,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     preferencesRepository.setActiveTtsEnglishModelId(spec.id)
                 }
+                syncGenderIfExplicitlyLocked(spec.gender)
                 if (preferences.value.ttsEngineType == TtsEngineType.ANDROID_SYSTEM) {
                     preferencesRepository.setTtsEngineType(TtsEngineType.NEURAL_OFFLINE)
                 }
@@ -704,10 +737,24 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 preferencesRepository.setActiveTtsEnglishModelId(spec.id)
             }
+            syncGenderIfExplicitlyLocked(spec.gender)
             if (preferences.value.ttsEngineType == TtsEngineType.ANDROID_SYSTEM) {
                 preferencesRepository.setTtsEngineType(TtsEngineType.NEURAL_OFFLINE)
             }
             _uiEvent.tryEmit(activatedToast)
+        }
+    }
+
+    private suspend fun syncGenderIfExplicitlyLocked(modelGender: TtsVoiceGender) {
+        val currentPref = preferences.value.ttsVoiceGender
+        if (currentPref == TtsVoiceGenderPreference.AUTO) return
+        val desiredPref = if (modelGender == TtsVoiceGender.FEMALE) {
+            TtsVoiceGenderPreference.FEMALE
+        } else {
+            TtsVoiceGenderPreference.MALE
+        }
+        if (currentPref != desiredPref) {
+            preferencesRepository.setTtsVoiceGender(desiredPref)
         }
     }
 

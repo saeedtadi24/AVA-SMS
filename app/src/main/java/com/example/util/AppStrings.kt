@@ -3,6 +3,7 @@ package com.example.util
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.example.model.SmsCategory
+import com.example.model.TtsVoicePersona
 
 @Immutable
 data class AppStrings(
@@ -238,7 +239,28 @@ data class AppStrings(
     val ttsNeuralQuickDownload: String,
     val ttsNeuralOpenSettings: String,
     val ttsSwitchToSystem: String,
-    val ttsSystemModeEnabled: String
+    val ttsSystemModeEnabled: String,
+    val settingsTtsGenderTitle: String,
+    val settingsTtsGenderAuto: String,
+    val settingsTtsGenderFemale: String,
+    val settingsTtsGenderMale: String,
+    val ttsGenderBadgeFemale: String,
+    val ttsGenderBadgeMale: String,
+    val settingsTtsFemaleModelHint: String,
+    val settingsTtsDownloadFemaleAction: String,
+    val settingsTtsPersonaTitle: String,
+    val ttsPersonaConversational: String,
+    val ttsPersonaFriendly: String,
+    val ttsPersonaFormal: String,
+    val ttsPersonaCalm: String,
+    val ttsPersonaEnergetic: String,
+    val ttsPersonaConversationalDesc: String,
+    val ttsPersonaFriendlyDesc: String,
+    val ttsPersonaFormalDesc: String,
+    val ttsPersonaCalmDesc: String,
+    val ttsPersonaEnergeticDesc: String,
+    val settingsTtsConversationalModeTitle: String,
+    val settingsTtsConversationalModeDesc: String
 ) {
     fun categoryLabel(category: SmsCategory): String = when (category) {
         SmsCategory.ALL -> categoryAll
@@ -246,6 +268,22 @@ data class AppStrings(
         SmsCategory.OTP -> categoryOtp
         SmsCategory.BANKING -> categoryBanking
         SmsCategory.PROMOTIONS -> categoryPromotions
+    }
+
+    fun ttsPersonaLabel(persona: TtsVoicePersona): String = when (persona) {
+        TtsVoicePersona.CONVERSATIONAL -> ttsPersonaConversational
+        TtsVoicePersona.FRIENDLY -> ttsPersonaFriendly
+        TtsVoicePersona.FORMAL -> ttsPersonaFormal
+        TtsVoicePersona.CALM -> ttsPersonaCalm
+        TtsVoicePersona.ENERGETIC -> ttsPersonaEnergetic
+    }
+
+    fun ttsPersonaDescription(persona: TtsVoicePersona): String = when (persona) {
+        TtsVoicePersona.CONVERSATIONAL -> ttsPersonaConversationalDesc
+        TtsVoicePersona.FRIENDLY -> ttsPersonaFriendlyDesc
+        TtsVoicePersona.FORMAL -> ttsPersonaFormalDesc
+        TtsVoicePersona.CALM -> ttsPersonaCalmDesc
+        TtsVoicePersona.ENERGETIC -> ttsPersonaEnergeticDesc
     }
 }
 
@@ -453,8 +491,8 @@ val FaStrings = AppStrings(
     settingsTtsReset = "بازنشانی پیش‌فرض",
     settingsTtsTestPersian = "تست فارسی",
     settingsTtsTestEnglish = "تست انگلیسی",
-    settingsTtsSampleFa = "سلام! این یک پیام آزمایشی برای بررسی سرعت و کیفیت پخش صوتی در آوا اس‌ام‌اس است.",
-    settingsTtsSampleEn = "Hello! This is a sample message to test voice playback speed and tone in AVA SMS.",
+    settingsTtsSampleFa = "سلام! مبلغ ۱,۲۵۰,۰۰۰ تومان در تاریخ ۱۴۰۴/۰۹/۱۲ ساعت ۱۴:۳۰ به حساب شما واریز گردید. کد تایید: ۴۸۲۹۱۶",
+    settingsTtsSampleEn = "Hello! Your transfer of $1,250 on 2026/12/03 at 14:30 succeeded. Verification code: 482916.",
     settingsTtsVoiceReady = "نصب و آماده",
     settingsTtsVoiceMissing = "نیاز به نصب",
     ttsSynthesizing = "در حال تولید صدا...",
@@ -468,7 +506,7 @@ val FaStrings = AppStrings(
     settingsTtsEngineSystem = "موتور گفتار سیستم اندروید",
     settingsTtsEngineSystemDesc = "استفاده از موتور TTS پیش‌فرض گوشی (وابسته به نصب صدای فارسی در اندروید)",
     settingsTtsModelsCatalogTitle = "مدل‌های صوتی عصبی رایگان (آفلاین)",
-    settingsTtsModelsCatalogSubtitle = "یک‌بار دانلود کنید و برای همیشه بدون نیاز به اینترنت یا صدای گوشی از صداهای مختلف فارسی و انگلیسی استفاده کنید.",
+    settingsTtsModelsCatalogSubtitle = "یک‌بار دانلود کنید و برای همیشه بدون نیاز به اینترنت یا صدای گوشی از صداهای مختلف زنانه و مردانه فارسی و انگلیسی استفاده کنید.",
     settingsTtsVoicePreview = "شنیدن نمونه",
     settingsTtsDeleteModelTitle = "حذف مدل صوتی",
     settingsTtsDeleteModelMessage = "آیا این مدل صدای آفلاین از حافظه حذف شود؟ هر زمان بخواهید می‌توانید دوباره رایگان دانلود کنید.",
@@ -477,12 +515,33 @@ val FaStrings = AppStrings(
     settingsTtsModelDeletedToast = "مدل صوتی از حافظه حذف شد",
     settingsTtsSystemToolsTitle = "ابزارهای موتور TTS سیستم گوشی",
     ttsNeuralMissingTitle = "مدل صدای عصبی نصب نیست",
-    ttsNeuralMissingBodyFa = "برای پخش صدای فارسی کاملاً مستقل از گوشی، کافی است یکی از مدل‌های صوتی عصبی رایگان فارسی را دانلود کنید (حدود ۶۳ مگابایت). پس از دانلود، کاملاً آفلاین و با کیفیت طبیعی کار می‌کند.",
+    ttsNeuralMissingBodyFa = "برای پخش صدای فارسی کاملاً مستقل از گوشی، کافی است یکی از مدل‌های صوتی عصبی رایگان فارسی را دانلود کنید. پس از دانلود، کاملاً آفلاین و با کیفیت طبیعی کار می‌کند.",
     ttsNeuralMissingBodyEn = "برای پخش صدای انگلیسی مستقل از گوشی، یک مدل صوتی عصبی رایگان انگلیسی دانلود کنید تا همیشه آفلاین و طبیعی پیامک‌ها را بخواند.",
     ttsNeuralQuickDownload = "دانلود سریع مدل پیشنهادی",
     ttsNeuralOpenSettings = "مشاهده و انتخاب از بین همه صداها در تنظیمات",
     ttsSwitchToSystem = "استفاده از موتور TTS سیستم گوشی",
-    ttsSystemModeEnabled = "موتور TTS سیستم اندروید فعال شد"
+    ttsSystemModeEnabled = "موتور TTS سیستم اندروید فعال شد",
+    settingsTtsGenderTitle = "جنسیت گوینده",
+    settingsTtsGenderAuto = "خودکار",
+    settingsTtsGenderFemale = "زنانه (خانم)",
+    settingsTtsGenderMale = "مردانه (آقا)",
+    ttsGenderBadgeFemale = "زنانه",
+    ttsGenderBadgeMale = "مردانه",
+    settingsTtsFemaleModelHint = "برای طبیعی‌ترین صدای خانم فارسی، مدل اختصاصی «هانیه» را دانلود کنید.",
+    settingsTtsDownloadFemaleAction = "دانلود صدای هانیه",
+    settingsTtsPersonaTitle = "شخصیت و لحن صدا",
+    ttsPersonaConversational = "محاوره‌ای روزمره",
+    ttsPersonaFriendly = "صمیمی و گرم",
+    ttsPersonaFormal = "رسمی و خبری",
+    ttsPersonaCalm = "آرام و روایی",
+    ttsPersonaEnergetic = "پرانرژی",
+    ttsPersonaConversationalDesc = "لحن گفتاری طبیعی و روزمره (مثلاً «ساعت دو و نیم بعدازظهر» و «هست/شد») با مکث‌های انسانی.",
+    ttsPersonaFriendlyDesc = "بیان گرم، دوستانه و صمیمی با ریتم نرم و دلنشین برای گفتگوهای شخصی.",
+    ttsPersonaFormalDesc = "لحن کتابی، دقیق و خبری با بیان استاندارد ساعت و تاریخ (مناسب پیامک‌های اداری و بانکی).",
+    ttsPersonaCalmDesc = "ریتم ملایم، شمرده و آرامش‌بخش با مکث‌های کوتاه و نفس‌گیری طبیعی بین جمله‌ها.",
+    ttsPersonaEnergeticDesc = "بیان پویا، سریع‌تر و سرزنده برای مرور سریع پیامک‌های روزانه.",
+    settingsTtsConversationalModeTitle = "خوانش محاوره‌ای و هوشمند اعداد، ساعت و تاریخ",
+    settingsTtsConversationalModeDesc = "تبدیل خودکار تاریخ شمسی و میلادی، ساعت، مبالغ بانکی، شماره تلفن، کد تایید و عبارات کتابی به گفتار روان"
 )
 
 val EnStrings = AppStrings(
@@ -689,8 +748,8 @@ val EnStrings = AppStrings(
     settingsTtsReset = "Reset default",
     settingsTtsTestPersian = "Test Persian",
     settingsTtsTestEnglish = "Test English",
-    settingsTtsSampleFa = "سلام! این یک پیام آزمایشی برای بررسی سرعت و کیفیت پخش صوتی در آوا اس‌ام‌اس است.",
-    settingsTtsSampleEn = "Hello! This is a sample message to test voice playback speed and tone in AVA SMS.",
+    settingsTtsSampleFa = "سلام! مبلغ ۱,۲۵۰,۰۰۰ تومان در تاریخ ۱۴۰۴/۰۹/۱۲ ساعت ۱۴:۳۰ به حساب شما واریز گردید. کد تایید: ۴۸۲۹۱۶",
+    settingsTtsSampleEn = "Hello! Your transfer of $1,250 on 2026/12/03 at 14:30 succeeded. Verification code: 482916.",
     settingsTtsVoiceReady = "Ready",
     settingsTtsVoiceMissing = "Not installed",
     ttsSynthesizing = "Synthesizing voice...",
@@ -704,7 +763,7 @@ val EnStrings = AppStrings(
     settingsTtsEngineSystem = "Android System TTS Engine",
     settingsTtsEngineSystemDesc = "Uses your phone's built-in TTS engine (depends on installed system voice packs)",
     settingsTtsModelsCatalogTitle = "Free Offline Neural Voice Models",
-    settingsTtsModelsCatalogSubtitle = "Download once and enjoy multiple natural Persian & English voices 100% offline, independent of phone TTS.",
+    settingsTtsModelsCatalogSubtitle = "Download once and enjoy multiple natural female & male Persian and English voices 100% offline.",
     settingsTtsVoicePreview = "Preview",
     settingsTtsDeleteModelTitle = "Delete Voice Model",
     settingsTtsDeleteModelMessage = "Remove this offline neural voice model from storage? You can re-download it free anytime.",
@@ -713,12 +772,33 @@ val EnStrings = AppStrings(
     settingsTtsModelDeletedToast = "Voice model removed from storage",
     settingsTtsSystemToolsTitle = "Phone System TTS Tools",
     ttsNeuralMissingTitle = "Neural Voice Model Not Installed",
-    ttsNeuralMissingBodyFa = "To read Persian messages aloud without depending on your phone's TTS, download a free built-in Persian neural voice (~63 MB). Once downloaded, it works 100% offline.",
-    ttsNeuralMissingBodyEn = "To read English messages aloud independently of your phone's TTS, download a free built-in English neural voice (~63 MB).",
+    ttsNeuralMissingBodyFa = "To read Persian messages aloud without depending on your phone's TTS, download a free built-in Persian neural voice. Once downloaded, it works 100% offline.",
+    ttsNeuralMissingBodyEn = "To read English messages aloud independently of your phone's TTS, download a free built-in English neural voice.",
     ttsNeuralQuickDownload = "Quick Download Recommended Voice",
     ttsNeuralOpenSettings = "Browse & Choose Voices in Settings",
     ttsSwitchToSystem = "Switch to Android System TTS",
-    ttsSystemModeEnabled = "Switched to Android System TTS"
+    ttsSystemModeEnabled = "Switched to Android System TTS",
+    settingsTtsGenderTitle = "Voice Gender",
+    settingsTtsGenderAuto = "Auto",
+    settingsTtsGenderFemale = "Female",
+    settingsTtsGenderMale = "Male",
+    ttsGenderBadgeFemale = "Female",
+    ttsGenderBadgeMale = "Male",
+    settingsTtsFemaleModelHint = "Download the dedicated Haaniye Persian female neural voice for the most realistic female playback.",
+    settingsTtsDownloadFemaleAction = "Download Haaniye",
+    settingsTtsPersonaTitle = "Voice Personality & Style",
+    ttsPersonaConversational = "Everyday",
+    ttsPersonaFriendly = "Warm & Friendly",
+    ttsPersonaFormal = "Formal & News",
+    ttsPersonaCalm = "Calm & Soft",
+    ttsPersonaEnergetic = "Energetic",
+    ttsPersonaConversationalDesc = "Natural daily spoken rhythm with colloquial time/date wording and human breathing pauses.",
+    ttsPersonaFriendlyDesc = "Warm, expressive, and approachable tone ideal for everyday personal chats.",
+    ttsPersonaFormalDesc = "Crisp, steady news-anchor diction with formal numbers, dates, and 24-hour times.",
+    ttsPersonaCalmDesc = "Relaxed, gentle pace with softer pauses for comfortable long message listening.",
+    ttsPersonaEnergeticDesc = "Upbeat, lively pacing for quickly skimming incoming texts.",
+    settingsTtsConversationalModeTitle = "Conversational & Smart Date/Time/Number Reading",
+    settingsTtsConversationalModeDesc = "Automatically speaks Jalali & Gregorian dates, clocks, bank amounts, phone numbers, and OTPs naturally"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnStrings }

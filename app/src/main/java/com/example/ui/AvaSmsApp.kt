@@ -283,6 +283,9 @@ fun AvaSmsApp(
                                 onTtsEngineChange = viewModel::setTtsEngineType,
                                 onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
                                 onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
+                                onTtsVoiceGenderChange = viewModel::setTtsVoiceGender,
+                                onTtsVoicePersonaChange = viewModel::setTtsVoicePersona,
+                                onTtsConversationalModeChange = viewModel::setTtsConversationalMode,
                                 onDownloadTtsModel = { spec ->
                                     viewModel.downloadTtsModel(spec, strings.settingsTtsModelInstalledToast)
                                 },
@@ -470,6 +473,9 @@ fun AvaSmsApp(
                             onTtsEngineChange = viewModel::setTtsEngineType,
                             onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
                             onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
+                            onTtsVoiceGenderChange = viewModel::setTtsVoiceGender,
+                            onTtsVoicePersonaChange = viewModel::setTtsVoicePersona,
+                            onTtsConversationalModeChange = viewModel::setTtsConversationalMode,
                             onDownloadTtsModel = { spec ->
                                 viewModel.downloadTtsModel(spec, strings.settingsTtsModelInstalledToast)
                             },

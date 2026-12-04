@@ -12,6 +12,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
 import com.example.model.TtsEngineType
+import com.example.model.TtsVoiceGenderPreference
+import com.example.model.TtsVoicePersona
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
@@ -40,6 +42,9 @@ class PreferencesRepository(private val context: Context) {
         val ACTIVE_TTS_ENGLISH_MODEL_ID = stringPreferencesKey("active_tts_english_model_id")
         val TTS_SPEECH_RATE = floatPreferencesKey("tts_speech_rate")
         val TTS_SPEECH_PITCH = floatPreferencesKey("tts_speech_pitch")
+        val TTS_VOICE_GENDER = stringPreferencesKey("tts_voice_gender")
+        val TTS_VOICE_PERSONA = stringPreferencesKey("tts_voice_persona")
+        val TTS_CONVERSATIONAL_MODE = booleanPreferencesKey("tts_conversational_mode")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.avaSmsDataStore.data.map { prefs ->
@@ -63,6 +68,14 @@ class PreferencesRepository(private val context: Context) {
             runCatching { TtsEngineType.valueOf(name) }.getOrDefault(TtsEngineType.NEURAL_OFFLINE)
         } ?: TtsEngineType.NEURAL_OFFLINE
 
+        val ttsVoiceGender = prefs[Keys.TTS_VOICE_GENDER]?.let { name ->
+            runCatching { TtsVoiceGenderPreference.valueOf(name) }.getOrDefault(TtsVoiceGenderPreference.AUTO)
+        } ?: TtsVoiceGenderPreference.AUTO
+
+        val ttsVoicePersona = prefs[Keys.TTS_VOICE_PERSONA]?.let { name ->
+            runCatching { TtsVoicePersona.valueOf(name) }.getOrDefault(TtsVoicePersona.CONVERSATIONAL)
+        } ?: TtsVoicePersona.CONVERSATIONAL
+
         UserPreferences(
             language = language,
             themeMode = themeMode,
@@ -80,7 +93,10 @@ class PreferencesRepository(private val context: Context) {
             activeTtsEnglishModelId = prefs[Keys.ACTIVE_TTS_ENGLISH_MODEL_ID]
                 ?: TtsModelCatalog.DEFAULT_ENGLISH_MODEL_ID,
             ttsSpeechRate = (prefs[Keys.TTS_SPEECH_RATE] ?: 1.0f).coerceIn(0.5f, 2.0f),
-            ttsSpeechPitch = (prefs[Keys.TTS_SPEECH_PITCH] ?: 1.0f).coerceIn(0.7f, 1.4f)
+            ttsSpeechPitch = (prefs[Keys.TTS_SPEECH_PITCH] ?: 1.0f).coerceIn(0.7f, 1.4f),
+            ttsVoiceGender = ttsVoiceGender,
+            ttsVoicePersona = ttsVoicePersona,
+            ttsConversationalMode = prefs[Keys.TTS_CONVERSATIONAL_MODE] ?: true
         )
     }
 
@@ -134,5 +150,17 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setTtsSpeechPitch(pitch: Float) {
         context.avaSmsDataStore.edit { it[Keys.TTS_SPEECH_PITCH] = pitch.coerceIn(0.7f, 1.4f) }
+    }
+
+    suspend fun setTtsVoiceGender(gender: TtsVoiceGenderPreference) {
+        context.avaSmsDataStore.edit { it[Keys.TTS_VOICE_GENDER] = gender.name }
+    }
+
+    suspend fun setTtsVoicePersona(persona: TtsVoicePersona) {
+        context.avaSmsDataStore.edit { it[Keys.TTS_VOICE_PERSONA] = persona.name }
+    }
+
+    suspend fun setTtsConversationalMode(enabled: Boolean) {
+        context.avaSmsDataStore.edit { it[Keys.TTS_CONVERSATIONAL_MODE] = enabled }
     }
 }

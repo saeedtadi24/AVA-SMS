@@ -61,6 +61,8 @@ import com.example.model.ScheduledSmsItem
 import com.example.model.ScheduledSmsStatus
 import com.example.model.SimInfo
 import com.example.model.TtsEngineType
+import com.example.model.TtsVoiceGenderPreference
+import com.example.model.TtsVoicePersona
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
@@ -304,6 +306,9 @@ fun SettingsScreen(
     onTtsEngineChange: (TtsEngineType) -> Unit,
     onTtsSpeechRateChange: (Float) -> Unit,
     onTtsSpeechPitchChange: (Float) -> Unit,
+    onTtsVoiceGenderChange: (TtsVoiceGenderPreference) -> Unit,
+    onTtsVoicePersonaChange: (TtsVoicePersona) -> Unit,
+    onTtsConversationalModeChange: (Boolean) -> Unit,
     onDownloadTtsModel: (TtsModelSpec) -> Unit,
     onCancelTtsModelDownload: (String) -> Unit,
     onActivateTtsModel: (TtsModelSpec) -> Unit,
@@ -393,7 +398,7 @@ fun SettingsScreen(
                 onDeleteModel = onDeleteVoiceModel
             )
 
-            // Offline Voice Playback (TTS) Engine Selector, Speed/Pitch & Free Neural Voice Models
+            // Offline Voice Playback (TTS) Engine Selector, Gender, Personality, Speed/Pitch & Free Neural Voice Models
             TtsSettingsSection(
                 preferences = preferences,
                 ttsModelStates = ttsModelStates,
@@ -401,6 +406,9 @@ fun SettingsScreen(
                 onTtsEngineChange = onTtsEngineChange,
                 onSpeechRateChange = onTtsSpeechRateChange,
                 onSpeechPitchChange = onTtsSpeechPitchChange,
+                onVoiceGenderChange = onTtsVoiceGenderChange,
+                onVoicePersonaChange = onTtsVoicePersonaChange,
+                onConversationalModeChange = onTtsConversationalModeChange,
                 onDownloadTtsModel = onDownloadTtsModel,
                 onCancelTtsModelDownload = onCancelTtsModelDownload,
                 onActivateTtsModel = onActivateTtsModel,

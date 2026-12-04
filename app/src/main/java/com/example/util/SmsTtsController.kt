@@ -14,7 +14,10 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import com.example.model.TtsEngineType
+import com.example.model.TtsVoiceGenderPreference
+import com.example.model.TtsVoicePersona
 import com.example.model.UserPreferences
+import com.example.tts.PersianSpeechNormalizer
 import com.example.tts.ResolvedTtsModelFiles
 import com.example.tts.SherpaNeuralTtsEngine
 import com.example.tts.TtsModelManager
@@ -44,6 +47,7 @@ data class TtsPlaybackState(
     val usingNeuralEngine: Boolean = true,
     val activeVoiceNameFa: String = "",
     val activeVoiceNameEn: String = "",
+    val activePersona: TtsVoicePersona = TtsVoicePersona.CONVERSATIONAL,
     val speechRate: Float = 1.0f,
     val speechPitch: Float = 1.0f,
     val progressFraction: Float = 0f,
@@ -95,7 +99,8 @@ class SmsTtsController(
             speechRate = initialPreferences.ttsSpeechRate.coerceIn(0.5f, 2.0f),
             speechPitch = initialPreferences.ttsSpeechPitch.coerceIn(0.7f, 1.4f),
             detectedLocale = defaultLocale,
-            usingNeuralEngine = initialPreferences.ttsEngineType != TtsEngineType.ANDROID_SYSTEM
+            usingNeuralEngine = initialPreferences.ttsEngineType != TtsEngineType.ANDROID_SYSTEM,
+            activePersona = initialPreferences.ttsVoicePersona
         )
     )
     val state: StateFlow<TtsPlaybackState> = _state.asStateFlow()
@@ -211,29 +216,37 @@ class SmsTtsController(
     fun updatePreferences(newPrefs: UserPreferences) {
         val oldRate = _state.value.speechRate
         val oldPitch = _state.value.speechPitch
+        val oldGender = preferences.ttsVoiceGender
+        val oldPersona = preferences.ttsVoicePersona
+        val oldConversational = preferences.ttsConversationalMode
         val clampedRate = newPrefs.ttsSpeechRate.coerceIn(0.5f, 2.0f)
         val clampedPitch = newPrefs.ttsSpeechPitch.coerceIn(0.7f, 1.4f)
-        val rateOrPitchChanged = kotlin.math.abs(oldRate - clampedRate) > 0.01f ||
-            kotlin.math.abs(oldPitch - clampedPitch) > 0.01f
+        val acousticChanged = kotlin.math.abs(oldRate - clampedRate) > 0.01f ||
+            kotlin.math.abs(oldPitch - clampedPitch) > 0.01f ||
+            oldGender != newPrefs.ttsVoiceGender ||
+            oldPersona != newPrefs.ttsVoicePersona ||
+            oldConversational != newPrefs.ttsConversationalMode
 
         preferences = newPrefs
         _state.update {
             it.copy(
                 speechRate = clampedRate,
-                speechPitch = clampedPitch
+                speechPitch = clampedPitch,
+                activePersona = newPrefs.ttsVoicePersona
             )
         }
         systemTts?.let { engine ->
-            runCatching { engine.setSpeechRate(clampedRate) }
-            runCatching { engine.setPitch(clampedPitch) }
+            val profile = SherpaNeuralTtsEngine.acousticProfileFor(newPrefs.ttsVoicePersona)
+            runCatching { engine.setSpeechRate((clampedRate * profile.speedMultiplier).coerceIn(0.55f, 2.0f)) }
+            runCatching { engine.setPitch((clampedPitch + profile.pitchOffset).coerceIn(0.7f, 1.4f)) }
         }
 
-        // If actively speaking and user tapped quick speed preset, smoothly restart with new speed
-        if (rateOrPitchChanged && (_state.value.isSpeaking || _state.value.isSynthesizing) && currentRawText.isNotBlank()) {
+        // If actively speaking and user changed speed, pitch, gender, or persona, smoothly restart
+        if (acousticChanged && (_state.value.isSpeaking || _state.value.isSynthesizing) && currentRawText.isNotBlank()) {
             val replayText = currentRawText
             val replaySource = currentSource
             val replayLocale = currentLocale
-            val replayOverride = currentModelOverride
+            val replayOverride = if (replaySource is TtsPlaybackSource.ModelPreview) currentModelOverride else null
             speak(replayText, replaySource, replayLocale, replayOverride)
         }
     }
@@ -306,7 +319,11 @@ class SmsTtsController(
 
         when (preferences.ttsEngineType) {
             TtsEngineType.NEURAL_OFFLINE -> {
-                val resolved = ttsModelManager.findBestInstalledModelForLocale(targetLocale, preferredModelId)
+                val resolved = ttsModelManager.findBestInstalledModelForLocale(
+                    locale = targetLocale,
+                    preferredModelId = preferredModelId,
+                    preferredGender = preferences.ttsVoiceGender
+                )
                 if (resolved != null) {
                     speakWithNeuralEngine(clean, source, targetLocale, resolved, allowHybridFallback = false)
                 } else {
@@ -316,7 +333,11 @@ class SmsTtsController(
             }
 
             TtsEngineType.AUTO_HYBRID -> {
-                val resolved = ttsModelManager.findBestInstalledModelForLocale(targetLocale, preferredModelId)
+                val resolved = ttsModelManager.findBestInstalledModelForLocale(
+                    locale = targetLocale,
+                    preferredModelId = preferredModelId,
+                    preferredGender = preferences.ttsVoiceGender
+                )
                 if (resolved != null) {
                     speakWithNeuralEngine(clean, source, targetLocale, resolved, allowHybridFallback = true)
                 } else {
@@ -388,9 +409,17 @@ class SmsTtsController(
                 usingNeuralEngine = true,
                 activeVoiceNameFa = modelFiles.spec.shortVoiceNameFa,
                 activeVoiceNameEn = modelFiles.spec.shortVoiceNameEn,
+                activePersona = preferences.ttsVoicePersona,
                 progressFraction = 0.05f,
                 lastErrorMessage = null
             )
+        }
+
+        val effectiveGenderPref = if (source is TtsPlaybackSource.ModelPreview) {
+            // Previewing a specific voice card should always let its native voice shine unmodified
+            TtsVoiceGenderPreference.AUTO
+        } else {
+            preferences.ttsVoiceGender
         }
 
         neuralEngine.speak(
@@ -399,6 +428,9 @@ class SmsTtsController(
             locale = targetLocale,
             speechRate = _state.value.speechRate,
             speechPitch = _state.value.speechPitch,
+            persona = preferences.ttsVoicePersona,
+            preferredGender = effectiveGenderPref,
+            conversationalMode = preferences.ttsConversationalMode,
             onSynthesizing = {
                 mainHandler.post {
                     if (sessionId != currentSessionId) return@post
@@ -485,8 +517,13 @@ class SmsTtsController(
             return
         }
 
-        val sanitized = sanitizeForSpeech(rawText, targetLocale)
-        if (sanitized.isBlank()) {
+        val normalized = PersianSpeechNormalizer.normalize(
+            raw = rawText,
+            locale = targetLocale,
+            persona = preferences.ttsVoicePersona,
+            conversationalMode = preferences.ttsConversationalMode
+        ).ifBlank { sanitizeForSpeech(rawText, targetLocale) }
+        if (normalized.isBlank()) {
             stop()
             return
         }
@@ -494,7 +531,7 @@ class SmsTtsController(
         val maxLen = runCatching { TextToSpeech.getMaxSpeechInputLength() }
             .getOrDefault(3000)
             .coerceAtMost(600)
-        val chunks = splitIntoSpeechChunks(sanitized, maxLen)
+        val chunks = splitIntoSpeechChunks(normalized, maxLen)
         if (chunks.isEmpty()) {
             stop()
             return
@@ -509,8 +546,22 @@ class SmsTtsController(
         currentLocale = targetLocale
         currentModelOverride = null
 
-        runCatching { engine.setSpeechRate(_state.value.speechRate) }
-        runCatching { engine.setPitch(_state.value.speechPitch) }
+        val profile = SherpaNeuralTtsEngine.acousticProfileFor(preferences.ttsVoicePersona)
+        val systemGenderMatched = selectSystemVoiceByGender(engine, targetLocale, preferences.ttsVoiceGender)
+        val systemGenderPitchDelta = if (systemGenderMatched) {
+            0.0f
+        } else {
+            when (preferences.ttsVoiceGender) {
+                TtsVoiceGenderPreference.FEMALE -> 0.12f
+                TtsVoiceGenderPreference.MALE -> -0.12f
+                TtsVoiceGenderPreference.AUTO -> 0.0f
+            }
+        }
+        val effectiveRate = (_state.value.speechRate * profile.speedMultiplier).coerceIn(0.55f, 2.0f)
+        val effectivePitch = (_state.value.speechPitch + profile.pitchOffset + systemGenderPitchDelta).coerceIn(0.72f, 1.38f)
+
+        runCatching { engine.setSpeechRate(effectiveRate) }
+        runCatching { engine.setPitch(effectivePitch) }
 
         _state.update {
             it.copy(
@@ -522,6 +573,7 @@ class SmsTtsController(
                 usingNeuralEngine = false,
                 activeVoiceNameFa = "سیستم",
                 activeVoiceNameEn = "System",
+                activePersona = preferences.ttsVoicePersona,
                 progressFraction = 0.05f
             )
         }
@@ -539,6 +591,32 @@ class SmsTtsController(
                 return
             }
         }
+    }
+
+    private fun selectSystemVoiceByGender(
+        engine: TextToSpeech,
+        targetLocale: VoiceLocale,
+        preferredGender: TtsVoiceGenderPreference
+    ): Boolean {
+        if (preferredGender == TtsVoiceGenderPreference.AUTO) return false
+        val voices = runCatching { engine.voices }.getOrNull() ?: return false
+        val targetLang = if (targetLocale == VoiceLocale.PERSIAN) "fa" else "en"
+        val matchingLocale = voices.filter { voice ->
+            !voice.isNetworkConnectionRequired &&
+                voice.locale.language.equals(targetLang, ignoreCase = true)
+        }
+        if (matchingLocale.isEmpty()) return false
+
+        val femaleHints = listOf("female", "woman", "sfg", "sfb", "iob", "iof", "tpf", "tpc", "x-f", "-f-", "sara", "haaniye", "amy", "lessac")
+        val maleHints = listOf("male", "man", "iom", "iol", "tpm", "tpd", "x-m", "-m-", "ryan", "amir", "gyro")
+        val hints = if (preferredGender == TtsVoiceGenderPreference.FEMALE) femaleHints else maleHints
+
+        val chosen = matchingLocale.firstOrNull { voice ->
+            val lower = voice.name.lowercase(Locale.US)
+            hints.any { hint -> lower.contains(hint) }
+        } ?: return false
+
+        return runCatching { engine.voice = chosen; true }.getOrDefault(false)
     }
 
     fun stop() {

@@ -5,6 +5,8 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.util.Log
+import com.example.model.TtsVoiceGenderPreference
+import com.example.model.TtsVoicePersona
 import com.example.util.VoiceLocale
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
@@ -23,18 +25,36 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.tanh
+
+/**
+ * Acoustic prosody profile for each selectable voice persona.
+ * Controls VITS stochastic expressiveness (noiseScale, noiseScaleW), pacing (speedMultiplier),
+ * warmth pitch offset, and natural inter-sentence breathing pause duration.
+ */
+data class PersonaAcousticProfile(
+    val noiseScale: Float,
+    val noiseScaleW: Float,
+    val lengthScale: Float,
+    val speedMultiplier: Float,
+    val pitchOffset: Float,
+    val interSentencePauseMs: Int
+)
 
 /**
  * High-performance offline Neural Text-to-Speech engine powered by Sherpa-ONNX + Piper VITS.
  * Completely independent of Android's system TTS engine — runs 100% locally via ONNX Runtime
- * with cached model loading, direct PCM-16 AudioTrack playback on USAGE_MEDIA, proper drain-wait
- * synchronization, speed & pitch control, and instant per-session cancellation.
+ * with persona-tuned VITS prosody, studio soft-limiting audio polish, natural breathing pauses,
+ * gender timbre adaptation, direct PCM-16 AudioTrack playback on USAGE_MEDIA, and full drain sync.
  */
 class SherpaNeuralTtsEngine private constructor() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val engineMutex = Mutex()
     private val playbackLock = Any()
+
+    @Volatile
+    private var cachedEngineKey: String? = null
 
     @Volatile
     private var cachedModelId: String? = null
@@ -57,6 +77,9 @@ class SherpaNeuralTtsEngine private constructor() {
         locale: VoiceLocale,
         speechRate: Float,
         speechPitch: Float,
+        persona: TtsVoicePersona = TtsVoicePersona.CONVERSATIONAL,
+        preferredGender: TtsVoiceGenderPreference = TtsVoiceGenderPreference.AUTO,
+        conversationalMode: Boolean = true,
         onSynthesizing: () -> Unit,
         onPlaybackStarted: () -> Unit,
         onProgress: (Float) -> Unit,
@@ -66,19 +89,28 @@ class SherpaNeuralTtsEngine private constructor() {
         stop()
 
         val sessionCancelled = AtomicBoolean(false)
-        val safeRate = speechRate.coerceIn(0.5f, 2.0f)
-        val safePitch = speechPitch.coerceIn(0.7f, 1.4f)
+        val profile = acousticProfileFor(persona)
+        val effectiveRate = (speechRate * profile.speedMultiplier).coerceIn(0.55f, 2.0f)
+        val genderPitchDelta = computeGenderPitchDelta(modelFiles.spec.gender, preferredGender)
+        val effectivePitch = (speechPitch + profile.pitchOffset + genderPitchDelta).coerceIn(0.72f, 1.38f)
 
         val job = scope.launch {
             var track: AudioTrack? = null
             try {
                 onSynthesizing()
 
-                val tts = getOrLoadTts(modelFiles)
+                val tts = getOrLoadTts(modelFiles, persona, profile)
                 if (sessionCancelled.get() || !isActive) return@launch
 
                 val chunkPairs = chunks
-                    .map { raw -> raw.trim() to normalizeTextForNeuralTts(raw, locale) }
+                    .map { raw ->
+                        raw.trim() to PersianSpeechNormalizer.normalize(
+                            raw = raw,
+                            locale = locale,
+                            persona = persona,
+                            conversationalMode = conversationalMode
+                        )
+                    }
                     .filter { (raw, norm) -> raw.isNotBlank() || norm.isNotBlank() }
 
                 if (chunkPairs.isEmpty()) {
@@ -96,17 +128,15 @@ class SherpaNeuralTtsEngine private constructor() {
                     val (rawChunk, normalizedChunk) = pair
                     val primaryInput = normalizedChunk.ifBlank { rawChunk }
 
-                    // Use direct generate() instead of generateWithCallback() to avoid
-                    // Android JNI Kotlin-lambda callback aborts/silent returns in sherpa-onnx.
                     var audio = engineMutex.withLock {
                         if (sessionCancelled.get() || !isActive) null
-                        else tts.generate(text = primaryInput, sid = 0, speed = safeRate)
+                        else tts.generate(text = primaryInput, sid = 0, speed = effectiveRate)
                     } ?: break
 
                     if (audio.samples.isEmpty() && rawChunk.isNotBlank() && rawChunk != primaryInput) {
                         audio = engineMutex.withLock {
                             if (sessionCancelled.get() || !isActive) null
-                            else tts.generate(text = rawChunk, sid = 0, speed = safeRate)
+                            else tts.generate(text = rawChunk, sid = 0, speed = effectiveRate)
                         } ?: break
                     }
 
@@ -130,7 +160,7 @@ class SherpaNeuralTtsEngine private constructor() {
                             totalFramesWritten = 0L
                         }
                         sampleRate = chunkSampleRate
-                        track = createAudioTrack(sampleRate, safePitch)
+                        track = createAudioTrack(sampleRate, effectivePitch)
                         synchronized(playbackLock) {
                             if (sessionCancelled.get()) {
                                 releaseTrackQuietly(track)
@@ -142,7 +172,8 @@ class SherpaNeuralTtsEngine private constructor() {
                         track.play()
                     }
 
-                    val pcm16 = floatToPcm16(audio.samples)
+                    val polished = polishAudioSamples(audio.samples, sampleRate)
+                    val pcm16 = floatToPcm16(polished)
                     if (!playbackNotified) {
                         playbackNotified = true
                         onPlaybackStarted()
@@ -158,6 +189,21 @@ class SherpaNeuralTtsEngine private constructor() {
                         onProgress = onProgress
                     )
                     totalFramesWritten += writtenFrames
+
+                    // Natural human breathing pause between sentences
+                    if (index < totalChunks - 1 && !sessionCancelled.get() && isActive) {
+                        val pauseFrames = ((sampleRate * profile.interSentencePauseMs) / 1000)
+                            .coerceIn(1024, sampleRate)
+                        val pauseWritten = writePcm16Samples(
+                            track = currentTrack,
+                            samples = ShortArray(pauseFrames),
+                            sessionCancelled = sessionCancelled,
+                            chunkIndex = index,
+                            totalChunks = totalChunks,
+                            onProgress = null
+                        )
+                        totalFramesWritten += pauseWritten
+                    }
                 }
 
                 if (sessionCancelled.get() || !isActive) return@launch
@@ -168,12 +214,11 @@ class SherpaNeuralTtsEngine private constructor() {
                     return@launch
                 }
 
-                // Append a short 120ms silence pad so the audio HAL flushes the final phoneme cleanly
-                val tailPadFrames = (sampleRate * 0.12f).toInt().coerceIn(512, 4800)
-                val silencePad = ShortArray(tailPadFrames)
+                // Append a short 140ms tail silence pad so the audio HAL flushes the final phoneme smoothly
+                val tailPadFrames = (sampleRate * 0.14f).toInt().coerceIn(512, 5600)
                 val padWritten = writePcm16Samples(
                     track = finalTrack,
-                    samples = silencePad,
+                    samples = ShortArray(tailPadFrames),
                     sessionCancelled = sessionCancelled,
                     chunkIndex = totalChunks - 1,
                     totalChunks = totalChunks,
@@ -181,8 +226,6 @@ class SherpaNeuralTtsEngine private constructor() {
                 )
                 totalFramesWritten += padWritten
 
-                // CRITICAL: Wait for AudioTrack hardware playback head to finish draining ALL frames
-                // before stopping/releasing the AudioTrack or hiding the live player bar!
                 awaitTrackDrain(
                     track = finalTrack,
                     targetFrames = totalFramesWritten,
@@ -251,20 +294,27 @@ class SherpaNeuralTtsEngine private constructor() {
                     runCatching { cachedTts?.release() }
                     cachedTts = null
                     cachedModelId = null
+                    cachedEngineKey = null
                 }
             }
         }
     }
 
-    private suspend fun getOrLoadTts(modelFiles: ResolvedTtsModelFiles): OfflineTts {
+    private suspend fun getOrLoadTts(
+        modelFiles: ResolvedTtsModelFiles,
+        persona: TtsVoicePersona,
+        profile: PersonaAcousticProfile
+    ): OfflineTts {
+        val engineKey = "${modelFiles.spec.id}_${persona.name}"
         return engineMutex.withLock {
             val existing = cachedTts
-            if (existing != null && cachedModelId == modelFiles.spec.id) {
+            if (existing != null && cachedEngineKey == engineKey) {
                 return@withLock existing
             }
             runCatching { existing?.release() }
             cachedTts = null
             cachedModelId = null
+            cachedEngineKey = null
 
             require(modelFiles.onnxFile.isFile) {
                 "Missing ONNX model file: ${modelFiles.onnxFile.name}"
@@ -282,9 +332,9 @@ class SherpaNeuralTtsEngine private constructor() {
                 lexicon = "",
                 tokens = modelFiles.tokensFile.absolutePath,
                 dataDir = modelFiles.espeakDataDir.absolutePath,
-                noiseScale = 0.667f,
-                noiseScaleW = 0.8f,
-                lengthScale = 1.0f
+                noiseScale = profile.noiseScale,
+                noiseScaleW = profile.noiseScaleW,
+                lengthScale = profile.lengthScale
             )
             val modelConfig = OfflineTtsModelConfig(
                 vits = vitsConfig,
@@ -299,6 +349,7 @@ class SherpaNeuralTtsEngine private constructor() {
             val loaded = OfflineTts(assetManager = null, config = ttsConfig)
             cachedTts = loaded
             cachedModelId = modelFiles.spec.id
+            cachedEngineKey = engineKey
             loaded
         }
     }
@@ -335,7 +386,7 @@ class SherpaNeuralTtsEngine private constructor() {
             throw IllegalStateException("AudioTrack failed to initialize (sampleRate=$sampleRate)")
         }
 
-        val clampedPitch = speechPitch.coerceIn(0.7f, 1.4f)
+        val clampedPitch = speechPitch.coerceIn(0.72f, 1.38f)
         if (abs(clampedPitch - 1.0f) > 0.02f) {
             runCatching {
                 val params = PlaybackParams().setPitch(clampedPitch)
@@ -345,6 +396,50 @@ class SherpaNeuralTtsEngine private constructor() {
             }
         }
         return track
+    }
+
+    /**
+     * Applies gentle studio polish to raw VITS PCM output:
+     * 1) Removes any DC offset so transitions stay click-free
+     * 2) Balances loudness smoothly with a soft tanh limiter (no harsh clipping)
+     * 3) Adds subtle 8ms fade-in and 18ms fade-out ramps for natural breath transitions
+     */
+    private fun polishAudioSamples(raw: FloatArray, sampleRate: Int): FloatArray {
+        if (raw.isEmpty()) return raw
+        val n = raw.size
+        var sum = 0.0
+        var peak = 0f
+        for (i in 0 until n) {
+            val v = raw[i]
+            sum += v
+            val a = abs(v)
+            if (a > peak) peak = a
+        }
+        if (peak < 1e-5f) return raw
+
+        val dc = (sum / n).toFloat()
+        val targetPeak = 0.88f
+        val gain = (targetPeak / peak).coerceIn(0.6f, 2.2f)
+
+        val fadeInLen = ((sampleRate * 8) / 1000).coerceAtMost(n / 4)
+        val fadeOutLen = ((sampleRate * 18) / 1000).coerceAtMost(n / 4)
+
+        val out = FloatArray(n)
+        for (i in 0 until n) {
+            var s = (raw[i] - dc) * gain
+            // Soft analog-style saturation only near ceiling
+            if (abs(s) > 0.82f) {
+                s = (0.94 * tanh(s.toDouble() / 0.94)).toFloat()
+            }
+            if (fadeInLen > 0 && i < fadeInLen) {
+                s *= (i.toFloat() / fadeInLen.toFloat())
+            } else if (fadeOutLen > 0 && i >= n - fadeOutLen) {
+                val remain = (n - 1 - i).coerceAtLeast(0)
+                s *= (remain.toFloat() / fadeOutLen.toFloat())
+            }
+            out[i] = s.coerceIn(-1.0f, 1.0f)
+        }
+        return out
     }
 
     private fun floatToPcm16(floatSamples: FloatArray): ShortArray {
@@ -418,7 +513,6 @@ class SherpaNeuralTtsEngine private constructor() {
                     onHeadProgress(frac)
                 }
             } else if (now - lastAdvanceMs >= 450L && now - startMs >= expectedRemainingMs) {
-                // Hardware playback head stopped advancing after expected audio duration elapsed
                 break
             }
 
@@ -439,9 +533,6 @@ class SherpaNeuralTtsEngine private constructor() {
 
     companion object {
         private const val TAG = "SherpaNeuralTts"
-        private val PERSIAN_ARABIC_DIGITS = Regex("[۰-۹٠-٩]")
-        private val LONG_DIGIT_CODE = Regex("(?<!\\d)(\\d{5,8})(?!\\d)")
-        private val IRAN_PHONE_NUMBER = Regex("\\b(09\\d{9})\\b")
 
         @Volatile
         private var instance: SherpaNeuralTtsEngine? = null
@@ -452,46 +543,61 @@ class SherpaNeuralTtsEngine private constructor() {
             }
         }
 
+        fun acousticProfileFor(persona: TtsVoicePersona): PersonaAcousticProfile = when (persona) {
+            TtsVoicePersona.CONVERSATIONAL -> PersonaAcousticProfile(
+                noiseScale = 0.74f,
+                noiseScaleW = 0.88f,
+                lengthScale = 0.98f,
+                speedMultiplier = 1.02f,
+                pitchOffset = 0.01f,
+                interSentencePauseMs = 210
+            )
+            TtsVoicePersona.FRIENDLY -> PersonaAcousticProfile(
+                noiseScale = 0.78f,
+                noiseScaleW = 0.90f,
+                lengthScale = 1.00f,
+                speedMultiplier = 1.00f,
+                pitchOffset = 0.04f,
+                interSentencePauseMs = 240
+            )
+            TtsVoicePersona.FORMAL -> PersonaAcousticProfile(
+                noiseScale = 0.56f,
+                noiseScaleW = 0.72f,
+                lengthScale = 1.02f,
+                speedMultiplier = 0.97f,
+                pitchOffset = -0.02f,
+                interSentencePauseMs = 270
+            )
+            TtsVoicePersona.CALM -> PersonaAcousticProfile(
+                noiseScale = 0.65f,
+                noiseScaleW = 0.82f,
+                lengthScale = 1.08f,
+                speedMultiplier = 0.92f,
+                pitchOffset = -0.04f,
+                interSentencePauseMs = 340
+            )
+            TtsVoicePersona.ENERGETIC -> PersonaAcousticProfile(
+                noiseScale = 0.80f,
+                noiseScaleW = 0.92f,
+                lengthScale = 0.92f,
+                speedMultiplier = 1.08f,
+                pitchOffset = 0.05f,
+                interSentencePauseMs = 150
+            )
+        }
+
         /**
-         * Normalizes Persian/English SMS text for cleaner eSpeak-NG + Piper VITS phonemization:
-         * - Maps Arabic ي/ك to Persian ی/ک
-         * - Converts Persian/Arabic numerals to ASCII digits
-         * - Spaces out OTP codes & mobile numbers so digits are spoken clearly
+         * Applies a gentle vocal pitch adaptation ONLY when the user explicitly chose Female or Male
+         * but hasn't yet downloaded a native voice model of that gender. Native matching models
+         * always play at 0.0f offset for maximum realism.
          */
-        fun normalizeTextForNeuralTts(raw: String, locale: VoiceLocale): String {
-            var s = raw
-                .replace('\u064A', '\u06CC') // Arabic Yeh -> Persian Yeh
-                .replace('\u0643', '\u06A9') // Arabic Kaf -> Persian Kaf
-                .replace('\u0629', '\u0647') // Teh Marbuta -> Heh
-                .replace('\u200E', ' ')      // LRM
-                .replace('\u200F', ' ')      // RLM
-                .replace('\u202A', ' ')
-                .replace('\u202B', ' ')
-                .replace('\u202C', ' ')
-                .replace("•", "، ")
-                .replace("|", "، ")
-
-            s = PERSIAN_ARABIC_DIGITS.replace(s) { match ->
-                val ch = match.value[0]
-                when (ch) {
-                    in '۰'..'۹' -> ('0' + (ch - '۰')).toString()
-                    in '٠'..'٩' -> ('0' + (ch - '٠')).toString()
-                    else -> match.value
-                }
-            }
-
-            s = IRAN_PHONE_NUMBER.replace(s) { match ->
-                val num = match.groupValues[1]
-                "${num.substring(0, 4)} ${num.substring(4, 7)} ${num.substring(7, 9)} ${num.substring(9, 11)}"
-            }
-
-            s = LONG_DIGIT_CODE.replace(s) { match ->
-                val digits = match.groupValues[1]
-                val separator = if (locale == VoiceLocale.PERSIAN) "، " else " "
-                digits.toCharArray().joinToString(separator)
-            }
-
-            return s.replace(Regex("\\s+"), " ").trim()
+        fun computeGenderPitchDelta(
+            modelGender: TtsVoiceGender,
+            preferredGender: TtsVoiceGenderPreference
+        ): Float = when {
+            preferredGender == TtsVoiceGenderPreference.FEMALE && modelGender == TtsVoiceGender.MALE -> 0.16f
+            preferredGender == TtsVoiceGenderPreference.MALE && modelGender == TtsVoiceGender.FEMALE -> -0.14f
+            else -> 0.0f
         }
     }
 }

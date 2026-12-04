@@ -110,6 +110,20 @@ enum class TtsEngineType {
     ANDROID_SYSTEM
 }
 
+enum class TtsVoiceGenderPreference {
+    AUTO,
+    FEMALE,
+    MALE
+}
+
+enum class TtsVoicePersona {
+    CONVERSATIONAL,
+    FRIENDLY,
+    FORMAL,
+    CALM,
+    ENERGETIC
+}
+
 data class UserPreferences(
     val language: AppLanguage = AppLanguage.PERSIAN,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -120,10 +134,13 @@ data class UserPreferences(
     val activeEnglishModelId: String = "vosk-model-small-en-us-0.15",
     val defaultVoiceLocale: VoiceDefaultLocale = VoiceDefaultLocale.FOLLOW_APP,
     val ttsEngineType: TtsEngineType = TtsEngineType.NEURAL_OFFLINE,
-    val activeTtsPersianModelId: String = "vits-piper-fa_IR-amir-medium",
+    val activeTtsPersianModelId: String = "vits-piper-fa_IR-gyro-medium",
     val activeTtsEnglishModelId: String = "vits-piper-en_US-lessac-medium",
     val ttsSpeechRate: Float = 1.0f,
-    val ttsSpeechPitch: Float = 1.0f
+    val ttsSpeechPitch: Float = 1.0f,
+    val ttsVoiceGender: TtsVoiceGenderPreference = TtsVoiceGenderPreference.AUTO,
+    val ttsVoicePersona: TtsVoicePersona = TtsVoicePersona.CONVERSATIONAL,
+    val ttsConversationalMode: Boolean = true
 )
 
 enum class ScheduledSmsStatus {

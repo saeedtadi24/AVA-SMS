@@ -3,6 +3,7 @@ package com.example.tts
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.example.model.TtsVoiceGenderPreference
 import com.example.util.VoiceLocale
 import com.example.voice.ModelDownloadError
 import com.example.voice.ModelInstallState
@@ -119,12 +120,35 @@ class TtsModelManager private constructor(private val appContext: Context) {
 
     fun findBestInstalledModelForLocale(
         locale: VoiceLocale,
-        preferredModelId: String
+        preferredModelId: String,
+        preferredGender: TtsVoiceGenderPreference = TtsVoiceGenderPreference.AUTO
     ): ResolvedTtsModelFiles? {
-        val preferred = TtsModelCatalog.findById(preferredModelId)
-        if (preferred != null && preferred.locale == locale) {
-            resolveInstalledModel(preferred.id)?.let { return it }
+        val desiredGender = when (preferredGender) {
+            TtsVoiceGenderPreference.FEMALE -> TtsVoiceGender.FEMALE
+            TtsVoiceGenderPreference.MALE -> TtsVoiceGender.MALE
+            TtsVoiceGenderPreference.AUTO -> null
         }
+
+        val preferred = TtsModelCatalog.findById(preferredModelId)
+        val preferredInstalled = if (preferred != null && preferred.locale == locale) {
+            resolveInstalledModel(preferred.id)
+        } else {
+            null
+        }
+
+        // If user explicitly chose a gender, prefer an installed model matching that gender first
+        if (desiredGender != null) {
+            if (preferredInstalled != null && preferredInstalled.spec.gender == desiredGender) {
+                return preferredInstalled
+            }
+            for (candidate in TtsModelCatalog.modelsForLocale(locale)) {
+                if (candidate.gender == desiredGender) {
+                    resolveInstalledModel(candidate.id)?.let { return it }
+                }
+            }
+        }
+
+        if (preferredInstalled != null) return preferredInstalled
         for (candidate in TtsModelCatalog.modelsForLocale(locale)) {
             resolveInstalledModel(candidate.id)?.let { return it }
         }
@@ -156,68 +180,77 @@ class TtsModelManager private constructor(private val appContext: Context) {
                     )
                 )
 
-                val request = Request.Builder()
-                    .url(spec.downloadUrl)
-                    .header("User-Agent", "AVASMS-Android/1.0")
-                    .build()
+                val urlsToTry = listOfNotNull(spec.downloadUrl, spec.fallbackDownloadUrl)
+                var downloadedOk = false
 
-                val call = httpClient.newCall(request)
-                activeCalls[spec.id] = call
+                for (url in urlsToTry) {
+                    if (!isActive) throw CancellationException("Download cancelled")
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "AVASMS-Android/1.0")
+                        .build()
 
-                val response = call.execute()
-                response.use { resp ->
-                    if (!resp.isSuccessful) {
-                        updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
-                        return@launch
-                    }
+                    val call = httpClient.newCall(request)
+                    activeCalls[spec.id] = call
 
-                    val body = resp.body ?: run {
-                        updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
-                        return@launch
-                    }
-
-                    val contentLength = body.contentLength()
-                    val expectedBytes = if (contentLength > 0L) {
-                        contentLength
-                    } else {
-                        spec.sizeMb * 1024L * 1024L
-                    }
-
-                    if (partFile.exists()) partFile.delete()
-                    partFile.parentFile?.mkdirs()
-
-                    var downloaded = 0L
-                    var lastEmitMs = 0L
-                    val buffer = ByteArray(16 * 1024)
-
-                    body.byteStream().use { input ->
-                        FileOutputStream(partFile).use { output ->
-                            while (true) {
-                                if (!isActive) throw CancellationException("Download cancelled")
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                output.write(buffer, 0, read)
-                                downloaded += read
-
-                                val now = System.currentTimeMillis()
-                                if (now - lastEmitMs >= 120L) {
-                                    lastEmitMs = now
-                                    val pct = ((downloaded * 100L) / expectedBytes.coerceAtLeast(1L))
-                                        .toInt()
-                                        .coerceIn(0, 99)
-                                    updateState(
-                                        spec.id,
-                                        ModelInstallState.Downloading(
-                                            bytesRead = downloaded,
-                                            totalBytes = expectedBytes,
-                                            percent = pct
-                                        )
-                                    )
-                                }
-                            }
-                            output.flush()
+                    val response = call.execute()
+                    response.use { resp ->
+                        if (!resp.isSuccessful) {
+                            return@use
                         }
+
+                        val body = resp.body ?: return@use
+
+                        val contentLength = body.contentLength()
+                        val expectedBytes = if (contentLength > 0L) {
+                            contentLength
+                        } else {
+                            spec.sizeMb * 1024L * 1024L
+                        }
+
+                        if (partFile.exists()) partFile.delete()
+                        partFile.parentFile?.mkdirs()
+
+                        var downloaded = 0L
+                        var lastEmitMs = 0L
+                        val buffer = ByteArray(16 * 1024)
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(partFile).use { output ->
+                                while (true) {
+                                    if (!isActive) throw CancellationException("Download cancelled")
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastEmitMs >= 120L) {
+                                        lastEmitMs = now
+                                        val pct = ((downloaded * 100L) / expectedBytes.coerceAtLeast(1L))
+                                            .toInt()
+                                            .coerceIn(0, 99)
+                                        updateState(
+                                            spec.id,
+                                            ModelInstallState.Downloading(
+                                                bytesRead = downloaded,
+                                                totalBytes = expectedBytes,
+                                                percent = pct
+                                            )
+                                        )
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+                        downloadedOk = true
                     }
+                    if (downloadedOk) break
+                }
+
+                if (!downloadedOk) {
+                    updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
+                    return@launch
                 }
 
                 if (!isActive) throw CancellationException("Cancelled before extraction")

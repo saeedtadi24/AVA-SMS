@@ -712,7 +712,9 @@ fun ConversationScreen(
     }
 
     missingNeuralTtsLocale?.let { missingLocale ->
-        val recModel = remember(missingLocale) { TtsModelCatalog.recommendedForLocale(missingLocale) }
+        val recModel = remember(missingLocale, preferences.ttsVoiceGender) {
+            TtsModelCatalog.recommendedForLocale(missingLocale, preferences.ttsVoiceGender)
+        }
         val recInstallState = ttsModelStates[recModel.id] ?: ModelInstallState.NotInstalled
         LaunchedEffect(recInstallState) {
             if (recInstallState is ModelInstallState.Installed) {
