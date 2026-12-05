@@ -91,6 +91,7 @@ fun InboxScreen(
     searchQuery: String,
     isDefaultSmsApp: Boolean,
     hasReadSmsPermission: Boolean,
+    isInitialLoading: Boolean = false,
     selectedThreadIds: Set<Long>,
     activeThreadId: Long? = null,
     showFab: Boolean = true,
@@ -224,25 +225,31 @@ fun InboxScreen(
                     }
 
                     if (threads.isEmpty()) {
-                        item(key = "empty_state") {
-                            if (searchQuery.isNotBlank()) {
-                                EmptyStateView(
-                                    title = strings.noSearchResults,
-                                    subtitle = searchQuery,
-                                    icon = Icons.Filled.Search
-                                )
-                            } else if (selectedCategory != SmsCategory.ALL) {
-                                EmptyStateView(
-                                    title = strings.emptyCategoryTitle,
-                                    subtitle = strings.emptyCategorySubtitle,
-                                    icon = Icons.Outlined.Inbox
-                                )
-                            } else {
-                                EmptyStateView(
-                                    title = strings.emptyInboxTitle,
-                                    subtitle = strings.emptyInboxSubtitle,
-                                    showIllustration = true
-                                )
+                        if (isInitialLoading && searchQuery.isBlank() && selectedCategory == SmsCategory.ALL) {
+                            items(7, key = { "skeleton_$it" }) {
+                                InboxSkeletonRow()
+                            }
+                        } else {
+                            item(key = "empty_state") {
+                                if (searchQuery.isNotBlank()) {
+                                    EmptyStateView(
+                                        title = strings.noSearchResults,
+                                        subtitle = searchQuery,
+                                        icon = Icons.Filled.Search
+                                    )
+                                } else if (selectedCategory != SmsCategory.ALL) {
+                                    EmptyStateView(
+                                        title = strings.emptyCategoryTitle,
+                                        subtitle = strings.emptyCategorySubtitle,
+                                        icon = Icons.Outlined.Inbox
+                                    )
+                                } else {
+                                    EmptyStateView(
+                                        title = strings.emptyInboxTitle,
+                                        subtitle = strings.emptyInboxSubtitle,
+                                        showIllustration = true
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -717,3 +724,55 @@ fun ConversationRowItem(
         }
     }
 }
+
+@Composable
+private fun InboxSkeletonRow() {
+    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(placeholderColor)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(136.dp)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(placeholderColor)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(11.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(placeholderColor.copy(alpha = 0.45f))
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.84f)
+                    .height(12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(placeholderColor.copy(alpha = 0.5f))
+            )
+        }
+    }
+}
+

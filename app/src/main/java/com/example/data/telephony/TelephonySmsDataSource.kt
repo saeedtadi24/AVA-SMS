@@ -33,7 +33,6 @@ data class RawThreadSummary(
 class TelephonySmsDataSource(private val context: Context) {
 
     fun observeSmsChanges(): Flow<Unit> = callbackFlow {
-        trySend(Unit)
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
                 trySend(Unit)
@@ -59,11 +58,12 @@ class TelephonySmsDataSource(private val context: Context) {
         }
     }
 
-    suspend fun loadThreadSummaries(): List<RawThreadSummary> = withContext(Dispatchers.IO) {
+    suspend fun loadThreadSummaries(
+        onEarlyBatch: ((List<RawThreadSummary>) -> Unit)? = null
+    ): List<RawThreadSummary> = withContext(Dispatchers.IO) {
         if (!DefaultSmsHelper.hasReadSmsPermission(context)) return@withContext emptyList()
 
         val projection = arrayOf(
-            Telephony.Sms._ID,
             Telephony.Sms.THREAD_ID,
             Telephony.Sms.ADDRESS,
             Telephony.Sms.BODY,
@@ -73,7 +73,10 @@ class TelephonySmsDataSource(private val context: Context) {
             Telephony.Sms.SUBSCRIPTION_ID
         )
 
-        val map = LinkedHashMap<Long, MutableThreadAcc>()
+        val map = LinkedHashMap<Long, MutableThreadAcc>(128)
+        var earlyBatchEmitted = false
+        var rowsScanned = 0
+
         runCatching {
             context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
@@ -91,42 +94,71 @@ class TelephonySmsDataSource(private val context: Context) {
                 val idxSub = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
 
                 while (cursor.moveToNext()) {
+                    rowsScanned++
                     val threadId = if (idxThread >= 0) cursor.getLong(idxThread) else -1L
-                    val address = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else ""
-                    if (threadId <= 0L && address.isBlank()) continue
+                    val existing = if (threadId > 0L) map[threadId] else null
 
-                    val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else ""
-                    val date = if (idxDate >= 0) cursor.getLong(idxDate) else 0L
-                    val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
-                    val type = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX
-                    val subId = if (idxSub >= 0) cursor.getInt(idxSub) else -1
-
-                    val key = if (threadId > 0L) threadId else address.hashCode().toLong()
-                    val existing = map[key]
-                    if (existing == null) {
-                        map[key] = MutableThreadAcc(
-                            threadId = key,
-                            address = address,
-                            snippet = body,
-                            dateMillis = date,
-                            unreadCount = if (!isRead && type == Telephony.Sms.MESSAGE_TYPE_INBOX) 1 else 0,
-                            messageCount = 1,
-                            lastSubscriptionId = subId
-                        )
-                    } else {
+                    if (existing != null) {
                         existing.messageCount += 1
-                        if (!isRead && type == Telephony.Sms.MESSAGE_TYPE_INBOX) {
-                            existing.unreadCount += 1
+                        val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
+                        if (!isRead) {
+                            val type = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                            if (type == Telephony.Sms.MESSAGE_TYPE_INBOX) {
+                                existing.unreadCount += 1
+                            }
                         }
-                        if (existing.address.isBlank() && address.isNotBlank()) {
-                            existing.address = address
+                        if (existing.address.isBlank() && idxAddr >= 0) {
+                            val addr = cursor.getString(idxAddr).orEmpty()
+                            if (addr.isNotBlank()) existing.address = addr
                         }
+                    } else {
+                        val address = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else ""
+                        if (threadId <= 0L && address.isBlank()) continue
+
+                        val key = if (threadId > 0L) threadId else address.hashCode().toLong()
+                        val byFallbackKey = if (threadId <= 0L) map[key] else null
+                        if (byFallbackKey != null) {
+                            byFallbackKey.messageCount += 1
+                            val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
+                            if (!isRead) {
+                                val type = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                                if (type == Telephony.Sms.MESSAGE_TYPE_INBOX) {
+                                    byFallbackKey.unreadCount += 1
+                                }
+                            }
+                        } else {
+                            val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else ""
+                            val date = if (idxDate >= 0) cursor.getLong(idxDate) else 0L
+                            val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
+                            val type = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                            val subId = if (idxSub >= 0) cursor.getInt(idxSub) else -1
+
+                            map[key] = MutableThreadAcc(
+                                threadId = key,
+                                address = address,
+                                snippet = body,
+                                dateMillis = date,
+                                unreadCount = if (!isRead && type == Telephony.Sms.MESSAGE_TYPE_INBOX) 1 else 0,
+                                messageCount = 1,
+                                lastSubscriptionId = subId
+                            )
+                        }
+                    }
+
+                    // Emit an instant first screenful of conversations so inbox renders immediately
+                    if (!earlyBatchEmitted && onEarlyBatch != null && (map.size >= 35 || rowsScanned >= 250)) {
+                        earlyBatchEmitted = true
+                        onEarlyBatch(snapshotSummaries(map))
                     }
                 }
             }
         }
 
-        map.values.map {
+        snapshotSummaries(map)
+    }
+
+    private fun snapshotSummaries(map: LinkedHashMap<Long, MutableThreadAcc>): List<RawThreadSummary> {
+        return map.values.map {
             RawThreadSummary(
                 threadId = it.threadId,
                 address = it.address,

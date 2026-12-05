@@ -100,6 +100,7 @@ fun AvaSmsApp(
     val ttsModelStates by viewModel.ttsModelStates.collectAsStateWithLifecycle()
     val ttsModelsStorageBytes by viewModel.ttsModelsStorageBytes.collectAsStateWithLifecycle()
     val modelShareState by viewModel.modelShareState.collectAsStateWithLifecycle()
+    val isInitialInboxLoading by viewModel.isInitialInboxLoading.collectAsStateWithLifecycle()
 
     var currentDestination by rememberSaveable { mutableStateOf(MainDestination.INBOX) }
     var showNewMessage by rememberSaveable { mutableStateOf(false) }
@@ -222,6 +223,7 @@ fun AvaSmsApp(
                                 searchQuery = searchQuery,
                                 isDefaultSmsApp = isDefaultSmsApp,
                                 hasReadSmsPermission = hasReadSmsPermission,
+                                isInitialLoading = isInitialInboxLoading,
                                 selectedThreadIds = selectedThreadIds,
                                 activeThreadId = activeConversation?.threadId,
                                 onCategorySelected = viewModel::selectCategory,
@@ -418,6 +420,7 @@ fun AvaSmsApp(
                             searchQuery = searchQuery,
                             isDefaultSmsApp = isDefaultSmsApp,
                             hasReadSmsPermission = hasReadSmsPermission,
+                            isInitialLoading = isInitialInboxLoading,
                             selectedThreadIds = selectedThreadIds,
                             onCategorySelected = viewModel::selectCategory,
                             onSearchQueryChange = viewModel::updateSearchQuery,
@@ -593,6 +596,7 @@ private fun ConversationPaneHost(
         },
         onOpenVoiceSettings = onOpenVoiceSettings,
         onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
+        onMessageTextScaleChange = viewModel::setMessageTextScale,
         onDraftConsumed = viewModel::consumeInitialDraft,
         onFeedback = viewModel::emitFeedback
     )

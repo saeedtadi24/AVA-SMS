@@ -45,6 +45,7 @@ class PreferencesRepository(private val context: Context) {
         val TTS_VOICE_GENDER = stringPreferencesKey("tts_voice_gender")
         val TTS_VOICE_PERSONA = stringPreferencesKey("tts_voice_persona")
         val TTS_CONVERSATIONAL_MODE = booleanPreferencesKey("tts_conversational_mode")
+        val MESSAGE_TEXT_SCALE = floatPreferencesKey("message_text_scale")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.avaSmsDataStore.data.map { prefs ->
@@ -96,7 +97,8 @@ class PreferencesRepository(private val context: Context) {
             ttsSpeechPitch = (prefs[Keys.TTS_SPEECH_PITCH] ?: 1.0f).coerceIn(0.7f, 1.4f),
             ttsVoiceGender = ttsVoiceGender,
             ttsVoicePersona = ttsVoicePersona,
-            ttsConversationalMode = prefs[Keys.TTS_CONVERSATIONAL_MODE] ?: true
+            ttsConversationalMode = prefs[Keys.TTS_CONVERSATIONAL_MODE] ?: true,
+            messageTextScale = (prefs[Keys.MESSAGE_TEXT_SCALE] ?: 1.0f).coerceIn(0.75f, 2.0f)
         )
     }
 
@@ -162,5 +164,9 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setTtsConversationalMode(enabled: Boolean) {
         context.avaSmsDataStore.edit { it[Keys.TTS_CONVERSATIONAL_MODE] = enabled }
+    }
+
+    suspend fun setMessageTextScale(scale: Float) {
+        context.avaSmsDataStore.edit { it[Keys.MESSAGE_TEXT_SCALE] = scale.coerceIn(0.75f, 2.0f) }
     }
 }

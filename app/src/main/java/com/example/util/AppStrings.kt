@@ -305,6 +305,8 @@ interface AppStrings {
     val modelShareErrGeneric: String
     val modelShareRefresh: String
     val modelShareDone: String
+    val messageTextSizeLabel: String
+    val resetTextSize: String
 
     fun categoryLabel(category: SmsCategory): String = when (category) {
         SmsCategory.ALL -> categoryAll
@@ -630,6 +632,8 @@ object FaStrings : AppStrings {
     override val modelShareErrGeneric = "انتقال مدل ناموفق بود؛ لطفاً دوباره تلاش کنید."
     override val modelShareRefresh = "جستجوی مجدد"
     override val modelShareDone = "بستن"
+    override val messageTextSizeLabel = "اندازه متن"
+    override val resetTextSize = "بازنشانی"
 }
 
 object EnStrings : AppStrings {
@@ -931,6 +935,8 @@ object EnStrings : AppStrings {
     override val modelShareErrGeneric = "Model transfer failed. Please try again."
     override val modelShareRefresh = "Rescan"
     override val modelShareDone = "Close"
+    override val messageTextSizeLabel = "Text size"
+    override val resetTextSize = "Reset"
 }
 
 val LocalAppStrings = staticCompositionLocalOf<AppStrings> { EnStrings }

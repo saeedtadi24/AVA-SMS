@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.telephony.SubscriptionManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -46,6 +47,8 @@ import com.example.voice.ModelInstallState
 import com.example.voice.VoiceModelCatalog
 import com.example.voice.VoiceModelManager
 import com.example.voice.VoiceModelSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -57,6 +60,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -147,10 +151,15 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     private val _uiEvent = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val uiEvent: SharedFlow<String> = _uiEvent.asSharedFlow()
 
+    val isInitialInboxLoading: StateFlow<Boolean> = repository.isInitialLoading
+
+    private var refreshAllJob: Job? = null
+    private var lastFullRefreshElapsedMs: Long = 0L
+
     val allConversations: StateFlow<List<ConversationThread>> = repository.conversationsFlow
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
+            started = SharingStarted.Eagerly,
             initialValue = emptyList()
         )
 
@@ -189,7 +198,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
                     thread.snippet.contains(trimmed, ignoreCase = true)
             }
         }
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = emptyList()
@@ -199,6 +208,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         .combine(_searchQuery) { threads, _ ->
             threads.filter { it.isArchived }
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
@@ -216,6 +226,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
                 SmsCategory.PROMOTIONS to active.filter { it.effectiveCategory == SmsCategory.PROMOTIONS }.sumOf { it.unreadCount }
             )
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
@@ -317,6 +328,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     private fun observeSmsStoreChanges() {
         viewModelScope.launch {
             repository.smsChangesFlow.collectLatest {
+                delay(150L)
                 if (DefaultSmsHelper.hasReadSmsPermission(appContext)) {
                     repository.refreshThreadsOnly()
                     reloadActiveConversationMessages()
@@ -340,9 +352,11 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun refreshSystemState() {
+    fun refreshSystemState(forceReload: Boolean = false) {
+        val hadReadPerm = _hasReadSmsPermission.value
+        val hasReadNow = DefaultSmsHelper.hasReadSmsPermission(appContext)
         _isDefaultSmsApp.value = DefaultSmsHelper.isDefaultSmsApp(appContext)
-        _hasReadSmsPermission.value = DefaultSmsHelper.hasReadSmsPermission(appContext)
+        _hasReadSmsPermission.value = hasReadNow
         val sims = repository.getActiveSims()
         _activeSims.value = sims
         if (_selectedSimId.value <= 0 && sims.isNotEmpty()) {
@@ -350,8 +364,17 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             _selectedSimId.value = sims.firstOrNull { it.subscriptionId == prefSim }?.subscriptionId
                 ?: sims.first().subscriptionId
         }
-        if (_hasReadSmsPermission.value) {
-            viewModelScope.launch {
+        if (hasReadNow) {
+            val now = SystemClock.elapsedRealtime()
+            val permissionJustGranted = !hadReadPerm
+            val inFlight = refreshAllJob?.isActive == true
+            val recentlyRefreshed = lastFullRefreshElapsedMs > 0L && (now - lastFullRefreshElapsedMs) < 2_000L
+            if (!forceReload && !permissionJustGranted && (inFlight || recentlyRefreshed)) {
+                return
+            }
+            lastFullRefreshElapsedMs = now
+            refreshAllJob?.cancel()
+            refreshAllJob = viewModelScope.launch {
                 repository.refreshAll()
                 reloadActiveConversationMessages()
             }
@@ -724,6 +747,10 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setTtsConversationalMode(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setTtsConversationalMode(enabled) }
+    }
+
+    fun setMessageTextScale(scale: Float) {
+        viewModelScope.launch { preferencesRepository.setMessageTextScale(scale) }
     }
 
     fun downloadTtsModel(spec: TtsModelSpec, installedToast: String) {

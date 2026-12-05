@@ -140,7 +140,8 @@ data class UserPreferences(
     val ttsSpeechPitch: Float = 1.0f,
     val ttsVoiceGender: TtsVoiceGenderPreference = TtsVoiceGenderPreference.AUTO,
     val ttsVoicePersona: TtsVoicePersona = TtsVoicePersona.CONVERSATIONAL,
-    val ttsConversationalMode: Boolean = true
+    val ttsConversationalMode: Boolean = true,
+    val messageTextScale: Float = 1.0f
 )
 
 enum class ScheduledSmsStatus {

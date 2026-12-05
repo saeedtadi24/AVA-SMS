@@ -7,11 +7,17 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,8 +53,10 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Stop
@@ -75,6 +83,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -86,13 +96,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.example.model.DeliveryStatus
 import com.example.model.ScheduledSmsItem
 import com.example.model.SimInfo
@@ -162,6 +180,7 @@ fun ConversationScreen(
     onSwitchToSystemTtsEngine: () -> Unit,
     onOpenVoiceSettings: () -> Unit,
     onTtsSpeechRateChange: (Float) -> Unit,
+    onMessageTextScaleChange: (Float) -> Unit,
     onDraftConsumed: () -> Unit,
     onFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -169,6 +188,7 @@ fun ConversationScreen(
     val strings = LocalAppStrings.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
 
     if (showBackButton) {
         BackHandler(onBack = onBack)
@@ -208,6 +228,26 @@ fun ConversationScreen(
     val latestStrings by rememberUpdatedState(strings)
     val latestOnFeedback by rememberUpdatedState(onFeedback)
     val latestOnSendMessage by rememberUpdatedState(onSendMessage)
+    val latestOnMessageTextScaleChange by rememberUpdatedState(onMessageTextScaleChange)
+
+    // Two-finger pinch-to-zoom text scale state (synced with DataStore)
+    var localTextScale by remember { mutableFloatStateOf(preferences.messageTextScale.coerceIn(0.75f, 2.0f)) }
+    var isPinching by remember { mutableStateOf(false) }
+    var showZoomIndicator by remember { mutableStateOf(false) }
+    var zoomHideTrigger by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(preferences.messageTextScale) {
+        if (!isPinching) {
+            localTextScale = preferences.messageTextScale.coerceIn(0.75f, 2.0f)
+        }
+    }
+
+    LaunchedEffect(zoomHideTrigger, isPinching) {
+        if (!isPinching && showZoomIndicator) {
+            delay(2_200L)
+            showZoomIndicator = false
+        }
+    }
 
     val sendSmsPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -482,51 +522,171 @@ fun ConversationScreen(
                 .imePadding()
                 .navigationBarsPadding()
         ) {
-            LazyColumn(
-                state = listState,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .testTag("message_list"),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var didPinch = false
+                            var snappedHundred = false
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2) {
+                                    val zoomChange = event.calculateZoom()
+                                    if (zoomChange != 1f) {
+                                        val prev = localTextScale
+                                        val next = (prev * zoomChange).coerceIn(0.75f, 2.0f)
+                                        if (abs(next - prev) > 0.001f) {
+                                            didPinch = true
+                                            isPinching = true
+                                            localTextScale = next
+                                            showZoomIndicator = true
+                                            if (!snappedHundred &&
+                                                ((prev < 1f && next >= 1f) || (prev > 1f && next <= 1f))
+                                            ) {
+                                                snappedHundred = true
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                    }
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) {
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+
+                            if (didPinch) {
+                                val finalScale = if (abs(localTextScale - 1.0f) <= 0.03f) 1.0f else localTextScale
+                                localTextScale = finalScale
+                                isPinching = false
+                                latestOnMessageTextScaleChange(finalScale)
+                                zoomHideTrigger++
+                            }
+                        }
+                    }
             ) {
-                itemsIndexed(state.messages, key = { _, msg -> msg.id }) { index, message ->
-                    val showDateHeader = index == 0 ||
-                        !JalaliCalendar.isSameDay(state.messages[index - 1].dateMillis, message.dateMillis)
-                    if (showDateHeader) {
-                        DateDividerHeader(
-                            text = JalaliCalendar.formatDateHeader(message.dateMillis, strings.isPersian)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("message_list"),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(state.messages, key = { _, msg -> msg.id }) { index, message ->
+                        val showDateHeader = index == 0 ||
+                            !JalaliCalendar.isSameDay(state.messages[index - 1].dateMillis, message.dateMillis)
+                        if (showDateHeader) {
+                            DateDividerHeader(
+                                text = JalaliCalendar.formatDateHeader(message.dateMillis, strings.isPersian)
+                            )
+                        }
+
+                        if (state.firstUnreadMessageId != null && message.id == state.firstUnreadMessageId) {
+                            UnreadMessagesDivider(unreadCount = state.unreadMessageIds.size)
+                        }
+
+                        val msgSim = if (activeSims.size > 1) simsById[message.subscriptionId] else null
+                        val isUnreadHighlight = message.id in state.unreadMessageIds
+                        val isSpeakingThis = ttsState.isSpeaking &&
+                            (ttsState.activeSource as? TtsPlaybackSource.Message)?.messageId == message.id
+                        MessageBubbleRow(
+                            message = message,
+                            simInfo = msgSim,
+                            textScale = localTextScale,
+                            isUnreadHighlight = isUnreadHighlight,
+                            isSpeakingThis = isSpeakingThis,
+                            onToggleSpeak = {
+                                voiceController.cancelListening()
+                                ttsController.toggleMessage(
+                                    messageId = message.id,
+                                    text = message.body,
+                                    isIncoming = message.isIncoming
+                                )
+                            },
+                            onCopyOtp = { otp ->
+                                clipboard.setText(AnnotatedString(otp))
+                                onFeedback("${strings.codeCopied}: $otp")
+                            },
+                            onLongClick = { selectedMessageForActions = message }
                         )
                     }
+                }
 
-                    if (state.firstUnreadMessageId != null && message.id == state.firstUnreadMessageId) {
-                        UnreadMessagesDivider(unreadCount = state.unreadMessageIds.size)
-                    }
-
-                    val msgSim = if (activeSims.size > 1) simsById[message.subscriptionId] else null
-                    val isUnreadHighlight = message.id in state.unreadMessageIds
-                    val isSpeakingThis = ttsState.isSpeaking &&
-                        (ttsState.activeSource as? TtsPlaybackSource.Message)?.messageId == message.id
-                    MessageBubbleRow(
-                        message = message,
-                        simInfo = msgSim,
-                        isUnreadHighlight = isUnreadHighlight,
-                        isSpeakingThis = isSpeakingThis,
-                        onToggleSpeak = {
-                            voiceController.cancelListening()
-                            ttsController.toggleMessage(
-                                messageId = message.id,
-                                text = message.body,
-                                isIncoming = message.isIncoming
+                // Floating pinch-to-zoom percentage pill + 1-tap reset to 100%
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showZoomIndicator,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 10.dp)
+                ) {
+                    val percentInt = (localTextScale * 100f).roundToInt()
+                    val percentStr = PhoneNumberUtilsExt.localizeDigits("$percentInt%", strings.isPersian)
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.testTag("message_text_zoom_indicator")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FormatSize,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.inverseOnSurface,
+                                modifier = Modifier.size(16.dp)
                             )
-                        },
-                        onCopyOtp = { otp ->
-                            clipboard.setText(AnnotatedString(otp))
-                            onFeedback("${strings.codeCopied}: $otp")
-                        },
-                        onLongClick = { selectedMessageForActions = message }
-                    )
+                            Text(
+                                text = "${strings.messageTextSizeLabel}: $percentStr",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.inverseOnSurface
+                            )
+                            if (percentInt != 100) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            localTextScale = 1.0f
+                                            latestOnMessageTextScaleChange(1.0f)
+                                            zoomHideTrigger++
+                                        }
+                                        .testTag("message_text_zoom_reset_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Refresh,
+                                            contentDescription = strings.resetTextSize,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = strings.resetTextSize,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -962,6 +1122,7 @@ private fun UnreadMessagesDivider(unreadCount: Int) {
 private fun MessageBubbleRow(
     message: SmsMessage,
     simInfo: SimInfo?,
+    textScale: Float = 1.0f,
     isUnreadHighlight: Boolean = false,
     isSpeakingThis: Boolean = false,
     onToggleSpeak: () -> Unit = {},
@@ -971,6 +1132,13 @@ private fun MessageBubbleRow(
     val strings = LocalAppStrings.current
     val isIncoming = message.isIncoming
     val highlightUnread = isIncoming && isUnreadHighlight
+    val baseBodyStyle = MaterialTheme.typography.bodyLarge
+    val scaledBodyStyle = remember(baseBodyStyle, textScale) {
+        baseBodyStyle.copy(
+            fontSize = baseBodyStyle.fontSize * textScale,
+            lineHeight = baseBodyStyle.lineHeight * textScale
+        )
+    }
 
     val bubbleShape = if (isIncoming) {
         RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
@@ -1034,7 +1202,7 @@ private fun MessageBubbleRow(
                 }
                 Text(
                     text = message.body,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = scaledBodyStyle,
                     color = textColor
                 )
 

@@ -17,10 +17,15 @@ import com.example.sms.SmsSender
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.SmsClassifier
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class SmsRepository(private val context: Context) {
@@ -31,7 +36,11 @@ class SmsRepository(private val context: Context) {
     private val telephonyDataSource = TelephonySmsDataSource(context)
 
     private val contactsCache = MutableStateFlow<List<DeviceContact>>(emptyList())
+    private val contactsByKeyCache = MutableStateFlow<Map<String, DeviceContact>>(emptyMap())
     private val rawThreadsFlow = MutableStateFlow<List<RawThreadSummary>>(emptyList())
+    private val _isInitialLoading = MutableStateFlow(DefaultSmsHelper.hasReadSmsPermission(context))
+
+    val isInitialLoading: StateFlow<Boolean> = _isInitialLoading.asStateFlow()
 
     val smsChangesFlow: Flow<Unit> = telephonyDataSource.observeSmsChanges()
 
@@ -55,11 +64,10 @@ class SmsRepository(private val context: Context) {
 
     val conversationsFlow: Flow<List<ConversationThread>> = combine(
         rawThreadsFlow,
-        contactsCache,
+        contactsByKeyCache,
         metadataDao.observeAllMetadata(),
         scheduledSmsFlow
-    ) { rawThreads, contacts, metadataList, scheduledList ->
-        val contactByMatchKey = contacts.associateBy { PhoneNumberUtilsExt.matchKey(it.phoneNumber) }
+    ) { rawThreads, contactByMatchKey, metadataList, scheduledList ->
         val metaByKey = metadataList.associateBy { it.threadKey }
         val pendingScheduledKeys = scheduledList
             .filter { it.status == ScheduledSmsStatus.PENDING }
@@ -104,16 +112,53 @@ class SmsRepository(private val context: Context) {
                 .thenByDescending { if (it.isPinned) it.pinnedAtMillis else 0L }
                 .thenByDescending { it.dateMillis }
         )
-    }
+    }.flowOn(Dispatchers.Default)
 
-    suspend fun refreshAll() {
-        val loadedContacts = telephonyDataSource.loadDeviceContacts()
-        contactsCache.value = loadedContacts
-        rawThreadsFlow.value = telephonyDataSource.loadThreadSummaries()
+    suspend fun refreshAll() = coroutineScope {
+        val emitEarly = rawThreadsFlow.value.isEmpty()
+        launch {
+            try {
+                val fullThreads = telephonyDataSource.loadThreadSummaries(
+                    onEarlyBatch = if (emitEarly) {
+                        { earlyBatch ->
+                            if (earlyBatch.isNotEmpty()) {
+                                rawThreadsFlow.value = earlyBatch
+                                _isInitialLoading.value = false
+                            }
+                        }
+                    } else null
+                )
+                rawThreadsFlow.value = fullThreads
+            } finally {
+                _isInitialLoading.value = false
+            }
+        }
+        launch {
+            val loadedContacts = telephonyDataSource.loadDeviceContacts()
+            val byKey = withContext(Dispatchers.Default) {
+                loadedContacts.associateBy { PhoneNumberUtilsExt.matchKey(it.phoneNumber) }
+            }
+            contactsCache.value = loadedContacts
+            contactsByKeyCache.value = byKey
+        }
     }
 
     suspend fun refreshThreadsOnly() {
-        rawThreadsFlow.value = telephonyDataSource.loadThreadSummaries()
+        val emitEarly = rawThreadsFlow.value.isEmpty()
+        try {
+            rawThreadsFlow.value = telephonyDataSource.loadThreadSummaries(
+                onEarlyBatch = if (emitEarly) {
+                    { earlyBatch ->
+                        if (earlyBatch.isNotEmpty()) {
+                            rawThreadsFlow.value = earlyBatch
+                            _isInitialLoading.value = false
+                        }
+                    }
+                } else null
+            )
+        } finally {
+            _isInitialLoading.value = false
+        }
     }
 
     suspend fun getMessagesForThread(threadId: Long, fallbackAddress: String?): List<SmsMessage> {
