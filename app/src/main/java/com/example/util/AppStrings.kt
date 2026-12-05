@@ -330,6 +330,10 @@ interface AppStrings {
     val starredMessagesEmptySubtitle: String
     val starredInThisChat: String
     val openConversationAction: String
+    val reactToMessage: String
+    val reactionSentFormat: String
+    val reactionRemovedFormat: String
+    val reactionSmsHint: String
 
     fun categoryLabel(category: SmsCategory): String = when (category) {
         SmsCategory.ALL -> categoryAll
@@ -680,6 +684,10 @@ object FaStrings : AppStrings {
     override val starredMessagesEmptySubtitle = "در هر گفتگو، انگشتتان را روی پیام‌های مهم نگه دارید و «ستاره‌دار کردن» را بزنید تا همیشه آفلاین در دسترس باشند."
     override val starredInThisChat = "پیام‌های ستاره‌دار این گفتگو"
     override val openConversationAction = "رفتن به گفتگو"
+    override val reactToMessage = "ارسال واکنش"
+    override val reactionSentFormat = "واکنش %s برای طرف مقابل ارسال شد"
+    override val reactionRemovedFormat = "حذف واکنش %s ارسال شد"
+    override val reactionSmsHint = "واکنش به‌صورت پیامک استاندارد برای طرف مقابل ارسال می‌شود"
 }
 
 object EnStrings : AppStrings {
@@ -1006,6 +1014,10 @@ object EnStrings : AppStrings {
     override val starredMessagesEmptySubtitle = "Long-press any important SMS in a chat and tap Star to keep it saved offline here."
     override val starredInThisChat = "Starred in this chat"
     override val openConversationAction = "Jump to chat"
+    override val reactToMessage = "React"
+    override val reactionSentFormat = "Sent %s reaction"
+    override val reactionRemovedFormat = "Removed %s reaction"
+    override val reactionSmsHint = "Sent as a standard SMS reaction to the recipient"
 }
 
 val LocalAppStrings = staticCompositionLocalOf<AppStrings> { EnStrings }

@@ -180,3 +180,9 @@ data class StarredMessageItem(
     val isIncoming: Boolean,
     val starredAtMillis: Long
 )
+
+data class MessageReaction(
+    val emoji: String,
+    val count: Int = 1,
+    val isFromMe: Boolean = false
+)

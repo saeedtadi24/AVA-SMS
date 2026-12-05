@@ -125,6 +125,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.example.model.DeliveryStatus
+import com.example.model.MessageReaction
 import com.example.model.QuickTemplateItem
 import com.example.model.ScheduledSmsItem
 import com.example.model.SimInfo
@@ -140,7 +141,10 @@ import com.example.ui.components.CategoryPickerDialog
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.HoldToTalkMicButton
 import com.example.ui.components.MessageBubbleSpeakButton
+import com.example.ui.components.MessageReactionBadgesRow
+import com.example.ui.components.MessageTapbackAndActionsDialog
 import com.example.ui.components.OfflineVoicePackDialog
+import com.example.ui.components.QuickTapbackDialog
 import com.example.ui.components.QuickTemplatesBottomSheet
 import com.example.ui.components.ScheduleSmsBottomSheet
 import com.example.ui.components.SimPillBadge
@@ -157,7 +161,9 @@ import com.example.util.JalaliCalendar
 import com.example.util.LocalAppStrings
 import com.example.util.OfflineVoiceInputController
 import com.example.util.PhoneNumberUtilsExt
+import com.example.util.ReactionKind
 import com.example.util.SmsClassifier
+import com.example.util.SmsReactionParser
 import com.example.util.SmsTtsController
 import com.example.util.TtsPlaybackSource
 import com.example.util.VoiceErrorType
@@ -237,6 +243,9 @@ fun ConversationScreen(
     var missingTtsVoiceLocale by remember { mutableStateOf<VoiceLocale?>(null) }
     var isVoiceCancelZone by remember { mutableStateOf(false) }
     var selectedMessageForActions by remember { mutableStateOf<SmsMessage?>(null) }
+    var quickReactionTargetMessage by remember { mutableStateOf<SmsMessage?>(null) }
+    // Optimistic per-message reaction override so tapped reactions appear instantly before Telephony reload
+    var optimisticMyReactions by remember(state.address) { mutableStateOf<Map<Long, String?>>(emptyMap()) }
 
     // Offline in-conversation search state
     var isSearchOpen by rememberSaveable(state.address) { mutableStateOf(false) }
@@ -431,24 +440,98 @@ fun ConversationScreen(
         }
     }
 
+    // Fold standard SMS reaction messages (Apple Tapbacks, Google Messages, Persian AVA SMS) onto their target bubbles
+    val foldedMessages = remember(state.messages) {
+        SmsReactionParser.foldThreadReactions(state.messages)
+    }
+    val visibleMessages = foldedMessages.visibleMessages
+
+    LaunchedEffect(state.messages) {
+        if (optimisticMyReactions.isNotEmpty()) {
+            optimisticMyReactions = emptyMap()
+        }
+    }
+
+    val effectiveReactionsByMessageId = remember(foldedMessages.reactionsByMessageId, optimisticMyReactions) {
+        if (optimisticMyReactions.isEmpty()) {
+            foldedMessages.reactionsByMessageId
+        } else {
+            val merged = HashMap(foldedMessages.reactionsByMessageId)
+            optimisticMyReactions.forEach { (msgId, myEmoji) ->
+                val baseList = merged[msgId].orEmpty()
+                val withoutMine = baseList.mapNotNull { r ->
+                    if (!r.isFromMe) r
+                    else if (r.count > 1) r.copy(count = r.count - 1, isFromMe = false)
+                    else null
+                }.toMutableList()
+                if (myEmoji != null) {
+                    val idx = withoutMine.indexOfFirst {
+                        ReactionKind.normalizeEmoji(it.emoji) == ReactionKind.normalizeEmoji(myEmoji)
+                    }
+                    if (idx >= 0) {
+                        val existing = withoutMine[idx]
+                        withoutMine[idx] = existing.copy(count = existing.count + 1, isFromMe = true)
+                    } else {
+                        withoutMine.add(MessageReaction(emoji = myEmoji, count = 1, isFromMe = true))
+                    }
+                }
+                if (withoutMine.isEmpty()) merged.remove(msgId) else merged[msgId] = withoutMine
+            }
+            merged
+        }
+    }
+
+    fun sendSmsReaction(targetMessage: SmsMessage, kind: ReactionKind) {
+        val currentReactions = effectiveReactionsByMessageId[targetMessage.id].orEmpty()
+        val alreadyMySameReaction = currentReactions.any {
+            it.isFromMe && ReactionKind.normalizeEmoji(it.emoji) == ReactionKind.normalizeEmoji(kind.emoji)
+        }
+        val reactionSmsBody = SmsReactionParser.buildOutgoingReactionSms(
+            targetBody = targetMessage.body,
+            reaction = kind,
+            isRemoval = alreadyMySameReaction,
+            isPersian = strings.isPersian
+        )
+        val grantedNow = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.SEND_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        hasSendSmsPermission = grantedNow
+        if (grantedNow) {
+            optimisticMyReactions = optimisticMyReactions + (
+                targetMessage.id to if (alreadyMySameReaction) null else kind.emoji
+            )
+            onSendMessage(reactionSmsBody)
+            val feedbackText = if (alreadyMySameReaction) {
+                String.format(strings.reactionRemovedFormat, kind.emoji)
+            } else {
+                String.format(strings.reactionSentFormat, kind.emoji)
+            }
+            onFeedback(feedbackText)
+        } else {
+            pendingSendBody = reactionSmsBody
+            sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+        }
+    }
+
     val listState = rememberLazyListState()
     var hasScrolledInitial by remember(state.threadId, state.address) { mutableStateOf(false) }
     var lastObservedCount by remember(state.threadId, state.address) { mutableStateOf(0) }
 
-    val matchedSearchIndices = remember(state.messages, chatSearchQuery, isSearchOpen) {
+    val matchedSearchIndices = remember(visibleMessages, chatSearchQuery, isSearchOpen) {
         val q = chatSearchQuery.trim()
         if (!isSearchOpen || q.isEmpty()) {
             emptyList()
         } else {
-            state.messages.mapIndexedNotNull { index, msg ->
+            visibleMessages.mapIndexedNotNull { index, msg ->
                 if (msg.body.contains(q, ignoreCase = true)) index else null
             }
         }
     }
 
-    val currentSearchMatchMessageId = remember(matchedSearchIndices, currentSearchMatchPos, state.messages) {
+    val currentSearchMatchMessageId = remember(matchedSearchIndices, currentSearchMatchPos, visibleMessages) {
         val idx = matchedSearchIndices.getOrNull(currentSearchMatchPos)
-        idx?.let { state.messages.getOrNull(it)?.id }
+        idx?.let { visibleMessages.getOrNull(it)?.id }
     }
 
     LaunchedEffect(matchedSearchIndices, currentSearchMatchPos) {
@@ -458,12 +541,12 @@ fun ConversationScreen(
         }
     }
 
-    LaunchedEffect(state.jumpToMessageId, state.messages) {
+    LaunchedEffect(state.jumpToMessageId, visibleMessages) {
         val targetId = state.jumpToMessageId ?: return@LaunchedEffect
-        val targetIndex = state.messages.indexOfFirst { it.id == targetId }
+        val targetIndex = visibleMessages.indexOfFirst { it.id == targetId }
         if (targetIndex >= 0) {
             hasScrolledInitial = true
-            lastObservedCount = state.messages.size
+            lastObservedCount = visibleMessages.size
             highlightedMessageId = targetId
             listState.animateScrollToItem(targetIndex)
             onJumpToMessageConsumed()
@@ -474,25 +557,25 @@ fun ConversationScreen(
         }
     }
 
-    LaunchedEffect(state.threadId, state.address, state.messages.size, state.firstUnreadMessageId) {
-        if (state.messages.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(state.threadId, state.address, visibleMessages.size, state.firstUnreadMessageId) {
+        if (visibleMessages.isEmpty()) return@LaunchedEffect
         if (state.jumpToMessageId != null) return@LaunchedEffect
         if (!hasScrolledInitial) {
             hasScrolledInitial = true
-            lastObservedCount = state.messages.size
+            lastObservedCount = visibleMessages.size
             val firstUnreadIndex = state.firstUnreadMessageId?.let { targetId ->
-                state.messages.indexOfFirst { it.id == targetId }
+                visibleMessages.indexOfFirst { it.id == targetId }
             } ?: -1
             if (firstUnreadIndex >= 0) {
                 listState.scrollToItem(index = firstUnreadIndex, scrollOffset = -28)
             } else {
-                listState.scrollToItem(state.messages.lastIndex)
+                listState.scrollToItem(visibleMessages.lastIndex)
             }
-        } else if (state.messages.size > lastObservedCount) {
-            lastObservedCount = state.messages.size
-            listState.animateScrollToItem(state.messages.lastIndex)
+        } else if (visibleMessages.size > lastObservedCount) {
+            lastObservedCount = visibleMessages.size
+            listState.animateScrollToItem(visibleMessages.lastIndex)
         } else {
-            lastObservedCount = state.messages.size
+            lastObservedCount = visibleMessages.size
         }
     }
 
@@ -765,9 +848,9 @@ fun ConversationScreen(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    itemsIndexed(state.messages, key = { _, msg -> msg.id }) { index, message ->
+                    itemsIndexed(visibleMessages, key = { _, msg -> msg.id }) { index, message ->
                         val showDateHeader = index == 0 ||
-                            !JalaliCalendar.isSameDay(state.messages[index - 1].dateMillis, message.dateMillis)
+                            !JalaliCalendar.isSameDay(visibleMessages[index - 1].dateMillis, message.dateMillis)
                         if (showDateHeader) {
                             DateDividerHeader(
                                 text = JalaliCalendar.formatDateHeader(message.dateMillis, strings.isPersian)
@@ -785,6 +868,7 @@ fun ConversationScreen(
                         val isStarred = message.id in starredMessageIds
                         val isFocusedHighlight = (currentSearchMatchMessageId == message.id) ||
                             (highlightedMessageId == message.id)
+                        val msgReactions = effectiveReactionsByMessageId[message.id].orEmpty()
                         MessageBubbleRow(
                             message = message,
                             simInfo = msgSim,
@@ -792,6 +876,7 @@ fun ConversationScreen(
                             isUnreadHighlight = isUnreadHighlight,
                             isSpeakingThis = isSpeakingThis,
                             isStarred = isStarred,
+                            reactions = msgReactions,
                             searchQuery = if (isSearchOpen) chatSearchQuery else "",
                             isSearchFocused = isFocusedHighlight,
                             onToggleSpeak = {
@@ -806,6 +891,8 @@ fun ConversationScreen(
                                 clipboard.setText(AnnotatedString(otp))
                                 onFeedback("${strings.codeCopied}: $otp")
                             },
+                            onDoubleClick = { quickReactionTargetMessage = message },
+                            onReactionBadgeClick = { quickReactionTargetMessage = message },
                             onLongClick = { selectedMessageForActions = message }
                         )
                     }
@@ -1023,7 +1110,7 @@ fun ConversationScreen(
             onRemoveStar = onRemoveStarredMessage,
             onOpenConversation = { starred ->
                 showChatStarredSheet = false
-                val targetIndex = state.messages.indexOfFirst { it.id == starred.messageId }
+                val targetIndex = visibleMessages.indexOfFirst { it.id == starred.messageId }
                 if (targetIndex >= 0) {
                     highlightedMessageId = starred.messageId
                     coroutineScope.launch {
@@ -1171,147 +1258,73 @@ fun ConversationScreen(
         )
     }
 
+    quickReactionTargetMessage?.let { msg ->
+        val myActiveEmoji = effectiveReactionsByMessageId[msg.id]
+            ?.firstOrNull { it.isFromMe }
+            ?.emoji
+        QuickTapbackDialog(
+            message = msg,
+            activeMyEmoji = myActiveEmoji,
+            onSelectReaction = { kind ->
+                quickReactionTargetMessage = null
+                sendSmsReaction(msg, kind)
+            },
+            onDismiss = { quickReactionTargetMessage = null }
+        )
+    }
+
     selectedMessageForActions?.let { msg ->
         val isSpeakingSelected = ttsState.isSpeaking &&
             (ttsState.activeSource as? TtsPlaybackSource.Message)?.messageId == msg.id
-        AlertDialog(
-            onDismissRequest = { selectedMessageForActions = null },
-            title = { Text(JalaliCalendar.formatFullDateTime(msg.dateMillis, strings.isPersian)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!msg.isIncoming && msg.deliveryStatus == DeliveryStatus.FAILED) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    val grantedNow = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.SEND_SMS
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (grantedNow) {
-                                        onSendMessage(msg.body)
-                                    } else {
-                                        pendingSendBody = msg.body
-                                        sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
-                                    }
-                                    selectedMessageForActions = null
-                                }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                strings.retrySend,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                voiceController.cancelListening()
-                                ttsController.toggleMessage(
-                                    messageId = msg.id,
-                                    text = msg.body,
-                                    isIncoming = msg.isIncoming
-                                )
-                                selectedMessageForActions = null
-                            }
-                            .padding(12.dp)
-                            .testTag("message_dialog_tts_action"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isSpeakingSelected) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = if (isSpeakingSelected) strings.ttsStopSpeaking else strings.ttsSpeakMessage,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    val isStarredMsg = msg.id in starredMessageIds
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                onToggleStarMessage(msg)
-                                selectedMessageForActions = null
-                            }
-                            .padding(12.dp)
-                            .testTag("message_dialog_star_action"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isStarredMsg) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary
-                        )
-                        Text(
-                            text = if (isStarredMsg) strings.unstarMessage else strings.starMessage,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                clipboard.setText(AnnotatedString(msg.body))
-                                onFeedback(strings.messageCopied)
-                                selectedMessageForActions = null
-                            }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = null)
-                        Text(strings.copyText, style = MaterialTheme.typography.bodyLarge)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                onDeleteMessage(msg.id)
-                                selectedMessageForActions = null
-                            }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.Delete,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                        Text(
-                            strings.deleteMessageTitle,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
+        val isStarredMsg = msg.id in starredMessageIds
+        val myActiveEmoji = effectiveReactionsByMessageId[msg.id]
+            ?.firstOrNull { it.isFromMe }
+            ?.emoji
+        MessageTapbackAndActionsDialog(
+            message = msg,
+            activeMyEmoji = myActiveEmoji,
+            isSpeakingSelected = isSpeakingSelected,
+            isStarred = isStarredMsg,
+            onSelectReaction = { kind ->
+                selectedMessageForActions = null
+                sendSmsReaction(msg, kind)
             },
-            confirmButton = {
-                TextButton(onClick = { selectedMessageForActions = null }) {
-                    Text(strings.cancel)
+            onRetrySend = {
+                val grantedNow = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.SEND_SMS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (grantedNow) {
+                    onSendMessage(msg.body)
+                } else {
+                    pendingSendBody = msg.body
+                    sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
                 }
-            }
+                selectedMessageForActions = null
+            },
+            onToggleSpeak = {
+                voiceController.cancelListening()
+                ttsController.toggleMessage(
+                    messageId = msg.id,
+                    text = msg.body,
+                    isIncoming = msg.isIncoming
+                )
+                selectedMessageForActions = null
+            },
+            onToggleStar = {
+                onToggleStarMessage(msg)
+                selectedMessageForActions = null
+            },
+            onCopy = {
+                clipboard.setText(AnnotatedString(msg.body))
+                onFeedback(strings.messageCopied)
+                selectedMessageForActions = null
+            },
+            onDelete = {
+                onDeleteMessage(msg.id)
+                selectedMessageForActions = null
+            },
+            onDismiss = { selectedMessageForActions = null }
         )
     }
 }
@@ -1402,10 +1415,13 @@ private fun MessageBubbleRow(
     isUnreadHighlight: Boolean = false,
     isSpeakingThis: Boolean = false,
     isStarred: Boolean = false,
+    reactions: List<MessageReaction> = emptyList(),
     searchQuery: String = "",
     isSearchFocused: Boolean = false,
     onToggleSpeak: () -> Unit = {},
     onCopyOtp: (String) -> Unit,
+    onDoubleClick: () -> Unit = {},
+    onReactionBadgeClick: () -> Unit = {},
     onLongClick: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -1474,6 +1490,7 @@ private fun MessageBubbleRow(
                 .clip(bubbleShape)
                 .combinedClickable(
                     onClick = {},
+                    onDoubleClick = onDoubleClick,
                     onLongClick = onLongClick
                 )
         ) {
@@ -1579,6 +1596,13 @@ private fun MessageBubbleRow(
                     }
                 }
             }
+        }
+        if (reactions.isNotEmpty()) {
+            MessageReactionBadgesRow(
+                reactions = reactions,
+                isIncoming = isIncoming,
+                onClick = onReactionBadgeClick
+            )
         }
     }
 }
