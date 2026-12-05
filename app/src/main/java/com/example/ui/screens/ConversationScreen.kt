@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -107,6 +108,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1477,23 +1479,31 @@ private fun MessageBubbleRow(
         )
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isIncoming) Alignment.Start else Alignment.End
+    val hasReactions = reactions.isNotEmpty()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (hasReactions) 12.dp else 0.dp),
+        contentAlignment = if (isIncoming) Alignment.CenterStart else Alignment.CenterEnd
     ) {
-        Surface(
-            shape = bubbleShape,
-            color = bubbleColor,
-            border = bubbleBorder,
-            modifier = Modifier
-                .widthIn(max = 310.dp)
-                .clip(bubbleShape)
-                .combinedClickable(
-                    onClick = {},
-                    onDoubleClick = onDoubleClick,
-                    onLongClick = onLongClick
-                )
-        ) {
+        Box {
+            Surface(
+                shape = bubbleShape,
+                color = bubbleColor,
+                border = bubbleBorder,
+                modifier = Modifier
+                    .padding(
+                        end = if (hasReactions && isIncoming) 8.dp else 0.dp,
+                        start = if (hasReactions && !isIncoming) 8.dp else 0.dp
+                    )
+                    .widthIn(max = 310.dp)
+                    .clip(bubbleShape)
+                    .combinedClickable(
+                        onClick = {},
+                        onDoubleClick = onDoubleClick,
+                        onLongClick = onLongClick
+                    )
+            ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (highlightUnread) {
                     Row(
@@ -1596,13 +1606,18 @@ private fun MessageBubbleRow(
                     }
                 }
             }
-        }
-        if (reactions.isNotEmpty()) {
-            MessageReactionBadgesRow(
-                reactions = reactions,
-                isIncoming = isIncoming,
-                onClick = onReactionBadgeClick
-            )
+            }
+            if (hasReactions) {
+                MessageReactionBadgesRow(
+                    reactions = reactions,
+                    isIncoming = isIncoming,
+                    onClick = onReactionBadgeClick,
+                    modifier = Modifier
+                        .align(if (isIncoming) Alignment.TopEnd else Alignment.TopStart)
+                        .offset(y = (-12).dp)
+                        .zIndex(2f)
+                )
+            }
         }
     }
 }

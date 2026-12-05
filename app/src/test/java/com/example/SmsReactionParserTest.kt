@@ -14,17 +14,47 @@ import org.junit.Test
 class SmsReactionParserTest {
 
     @Test
-    fun parsesAppleEnglishTapbackAndRemoval() {
-        val add = SmsReactionParser.parseReactionBody("Loved “See you at 8”")
-        assertNotNull(add)
-        assertEquals(ReactionKind.LOVE.emoji, add!!.emoji)
-        assertEquals("See you at 8", add.quotedExcerpt)
-        assertFalse(add.isRemoval)
+    fun outgoingReactionAlwaysUsesUniversalAppleTapbackFormatWithFullText() {
+        val longPersian = "سلام عزیز، جلسه فردا ساعت ۱۰ صبح در دفتر مرکزی برگزار میشه لطفا مدارک رو هم بیار"
+        val out = SmsReactionParser.buildOutgoingReactionSms(
+            targetBody = longPersian,
+            reaction = ReactionKind.LOVE,
+            isRemoval = false,
+            isPersian = true
+        )
+        assertEquals("Loved “$longPersian”", out)
 
-        val remove = SmsReactionParser.parseReactionBody("Removed a heart from “See you at 8”")
-        assertNotNull(remove)
-        assertEquals(ReactionKind.LOVE.emoji, remove!!.emoji)
-        assertTrue(remove.isRemoval)
+        val removeEmph = SmsReactionParser.buildOutgoingReactionSms(
+            targetBody = "حله رسیدم",
+            reaction = ReactionKind.EMPHASIZE,
+            isRemoval = true,
+            isPersian = true
+        )
+        assertEquals("Removed an emphasis from “حله رسیدم”", removeEmph)
+    }
+
+    @Test
+    fun parsesAppleEnglishTapbackAndRemovalIncludingBidiAndSingleQuotes() {
+        val addWithBidi = SmsReactionParser.parseReactionBody("\u200ELoved “\u2068سلام خوبی؟\u2069”")
+        assertNotNull(addWithBidi)
+        assertEquals(ReactionKind.LOVE.emoji, addWithBidi!!.emoji)
+        assertEquals("سلام خوبی؟", addWithBidi.quotedExcerpt)
+        assertFalse(addWithBidi.isRemoval)
+
+        val singleQuotes = SmsReactionParser.parseReactionBody("Liked 'See you at 8'")
+        assertNotNull(singleQuotes)
+        assertEquals(ReactionKind.LIKE.emoji, singleQuotes!!.emoji)
+        assertEquals("See you at 8", singleQuotes.quotedExcerpt)
+
+        val removeHeart = SmsReactionParser.parseReactionBody("Removed a heart from “See you at 8”")
+        assertNotNull(removeHeart)
+        assertEquals(ReactionKind.LOVE.emoji, removeHeart!!.emoji)
+        assertTrue(removeHeart.isRemoval)
+
+        val removeEmphasis = SmsReactionParser.parseReactionBody("Removed an emphasis from \"Call me\"")
+        assertNotNull(removeEmphasis)
+        assertEquals(ReactionKind.EMPHASIZE.emoji, removeEmphasis!!.emoji)
+        assertTrue(removeEmphasis.isRemoval)
     }
 
     @Test
@@ -34,6 +64,11 @@ class SmsReactionParserTest {
         assertEquals(ReactionKind.LOVE.emoji, persian!!.emoji)
         assertEquals("سلام خوبی؟", persian.quotedExcerpt)
         assertFalse(persian.isRemoval)
+
+        val persianSentence = SmsReactionParser.parseReactionBody("به «سلام خوبی؟» واکنش 👍 نشان داد")
+        assertNotNull(persianSentence)
+        assertEquals(ReactionKind.LIKE.emoji, persianSentence!!.emoji)
+        assertEquals("سلام خوبی؟", persianSentence.quotedExcerpt)
 
         val persianRemove = SmsReactionParser.parseReactionBody("حذف ❤️ از «سلام خوبی؟»")
         assertNotNull(persianRemove)
@@ -45,6 +80,11 @@ class SmsReactionParserTest {
         assertEquals(ReactionKind.LIKE.emoji, google!!.emoji)
         assertEquals("Sounds good", google.quotedExcerpt)
         assertFalse(google.isRemoval)
+
+        val ios18Emoji = SmsReactionParser.parseReactionBody("Reacted 😮 to “عالی بود!”")
+        assertNotNull(ios18Emoji)
+        assertEquals(ReactionKind.SURPRISED.emoji, ios18Emoji!!.emoji)
+        assertEquals("عالی بود!", ios18Emoji.quotedExcerpt)
     }
 
     @Test
@@ -83,7 +123,7 @@ class SmsReactionParserTest {
             id = 3L,
             threadId = 10L,
             address = "+989121112233",
-            body = "Loved “ساعت ۸ قرار داریم یادت نره”",
+            body = "Loved “\u200Fساعت ۸ قرار داریم یادت نره\u200F”",
             dateMillis = 3000L,
             isRead = true,
             type = SmsMessageType.INBOX
@@ -102,6 +142,40 @@ class SmsReactionParserTest {
         assertEquals(ReactionKind.LOVE.emoji, reactions.first().emoji)
         assertEquals(2, reactions.first().count)
         assertTrue(reactions.first().isFromMe)
+    }
+
+    @Test
+    fun foldsIncomingReactionEvenWithCarrierClockSkew() {
+        // Carrier SMSC timestamp is 15 seconds behind local phone clock so reaction appears earlier in DATE ASC
+        val friendReactionWithSkewedClock = SmsMessage(
+            id = 21L,
+            threadId = 5L,
+            address = "+989121112233",
+            body = "Loved “سلام کجایی؟”",
+            dateMillis = 100_000L,
+            isRead = true,
+            type = SmsMessageType.INBOX
+        )
+        val myOriginalMessage = SmsMessage(
+            id = 20L,
+            threadId = 5L,
+            address = "+989121112233",
+            body = "سلام كجايي؟", // Arabic kaf/yeh variant should also match
+            dateMillis = 115_000L,
+            isRead = true,
+            type = SmsMessageType.SENT
+        )
+
+        val folded = SmsReactionParser.foldThreadReactions(
+            listOf(friendReactionWithSkewedClock, myOriginalMessage)
+        )
+
+        assertEquals(1, folded.visibleMessages.size)
+        assertEquals(20L, folded.visibleMessages.first().id)
+        val reactions = folded.reactionsByMessageId[20L]
+        assertNotNull(reactions)
+        assertEquals(ReactionKind.LOVE.emoji, reactions!!.first().emoji)
+        assertFalse(reactions.first().isFromMe)
     }
 
     @Test
@@ -137,5 +211,21 @@ class SmsReactionParserTest {
         val folded = SmsReactionParser.foldThreadReactions(listOf(msg, add, remove))
         assertEquals(1, folded.visibleMessages.size)
         assertTrue(folded.reactionsByMessageId[10L].isNullOrEmpty())
+    }
+
+    @Test
+    fun formatsInboxReactionSnippetPreviewInPersianAndEnglish() {
+        assertEquals(
+            "❤️ به «سلام»",
+            SmsReactionParser.formatSnippetPreview("Loved “سلام”", isPersian = true)
+        )
+        assertEquals(
+            "❤️ to “Hello”",
+            SmsReactionParser.formatSnippetPreview("Loved “Hello”", isPersian = false)
+        )
+        assertEquals(
+            "پیام معمولی",
+            SmsReactionParser.formatSnippetPreview("پیام معمولی", isPersian = true)
+        )
     }
 }

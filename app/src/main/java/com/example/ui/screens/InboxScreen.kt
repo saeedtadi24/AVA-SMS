@@ -85,6 +85,7 @@ import com.example.ui.components.SimPillBadge
 import com.example.util.JalaliCalendar
 import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
+import com.example.util.SmsReactionParser
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -697,7 +698,12 @@ fun ConversationRowItem(
                             }
                             append(thread.draftText.replace('\n', ' '))
                         } else {
-                            append(thread.snippet.replace('\n', ' '))
+                            append(
+                                SmsReactionParser.formatSnippetPreview(
+                                    snippet = thread.snippet,
+                                    isPersian = strings.isPersian
+                                )
+                            )
                         }
                     }
                     Text(

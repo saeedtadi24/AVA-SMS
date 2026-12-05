@@ -139,35 +139,33 @@ fun MessageReactionBadgesRow(
     val strings = LocalAppStrings.current
 
     Row(
-        modifier = modifier
-            .offset(y = (-8).dp)
-            .padding(horizontal = 10.dp),
+        modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         reactions.forEach { reaction ->
             val bgColor = if (reaction.isFromMe) {
-                MaterialTheme.colorScheme.primaryContainer
+                MaterialTheme.colorScheme.primary
             } else {
                 MaterialTheme.colorScheme.surfaceContainerHighest
             }
-            val borderColor = if (reaction.isFromMe) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            val fgColor = if (reaction.isFromMe) {
+                MaterialTheme.colorScheme.onPrimary
             } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                MaterialTheme.colorScheme.onSurface
             }
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = bgColor,
-                border = BorderStroke(1.dp, borderColor),
-                shadowElevation = 2.dp,
+                border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
+                shadowElevation = 3.dp,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable(onClick = onClick)
                     .testTag("message_reaction_badge_${if (isIncoming) "in" else "out"}")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
@@ -183,11 +181,7 @@ fun MessageReactionBadgesRow(
                             ),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = if (reaction.isFromMe) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
+                            color = fgColor
                         )
                     }
                 }
