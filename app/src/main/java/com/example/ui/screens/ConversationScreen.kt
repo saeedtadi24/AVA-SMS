@@ -45,23 +45,30 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SimCard
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -87,10 +94,14 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,14 +119,18 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.example.model.DeliveryStatus
+import com.example.model.QuickTemplateItem
 import com.example.model.ScheduledSmsItem
 import com.example.model.SimInfo
 import com.example.model.SmsCategory
 import com.example.model.SmsMessage
+import com.example.model.StarredMessageItem
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.tts.TtsModelCatalog
@@ -123,17 +138,18 @@ import com.example.tts.TtsModelSpec
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.CategoryPickerDialog
 import com.example.ui.components.ContactAvatar
-import com.example.ui.components.DraftTtsPreviewChip
 import com.example.ui.components.HoldToTalkMicButton
 import com.example.ui.components.MessageBubbleSpeakButton
 import com.example.ui.components.OfflineVoicePackDialog
+import com.example.ui.components.QuickTemplatesBottomSheet
 import com.example.ui.components.ScheduleSmsBottomSheet
 import com.example.ui.components.SimPillBadge
+import com.example.ui.components.StarredMessagesBottomSheet
 import com.example.ui.components.TtsLivePlaybackBar
 import com.example.ui.components.TtsMissingNeuralModelDialog
 import com.example.ui.components.TtsMissingVoiceDialog
 import com.example.ui.components.VoiceDictationOverlay
-import com.example.ui.components.VoiceLanguageChip
+import com.example.ui.components.buildHighlightedMessageText
 import com.example.ui.theme.Sim1Accent
 import com.example.ui.theme.Sim2Accent
 import com.example.ui.viewmodel.ActiveConversationUiState
@@ -158,6 +174,9 @@ fun ConversationScreen(
     preferences: UserPreferences,
     voiceModelStates: Map<String, ModelInstallState>,
     ttsModelStates: Map<String, ModelInstallState>,
+    quickTemplates: List<QuickTemplateItem>,
+    starredMessageIds: Set<Long>,
+    starredMessagesInChat: List<StarredMessageItem>,
     activeSims: List<SimInfo>,
     selectedSimId: Int,
     showBackButton: Boolean = true,
@@ -181,6 +200,13 @@ fun ConversationScreen(
     onOpenVoiceSettings: () -> Unit,
     onTtsSpeechRateChange: (Float) -> Unit,
     onMessageTextScaleChange: (Float) -> Unit,
+    onSaveDraft: (String) -> Unit,
+    onAddQuickTemplate: (String, String) -> Unit,
+    onUpdateQuickTemplate: (Long, String, String) -> Unit,
+    onDeleteQuickTemplate: (Long) -> Unit,
+    onToggleStarMessage: (SmsMessage) -> Unit,
+    onRemoveStarredMessage: (Long) -> Unit,
+    onJumpToMessageConsumed: () -> Unit,
     onDraftConsumed: () -> Unit,
     onFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -189,22 +215,34 @@ fun ConversationScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
 
     if (showBackButton) {
         BackHandler(onBack = onBack)
     }
 
     var messageInput by rememberSaveable(state.address) { mutableStateOf("") }
+    var draftHydrated by rememberSaveable(state.address) { mutableStateOf(false) }
+    var userModifiedDraft by remember(state.address) { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showCategoryDialog by remember { mutableStateOf(false) }
     var showDeleteThreadDialog by remember { mutableStateOf(false) }
     var showScheduleSheet by remember { mutableStateOf(false) }
+    var showQuickTemplatesSheet by remember { mutableStateOf(false) }
+    var showChatStarredSheet by remember { mutableStateOf(false) }
     var showSimDropdown by remember { mutableStateOf(false) }
     var showOfflinePackDialog by remember { mutableStateOf(false) }
     var missingNeuralTtsLocale by remember { mutableStateOf<VoiceLocale?>(null) }
     var missingTtsVoiceLocale by remember { mutableStateOf<VoiceLocale?>(null) }
     var isVoiceCancelZone by remember { mutableStateOf(false) }
     var selectedMessageForActions by remember { mutableStateOf<SmsMessage?>(null) }
+
+    // Offline in-conversation search state
+    var isSearchOpen by rememberSaveable(state.address) { mutableStateOf(false) }
+    var chatSearchQuery by rememberSaveable(state.address) { mutableStateOf("") }
+    var currentSearchMatchPos by remember(state.address, chatSearchQuery) { mutableIntStateOf(0) }
+    var highlightedMessageId by remember(state.address) { mutableStateOf<Long?>(null) }
 
     var hasMicPermission by remember(context) {
         mutableStateOf(
@@ -229,6 +267,41 @@ fun ConversationScreen(
     val latestOnFeedback by rememberUpdatedState(onFeedback)
     val latestOnSendMessage by rememberUpdatedState(onSendMessage)
     val latestOnMessageTextScaleChange by rememberUpdatedState(onMessageTextScaleChange)
+    val latestOnSaveDraft by rememberUpdatedState(onSaveDraft)
+    val latestMessageInput by rememberUpdatedState(messageInput)
+    val latestUserModifiedDraft by rememberUpdatedState(userModifiedDraft)
+
+    // Hydrate persisted Room draft once when opening a conversation
+    LaunchedEffect(state.address, state.savedDraftText) {
+        if (!draftHydrated && !userModifiedDraft && messageInput.isEmpty() && state.savedDraftText.isNotEmpty()) {
+            messageInput = state.savedDraftText
+            draftHydrated = true
+        }
+    }
+
+    // Debounced automatic draft persistence while typing
+    LaunchedEffect(messageInput, state.address, userModifiedDraft) {
+        if (userModifiedDraft) {
+            delay(250L)
+            latestOnSaveDraft(messageInput)
+        }
+    }
+
+    // Immediate draft flush when leaving conversation, pausing, or backgrounding the app
+    DisposableEffect(lifecycleOwner, state.address) {
+        val observer = LifecycleEventObserver { _, event ->
+            if ((event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) && latestUserModifiedDraft) {
+                latestOnSaveDraft(latestMessageInput)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (latestUserModifiedDraft) {
+                latestOnSaveDraft(latestMessageInput)
+            }
+        }
+    }
 
     // Two-finger pinch-to-zoom text scale state (synced with DataStore)
     var localTextScale by remember { mutableFloatStateOf(preferences.messageTextScale.coerceIn(0.75f, 2.0f)) }
@@ -259,6 +332,8 @@ fun ConversationScreen(
             latestOnSendMessage(queued)
             if (messageInput.trim() == queued) {
                 messageInput = ""
+                userModifiedDraft = true
+                latestOnSaveDraft("")
             }
         } else if (!granted) {
             latestOnFeedback(latestStrings.smsErrorPermission)
@@ -288,6 +363,7 @@ fun ConversationScreen(
             initialPreferences = preferences,
             onFinalTranscript = { transcript ->
                 messageInput = OfflineVoiceInputController.appendTranscript(messageInput, transcript)
+                userModifiedDraft = true
             },
             onError = { errorType ->
                 when (errorType) {
@@ -349,6 +425,8 @@ fun ConversationScreen(
     LaunchedEffect(state.initialDraftText) {
         if (state.initialDraftText.isNotBlank() && messageInput.isBlank()) {
             messageInput = state.initialDraftText
+            draftHydrated = true
+            userModifiedDraft = true
             onDraftConsumed()
         }
     }
@@ -357,8 +435,48 @@ fun ConversationScreen(
     var hasScrolledInitial by remember(state.threadId, state.address) { mutableStateOf(false) }
     var lastObservedCount by remember(state.threadId, state.address) { mutableStateOf(0) }
 
+    val matchedSearchIndices = remember(state.messages, chatSearchQuery, isSearchOpen) {
+        val q = chatSearchQuery.trim()
+        if (!isSearchOpen || q.isEmpty()) {
+            emptyList()
+        } else {
+            state.messages.mapIndexedNotNull { index, msg ->
+                if (msg.body.contains(q, ignoreCase = true)) index else null
+            }
+        }
+    }
+
+    val currentSearchMatchMessageId = remember(matchedSearchIndices, currentSearchMatchPos, state.messages) {
+        val idx = matchedSearchIndices.getOrNull(currentSearchMatchPos)
+        idx?.let { state.messages.getOrNull(it)?.id }
+    }
+
+    LaunchedEffect(matchedSearchIndices, currentSearchMatchPos) {
+        val targetIndex = matchedSearchIndices.getOrNull(currentSearchMatchPos)
+        if (targetIndex != null) {
+            listState.animateScrollToItem(targetIndex)
+        }
+    }
+
+    LaunchedEffect(state.jumpToMessageId, state.messages) {
+        val targetId = state.jumpToMessageId ?: return@LaunchedEffect
+        val targetIndex = state.messages.indexOfFirst { it.id == targetId }
+        if (targetIndex >= 0) {
+            hasScrolledInitial = true
+            lastObservedCount = state.messages.size
+            highlightedMessageId = targetId
+            listState.animateScrollToItem(targetIndex)
+            onJumpToMessageConsumed()
+            delay(2_400L)
+            if (highlightedMessageId == targetId) {
+                highlightedMessageId = null
+            }
+        }
+    }
+
     LaunchedEffect(state.threadId, state.address, state.messages.size, state.firstUnreadMessageId) {
         if (state.messages.isEmpty()) return@LaunchedEffect
+        if (state.jumpToMessageId != null) return@LaunchedEffect
         if (!hasScrolledInitial) {
             hasScrolledInitial = true
             lastObservedCount = state.messages.size
@@ -440,6 +558,22 @@ fun ConversationScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            isSearchOpen = !isSearchOpen
+                            if (!isSearchOpen) {
+                                chatSearchQuery = ""
+                            }
+                        },
+                        modifier = Modifier.testTag("conversation_search_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isSearchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                            contentDescription = strings.searchInChat,
+                            tint = if (isSearchOpen) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     if (state.address.any { it.isDigit() }) {
                         IconButton(
                             onClick = {
@@ -462,6 +596,31 @@ fun ConversationScreen(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false }
                         ) {
+                            DropdownMenuItem(
+                                text = {
+                                    val countLabel = if (starredMessagesInChat.isNotEmpty()) {
+                                        val c = PhoneNumberUtilsExt.localizeDigits(
+                                            starredMessagesInChat.size.toString(),
+                                            strings.isPersian
+                                        )
+                                        "${strings.starredInThisChat} ($c)"
+                                    } else {
+                                        strings.starredInThisChat
+                                    }
+                                    Text(countLabel)
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Star,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showChatStarredSheet = true
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text(if (state.isPinned) strings.unpin else strings.pin) },
                                 leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) },
@@ -522,6 +681,34 @@ fun ConversationScreen(
                 .imePadding()
                 .navigationBarsPadding()
         ) {
+            // Offline in-conversation search bar
+            AnimatedVisibility(visible = isSearchOpen, enter = fadeIn(), exit = fadeOut()) {
+                InChatSearchBar(
+                    query = chatSearchQuery,
+                    onQueryChange = {
+                        chatSearchQuery = it
+                        currentSearchMatchPos = 0
+                    },
+                    matchCount = matchedSearchIndices.size,
+                    currentMatchIndex = currentSearchMatchPos,
+                    onPrevMatch = {
+                        if (matchedSearchIndices.isNotEmpty()) {
+                            currentSearchMatchPos =
+                                (currentSearchMatchPos - 1 + matchedSearchIndices.size) % matchedSearchIndices.size
+                        }
+                    },
+                    onNextMatch = {
+                        if (matchedSearchIndices.isNotEmpty()) {
+                            currentSearchMatchPos = (currentSearchMatchPos + 1) % matchedSearchIndices.size
+                        }
+                    },
+                    onClose = {
+                        isSearchOpen = false
+                        chatSearchQuery = ""
+                    }
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -595,12 +782,18 @@ fun ConversationScreen(
                         val isUnreadHighlight = message.id in state.unreadMessageIds
                         val isSpeakingThis = ttsState.isSpeaking &&
                             (ttsState.activeSource as? TtsPlaybackSource.Message)?.messageId == message.id
+                        val isStarred = message.id in starredMessageIds
+                        val isFocusedHighlight = (currentSearchMatchMessageId == message.id) ||
+                            (highlightedMessageId == message.id)
                         MessageBubbleRow(
                             message = message,
                             simInfo = msgSim,
                             textScale = localTextScale,
                             isUnreadHighlight = isUnreadHighlight,
                             isSpeakingThis = isSpeakingThis,
+                            isStarred = isStarred,
+                            searchQuery = if (isSearchOpen) chatSearchQuery else "",
+                            isSearchFocused = isFocusedHighlight,
                             onToggleSpeak = {
                                 voiceController.cancelListening()
                                 ttsController.toggleMessage(
@@ -718,14 +911,16 @@ fun ConversationScreen(
 
             val isSpeakingDraft = ttsState.isSpeaking && ttsState.activeSource is TtsPlaybackSource.Draft
 
-            // Message Composer with Dual-SIM Picker + Draft TTS Preview + Offline Hold-to-Talk Voice + Schedule + Length Counter
+            // Full-width Minimal Icon Composer with Synchronized Text Scaling + Offline Quick Templates
             MessageComposerBar(
                 text = messageInput,
+                textScale = localTextScale,
                 onTextChange = { updated ->
                     if (ttsState.activeSource is TtsPlaybackSource.Draft && ttsState.isSpeaking) {
                         ttsController.stop()
                     }
                     messageInput = updated
+                    userModifiedDraft = true
                 },
                 activeSims = activeSims,
                 currentSim = currentSim,
@@ -740,6 +935,7 @@ fun ConversationScreen(
                     voiceController.cancelListening()
                     ttsController.toggleDraft(messageInput)
                 },
+                onOpenTemplates = { showQuickTemplatesSheet = true },
                 voiceState = voiceState,
                 isVoiceCancelZone = isVoiceCancelZone,
                 hasMicPermission = hasMicPermission,
@@ -779,6 +975,8 @@ fun ConversationScreen(
                         if (grantedNow) {
                             onSendMessage(body)
                             messageInput = ""
+                            userModifiedDraft = true
+                            latestOnSaveDraft("")
                         } else {
                             pendingSendBody = body
                             sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
@@ -787,6 +985,58 @@ fun ConversationScreen(
                 }
             )
         }
+    }
+
+    if (showQuickTemplatesSheet) {
+        QuickTemplatesBottomSheet(
+            templates = quickTemplates,
+            onSelectTemplate = { expandedBody ->
+                messageInput = if (messageInput.isBlank()) {
+                    expandedBody
+                } else {
+                    "${messageInput.trimEnd()} $expandedBody"
+                }
+                userModifiedDraft = true
+                showQuickTemplatesSheet = false
+            },
+            onAddTemplate = { title, body ->
+                onAddQuickTemplate(title, body)
+                onFeedback(strings.quickTemplatesSavedToast)
+            },
+            onUpdateTemplate = { id, title, body ->
+                onUpdateQuickTemplate(id, title, body)
+                onFeedback(strings.quickTemplatesSavedToast)
+            },
+            onDeleteTemplate = onDeleteQuickTemplate,
+            onDismiss = { showQuickTemplatesSheet = false }
+        )
+    }
+
+    if (showChatStarredSheet) {
+        StarredMessagesBottomSheet(
+            title = strings.starredInThisChat,
+            starredItems = starredMessagesInChat,
+            onCopyText = { text ->
+                clipboard.setText(AnnotatedString(text))
+                onFeedback(strings.messageCopied)
+            },
+            onRemoveStar = onRemoveStarredMessage,
+            onOpenConversation = { starred ->
+                showChatStarredSheet = false
+                val targetIndex = state.messages.indexOfFirst { it.id == starred.messageId }
+                if (targetIndex >= 0) {
+                    highlightedMessageId = starred.messageId
+                    coroutineScope.launch {
+                        listState.animateScrollToItem(targetIndex)
+                        delay(2_400L)
+                        if (highlightedMessageId == starred.messageId) {
+                            highlightedMessageId = null
+                        }
+                    }
+                }
+            },
+            onDismiss = { showChatStarredSheet = false }
+        )
     }
 
     if (showCategoryDialog) {
@@ -828,6 +1078,8 @@ fun ConversationScreen(
                     ttsController.stop()
                     onScheduleMessage(body, triggerAtMillis)
                     messageInput = ""
+                    userModifiedDraft = true
+                    latestOnSaveDraft("")
                 }
                 showScheduleSheet = false
             },
@@ -990,6 +1242,30 @@ fun ConversationScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
+                    val isStarredMsg = msg.id in starredMessageIds
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                onToggleStarMessage(msg)
+                                selectedMessageForActions = null
+                            }
+                            .padding(12.dp)
+                            .testTag("message_dialog_star_action"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isStarredMsg) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
+                        Text(
+                            text = if (isStarredMsg) strings.unstarMessage else strings.starMessage,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1125,6 +1401,9 @@ private fun MessageBubbleRow(
     textScale: Float = 1.0f,
     isUnreadHighlight: Boolean = false,
     isSpeakingThis: Boolean = false,
+    isStarred: Boolean = false,
+    searchQuery: String = "",
+    isSearchFocused: Boolean = false,
     onToggleSpeak: () -> Unit = {},
     onCopyOtp: (String) -> Unit,
     onLongClick: () -> Unit
@@ -1152,6 +1431,7 @@ private fun MessageBubbleRow(
         else -> MaterialTheme.colorScheme.primary
     }
     val bubbleBorder = when {
+        isSearchFocused -> BorderStroke(2.dp, MaterialTheme.colorScheme.tertiary)
         isSpeakingThis && isIncoming -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
         isSpeakingThis -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.tertiaryContainer)
         highlightUnread -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
@@ -1161,6 +1441,24 @@ private fun MessageBubbleRow(
         highlightUnread -> MaterialTheme.colorScheme.onSurface
         isIncoming -> MaterialTheme.colorScheme.onSurface
         else -> MaterialTheme.colorScheme.onPrimary
+    }
+    val matchHighlightBg = if (isIncoming) {
+        MaterialTheme.colorScheme.tertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.28f)
+    }
+    val matchHighlightFg = if (isIncoming) {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimary
+    }
+    val annotatedBody = remember(message.body, searchQuery, matchHighlightBg, matchHighlightFg) {
+        buildHighlightedMessageText(
+            body = message.body,
+            query = searchQuery,
+            highlightBackground = matchHighlightBg,
+            highlightForeground = matchHighlightFg
+        )
     }
 
     Column(
@@ -1201,7 +1499,7 @@ private fun MessageBubbleRow(
                     }
                 }
                 Text(
-                    text = message.body,
+                    text = annotatedBody,
                     style = scaledBodyStyle,
                     color = textColor
                 )
@@ -1232,7 +1530,7 @@ private fun MessageBubbleRow(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     modifier = Modifier.align(Alignment.End)
                 ) {
                     MessageBubbleSpeakButton(
@@ -1242,6 +1540,14 @@ private fun MessageBubbleRow(
                         baseTint = textColor.copy(alpha = 0.8f),
                         onClick = onToggleSpeak
                     )
+                    if (isStarred) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = strings.starMessage,
+                            tint = if (isIncoming) MaterialTheme.colorScheme.tertiary else textColor,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                     if (simInfo != null) {
                         SimPillBadge(simInfo = simInfo, compact = true)
                     }
@@ -1341,8 +1647,132 @@ private fun ScheduledInlineBanner(
 }
 
 @Composable
+private fun InChatSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    matchCount: Int,
+    currentMatchIndex: Int,
+    onPrevMatch: () -> Unit,
+    onNextMatch: () -> Unit,
+    onClose: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = strings.searchInChatHint,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat_search_input")
+                        )
+                    }
+                    if (query.isNotBlank()) {
+                        val counterText = if (matchCount == 0) {
+                            strings.searchInChatNoMatch
+                        } else {
+                            PhoneNumberUtilsExt.localizeDigits(
+                                "${currentMatchIndex + 1}/$matchCount",
+                                strings.isPersian
+                            )
+                        }
+                        Text(
+                            text = counterText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (matchCount == 0) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = onPrevMatch,
+                enabled = matchCount > 1,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("chat_search_prev_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowUp,
+                    contentDescription = strings.searchPrevMatch
+                )
+            }
+            IconButton(
+                onClick = onNextMatch,
+                enabled = matchCount > 1,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("chat_search_next_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowDown,
+                    contentDescription = strings.searchNextMatch
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("chat_search_close_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = strings.cancel
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MessageComposerBar(
     text: String,
+    textScale: Float,
     onTextChange: (String) -> Unit,
     activeSims: List<SimInfo>,
     currentSim: SimInfo?,
@@ -1351,6 +1781,7 @@ private fun MessageComposerBar(
     onSelectSim: (Int) -> Unit,
     isSpeakingDraft: Boolean,
     onToggleDraftSpeak: () -> Unit,
+    onOpenTemplates: () -> Unit,
     voiceState: VoiceInputState,
     isVoiceCancelZone: Boolean,
     hasMicPermission: Boolean,
@@ -1366,6 +1797,13 @@ private fun MessageComposerBar(
 ) {
     val strings = LocalAppStrings.current
     val lengthInfo = remember(text) { SmsClassifier.calculateLengthInfo(text) }
+    val baseInputStyle = MaterialTheme.typography.bodyLarge
+    val scaledInputStyle = remember(baseInputStyle, textScale) {
+        baseInputStyle.copy(
+            fontSize = baseInputStyle.fontSize * textScale,
+            lineHeight = baseInputStyle.lineHeight * textScale
+        )
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1375,19 +1813,75 @@ private fun MessageComposerBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(top = 6.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            // Top micro-bar: Dual SIM selector pill + Speech language chip + live SMS character/segment counter
+            // Row 1: Full-width edge-to-edge typing area (only 4dp side margin) with synchronized text scaling
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (text.isEmpty()) {
+                        Text(
+                            text = strings.typeMessage,
+                            style = scaledInputStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = text,
+                        onValueChange = onTextChange,
+                        maxLines = 6,
+                        textStyle = scaledInputStyle.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("composer_message_input")
+                    )
+                }
+            }
+
+            // Row 2: Minimal icon-only action strip
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
+                    // Offline Quick Templates icon
+                    IconButton(
+                        onClick = onOpenTemplates,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("composer_templates_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Bolt,
+                            contentDescription = strings.quickTemplatesTitle,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    // Minimal Dual-SIM icon with tiny slot number badge
                     if (currentSim != null) {
                         Box {
                             val accent = if (currentSim.slotIndex == 0) Sim1Accent else Sim2Accent
@@ -1395,33 +1889,28 @@ private fun MessageComposerBar(
                                 "${currentSim.slotIndex + 1}",
                                 strings.isPersian
                             )
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = accent.copy(alpha = 0.14f),
+                            IconButton(
+                                onClick = {
+                                    if (activeSims.size > 1) onToggleSimDropdown(true)
+                                },
+                                enabled = activeSims.size > 1,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable(enabled = activeSims.size > 1) {
-                                        onToggleSimDropdown(true)
-                                    }
+                                    .size(48.dp)
                                     .testTag("composer_sim_selector")
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
+                                Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Filled.SimCard,
                                         contentDescription = strings.chooseSim,
                                         tint = accent,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                     Text(
-                                        text = "${if (strings.isPersian) "سیم $slotStr" else "SIM $slotStr"} • ${currentSim.carrierName}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = accent,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
+                                        text = slotStr,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier.padding(top = 2.dp)
                                     )
                                 }
                             }
@@ -1455,113 +1944,113 @@ private fun MessageComposerBar(
                         }
                     }
 
-                    VoiceLanguageChip(
-                        voiceLocale = voiceState.voiceLocale,
-                        onToggle = onToggleVoiceLocale
-                    )
-
-                    if (text.isNotBlank()) {
-                        DraftTtsPreviewChip(
-                            isSpeakingDraft = isSpeakingDraft,
-                            onClick = onToggleDraftSpeak
+                    // Minimal Schedule icon
+                    IconButton(
+                        onClick = onScheduleClick,
+                        enabled = text.isNotBlank(),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("composer_schedule_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Schedule,
+                            contentDescription = strings.scheduleMessage,
+                            tint = if (text.isNotBlank()) MaterialTheme.colorScheme.tertiary
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.size(21.dp)
                         )
                     }
-                }
 
-                if (text.isNotEmpty()) {
-                    val counterRaw = "${lengthInfo.remainingInCurrentSegment} / ${lengthInfo.segmentCount}"
-                    Text(
-                        text = PhoneNumberUtilsExt.localizeDigits(counterRaw, strings.isPersian),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Input Row: Schedule + Text Input + Hold-to-Talk Mic + Send
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                IconButton(
-                    onClick = onScheduleClick,
-                    enabled = text.isNotBlank(),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("composer_schedule_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Schedule,
-                        contentDescription = strings.scheduleMessage,
-                        tint = if (text.isNotBlank()) MaterialTheme.colorScheme.tertiary
-                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                    )
-                }
-
-                Surface(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (text.isEmpty()) {
-                            Text(
-                                text = strings.typeMessage,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    // Minimal Draft TTS Preview icon (shown when text is non-blank)
+                    if (text.isNotBlank()) {
+                        IconButton(
+                            onClick = onToggleDraftSpeak,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("draft_tts_preview_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isSpeakingDraft) Icons.Filled.Stop
+                                else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = if (isSpeakingDraft) strings.ttsStopSpeaking
+                                else strings.ttsPreviewDraft,
+                                tint = if (isSpeakingDraft) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
-                        BasicTextField(
-                            value = text,
-                            onValueChange = onTextChange,
-                            maxLines = 5,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("composer_message_input")
-                        )
+                    }
+
+                    // Minimal Voice Language icon badge (FA / EN)
+                    IconButton(
+                        onClick = onToggleVoiceLocale,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("voice_language_toggle")
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        ) {
+                            Text(
+                                text = if (voiceState.voiceLocale == VoiceLocale.PERSIAN) "FA" else "EN",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
 
-                HoldToTalkMicButton(
-                    isListening = voiceState.isListening,
-                    isCancelZone = isVoiceCancelZone,
-                    hasMicPermission = hasMicPermission,
-                    onRequestPermission = onRequestMicPermission,
-                    onHoldStart = onVoiceHoldStart,
-                    onCancelZoneChange = onVoiceCancelZoneChange,
-                    onHoldRelease = onVoiceHoldRelease,
-                    onHoldCancel = onVoiceHoldCancel,
-                    onShortTap = onVoiceShortTap
-                )
-
-                FilledIconButton(
-                    onClick = onSendClick,
-                    enabled = text.isNotBlank(),
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("composer_send_button")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = strings.send
+                    if (text.isNotEmpty()) {
+                        val counterRaw = "${lengthInfo.remainingInCurrentSegment}/${lengthInfo.segmentCount}"
+                        Text(
+                            text = PhoneNumberUtilsExt.localizeDigits(counterRaw, strings.isPersian),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    HoldToTalkMicButton(
+                        isListening = voiceState.isListening,
+                        isCancelZone = isVoiceCancelZone,
+                        hasMicPermission = hasMicPermission,
+                        onRequestPermission = onRequestMicPermission,
+                        onHoldStart = onVoiceHoldStart,
+                        onCancelZoneChange = onVoiceCancelZoneChange,
+                        onHoldRelease = onVoiceHoldRelease,
+                        onHoldCancel = onVoiceHoldCancel,
+                        onShortTap = onVoiceShortTap,
+                        minimalStyle = true
                     )
+
+                    FilledIconButton(
+                        onClick = onSendClick,
+                        enabled = text.isNotBlank(),
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .padding(4.dp)
+                            .testTag("composer_send_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = strings.send,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }

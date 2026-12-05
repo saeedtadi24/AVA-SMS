@@ -57,7 +57,8 @@ data class ConversationThread(
     val pinnedAtMillis: Long = 0L,
     val isArchived: Boolean = false,
     val lastSubscriptionId: Int = -1,
-    val hasPendingScheduled: Boolean = false
+    val hasPendingScheduled: Boolean = false,
+    val draftText: String = ""
 ) {
     val effectiveCategory: SmsCategory
         get() = manualCategory ?: autoCategory
@@ -160,4 +161,22 @@ data class ScheduledSmsItem(
     val scheduledAtMillis: Long,
     val status: ScheduledSmsStatus,
     val createdAtMillis: Long
+)
+
+data class QuickTemplateItem(
+    val id: Long,
+    val title: String,
+    val body: String,
+    val createdAtMillis: Long = 0L
+)
+
+data class StarredMessageItem(
+    val messageId: Long,
+    val threadId: Long,
+    val address: String,
+    val displayName: String,
+    val body: String,
+    val dateMillis: Long,
+    val isIncoming: Boolean,
+    val starredAtMillis: Long
 )

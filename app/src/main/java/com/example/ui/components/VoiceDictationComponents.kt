@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -334,6 +335,7 @@ fun HoldToTalkMicButton(
     onHoldRelease: () -> Unit,
     onHoldCancel: () -> Unit,
     onShortTap: () -> Unit,
+    minimalStyle: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -362,6 +364,7 @@ fun HoldToTalkMicButton(
         targetValue = when {
             isListening && isCancelZone -> MaterialTheme.colorScheme.error
             isListening -> MaterialTheme.colorScheme.primary
+            minimalStyle -> Color.Transparent
             else -> MaterialTheme.colorScheme.secondaryContainer
         },
         animationSpec = tween(150),
@@ -372,6 +375,7 @@ fun HoldToTalkMicButton(
         targetValue = when {
             isListening && isCancelZone -> MaterialTheme.colorScheme.onError
             isListening -> MaterialTheme.colorScheme.onPrimary
+            minimalStyle -> MaterialTheme.colorScheme.onSurfaceVariant
             else -> MaterialTheme.colorScheme.onSecondaryContainer
         },
         animationSpec = tween(150),

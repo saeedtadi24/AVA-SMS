@@ -10,7 +10,9 @@ data class ThreadMetadataEntity(
     val isPinned: Boolean = false,
     val pinnedAtMillis: Long = 0L,
     val isArchived: Boolean = false,
-    val manualCategory: String? = null
+    val manualCategory: String? = null,
+    val draftText: String = "",
+    val draftUpdatedAtMillis: Long = 0L
 )
 
 @Entity(tableName = "scheduled_sms")
@@ -23,4 +25,24 @@ data class ScheduledSmsEntity(
     val scheduledAtMillis: Long,
     val status: String = "PENDING",
     val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "quick_templates")
+data class QuickTemplateEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val title: String,
+    val body: String,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "starred_messages")
+data class StarredMessageEntity(
+    @PrimaryKey val messageId: Long,
+    val threadId: Long,
+    val address: String,
+    val displayName: String,
+    val body: String,
+    val dateMillis: Long,
+    val isIncoming: Boolean,
+    val starredAtMillis: Long = System.currentTimeMillis()
 )

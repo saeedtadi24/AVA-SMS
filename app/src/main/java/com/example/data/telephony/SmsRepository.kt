@@ -2,15 +2,19 @@ package com.example.data.telephony
 
 import android.content.Context
 import com.example.data.local.AvaSmsDatabase
+import com.example.data.local.QuickTemplateEntity
 import com.example.data.local.ScheduledSmsEntity
+import com.example.data.local.StarredMessageEntity
 import com.example.data.local.ThreadMetadataEntity
 import com.example.model.ConversationThread
 import com.example.model.DeviceContact
+import com.example.model.QuickTemplateItem
 import com.example.model.ScheduledSmsItem
 import com.example.model.ScheduledSmsStatus
 import com.example.model.SimInfo
 import com.example.model.SmsCategory
 import com.example.model.SmsMessage
+import com.example.model.StarredMessageItem
 import com.example.sms.ScheduledSmsScheduler
 import com.example.sms.SmsNotificationHelper
 import com.example.sms.SmsSender
@@ -33,6 +37,8 @@ class SmsRepository(private val context: Context) {
     private val database = AvaSmsDatabase.getInstance(context)
     private val metadataDao = database.threadMetadataDao()
     private val scheduledDao = database.scheduledSmsDao()
+    private val quickTemplateDao = database.quickTemplateDao()
+    private val starredMessageDao = database.starredMessageDao()
     private val telephonyDataSource = TelephonySmsDataSource(context)
 
     private val contactsCache = MutableStateFlow<List<DeviceContact>>(emptyList())
@@ -61,6 +67,34 @@ class SmsRepository(private val context: Context) {
     }
 
     val contactsFlow: Flow<List<DeviceContact>> = contactsCache
+
+    val quickTemplatesFlow: Flow<List<QuickTemplateItem>> = quickTemplateDao.observeAll().map { list ->
+        list.map { entity ->
+            QuickTemplateItem(
+                id = entity.id,
+                title = entity.title,
+                body = entity.body,
+                createdAtMillis = entity.createdAtMillis
+            )
+        }
+    }
+
+    val starredMessagesFlow: Flow<List<StarredMessageItem>> = starredMessageDao.observeAll().map { list ->
+        list.map { entity ->
+            StarredMessageItem(
+                messageId = entity.messageId,
+                threadId = entity.threadId,
+                address = entity.address,
+                displayName = entity.displayName,
+                body = entity.body,
+                dateMillis = entity.dateMillis,
+                isIncoming = entity.isIncoming,
+                starredAtMillis = entity.starredAtMillis
+            )
+        }
+    }
+
+    val starredMessageIdsFlow: Flow<Set<Long>> = starredMessageDao.observeStarredIds().map { it.toSet() }
 
     val conversationsFlow: Flow<List<ConversationThread>> = combine(
         rawThreadsFlow,
@@ -105,7 +139,8 @@ class SmsRepository(private val context: Context) {
                 pinnedAtMillis = meta?.pinnedAtMillis ?: 0L,
                 isArchived = meta?.isArchived == true,
                 lastSubscriptionId = raw.lastSubscriptionId,
-                hasPendingScheduled = matchKey in pendingScheduledKeys
+                hasPendingScheduled = matchKey in pendingScheduledKeys,
+                draftText = meta?.draftText.orEmpty()
             )
         }.sortedWith(
             compareByDescending<ConversationThread> { it.isPinned }
@@ -189,7 +224,9 @@ class SmsRepository(private val context: Context) {
                 isPinned = newPinned,
                 pinnedAtMillis = if (newPinned) System.currentTimeMillis() else 0L,
                 isArchived = existing?.isArchived ?: thread.isArchived,
-                manualCategory = existing?.manualCategory
+                manualCategory = existing?.manualCategory,
+                draftText = existing?.draftText ?: thread.draftText,
+                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L
             )
         )
     }
@@ -204,7 +241,9 @@ class SmsRepository(private val context: Context) {
                 isPinned = if (archived) false else (existing?.isPinned ?: thread.isPinned),
                 pinnedAtMillis = if (archived) 0L else (existing?.pinnedAtMillis ?: 0L),
                 isArchived = archived,
-                manualCategory = existing?.manualCategory
+                manualCategory = existing?.manualCategory,
+                draftText = existing?.draftText ?: thread.draftText,
+                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L
             )
         )
     }
@@ -219,9 +258,155 @@ class SmsRepository(private val context: Context) {
                 isPinned = existing?.isPinned ?: thread.isPinned,
                 pinnedAtMillis = existing?.pinnedAtMillis ?: thread.pinnedAtMillis,
                 isArchived = existing?.isArchived ?: thread.isArchived,
-                manualCategory = category?.takeIf { it != SmsCategory.ALL }?.name
+                manualCategory = category?.takeIf { it != SmsCategory.ALL }?.name,
+                draftText = existing?.draftText ?: thread.draftText,
+                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L
             )
         )
+    }
+
+    suspend fun saveDraft(address: String, threadId: Long, draftText: String) {
+        val key = threadKey(address, threadId)
+        if (key.isBlank()) return
+        val existing = metadataDao.getByKey(key)
+        val normalizedDraft = if (draftText.isBlank()) "" else draftText
+        if (existing == null && normalizedDraft.isEmpty()) return
+        metadataDao.upsert(
+            ThreadMetadataEntity(
+                threadKey = key,
+                threadId = if (threadId > 0L) threadId else (existing?.threadId ?: -1L),
+                isPinned = existing?.isPinned ?: false,
+                pinnedAtMillis = existing?.pinnedAtMillis ?: 0L,
+                isArchived = existing?.isArchived ?: false,
+                manualCategory = existing?.manualCategory,
+                draftText = normalizedDraft,
+                draftUpdatedAtMillis = if (normalizedDraft.isNotEmpty()) System.currentTimeMillis() else 0L
+            )
+        )
+    }
+
+    suspend fun getDraft(address: String, threadId: Long): String {
+        val key = threadKey(address, threadId)
+        if (key.isBlank()) return ""
+        val byKey = metadataDao.getByKey(key)?.draftText.orEmpty()
+        if (byKey.isNotEmpty()) return byKey
+        if (threadId > 0L) {
+            return metadataDao.getByKey(threadId.toString())?.draftText.orEmpty()
+        }
+        return ""
+    }
+
+    suspend fun ensureDefaultQuickTemplatesSeeded(isPersian: Boolean) {
+        if (quickTemplateDao.count() > 0) return
+        val now = System.currentTimeMillis()
+        val defaults = if (isPersian) {
+            listOf(
+                QuickTemplateEntity(
+                    title = "در جلسه هستم",
+                    body = "سلام، الان در جلسه هستم؛ به‌محض اتمام با شما تماس می‌گیرم.",
+                    createdAtMillis = now - 5_000L
+                ),
+                QuickTemplateEntity(
+                    title = "در راهم",
+                    body = "در راهم، حدود ۱۵ دقیقه دیگر می‌رسم.",
+                    createdAtMillis = now - 4_000L
+                ),
+                QuickTemplateEntity(
+                    title = "الان نمی‌تونم صحبت کنم",
+                    body = "الان امکان مکالمه ندارم، لطفاً پیامک بفرستید.",
+                    createdAtMillis = now - 3_000L
+                ),
+                QuickTemplateEntity(
+                    title = "پیگیری با تاریخ و ساعت",
+                    body = "سلام، پیام شما در تاریخ {date} ساعت {time} دریافت شد. بزودی پاسخ می‌دهم.",
+                    createdAtMillis = now - 2_000L
+                ),
+                QuickTemplateEntity(
+                    title = "تشکر",
+                    body = "ممنون از اطلاع‌رسانی شما، بررسی می‌کنم و خبر می‌دهم.",
+                    createdAtMillis = now - 1_000L
+                )
+            )
+        } else {
+            listOf(
+                QuickTemplateEntity(
+                    title = "In a meeting",
+                    body = "Hi, I'm in a meeting right now. I'll call you back shortly.",
+                    createdAtMillis = now - 5_000L
+                ),
+                QuickTemplateEntity(
+                    title = "On my way",
+                    body = "On my way, I'll be there in about 15 minutes.",
+                    createdAtMillis = now - 4_000L
+                ),
+                QuickTemplateEntity(
+                    title = "Can't talk now",
+                    body = "Can't take a call right now—please text me.",
+                    createdAtMillis = now - 3_000L
+                ),
+                QuickTemplateEntity(
+                    title = "Timestamped reply",
+                    body = "Received your message on {date} at {time}. I'll get back to you soon.",
+                    createdAtMillis = now - 2_000L
+                ),
+                QuickTemplateEntity(
+                    title = "Thanks",
+                    body = "Thanks for the update! I'll check and let you know.",
+                    createdAtMillis = now - 1_000L
+                )
+            )
+        }
+        quickTemplateDao.insertAll(defaults)
+    }
+
+    suspend fun addQuickTemplate(title: String, body: String) {
+        val cleanBody = body.trim()
+        if (cleanBody.isEmpty()) return
+        val cleanTitle = title.trim().ifBlank { cleanBody.take(28) }
+        quickTemplateDao.insert(
+            QuickTemplateEntity(
+                title = cleanTitle,
+                body = cleanBody,
+                createdAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun updateQuickTemplate(id: Long, title: String, body: String) {
+        val cleanBody = body.trim()
+        if (cleanBody.isEmpty()) return
+        val cleanTitle = title.trim().ifBlank { cleanBody.take(28) }
+        quickTemplateDao.update(id, cleanTitle, cleanBody)
+    }
+
+    suspend fun deleteQuickTemplate(id: Long) {
+        quickTemplateDao.deleteById(id)
+    }
+
+    suspend fun toggleStarMessage(message: SmsMessage, displayName: String): Boolean {
+        val existing = starredMessageDao.getByMessageId(message.id)
+        return if (existing != null) {
+            starredMessageDao.deleteByMessageId(message.id)
+            false
+        } else {
+            starredMessageDao.upsert(
+                StarredMessageEntity(
+                    messageId = message.id,
+                    threadId = message.threadId,
+                    address = message.address,
+                    displayName = displayName.ifBlank { message.address },
+                    body = message.body,
+                    dateMillis = message.dateMillis,
+                    isIncoming = message.isIncoming,
+                    starredAtMillis = System.currentTimeMillis()
+                )
+            )
+            true
+        }
+    }
+
+    suspend fun removeStarredMessage(messageId: Long) {
+        starredMessageDao.deleteByMessageId(messageId)
     }
 
     suspend fun deleteThread(thread: ConversationThread): Boolean {
@@ -236,6 +421,7 @@ class SmsRepository(private val context: Context) {
     suspend fun deleteMessage(messageId: Long): Boolean {
         val deleted = telephonyDataSource.deleteMessage(messageId)
         if (deleted) {
+            starredMessageDao.deleteByMessageId(messageId)
             refreshThreadsOnly()
         }
         return deleted

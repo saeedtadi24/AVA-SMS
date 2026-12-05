@@ -34,9 +34,11 @@ import androidx.compose.material.icons.filled.MarkChatRead
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -65,8 +67,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.example.model.ConversationThread
 import com.example.model.SimInfo
@@ -92,6 +97,7 @@ fun InboxScreen(
     isDefaultSmsApp: Boolean,
     hasReadSmsPermission: Boolean,
     isInitialLoading: Boolean = false,
+    starredCount: Int = 0,
     selectedThreadIds: Set<Long>,
     activeThreadId: Long? = null,
     showFab: Boolean = true,
@@ -109,6 +115,7 @@ fun InboxScreen(
     onBatchArchive: () -> Unit,
     onBatchMarkRead: () -> Unit,
     onBatchDelete: () -> Unit,
+    onOpenStarred: () -> Unit = {},
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -191,7 +198,9 @@ fun InboxScreen(
             } else {
                 InboxSearchHeader(
                     searchQuery = searchQuery,
+                    starredCount = starredCount,
                     onSearchQueryChange = onSearchQueryChange,
+                    onOpenStarred = onOpenStarred,
                     onOpenSettings = onOpenSettings
                 )
             }
@@ -325,7 +334,9 @@ fun InboxScreen(
 @Composable
 private fun InboxSearchHeader(
     searchQuery: String,
+    starredCount: Int,
     onSearchQueryChange: (String) -> Unit,
+    onOpenStarred: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -334,7 +345,7 @@ private fun InboxSearchHeader(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Surface(
             modifier = Modifier
@@ -395,6 +406,25 @@ private fun InboxSearchHeader(
                         )
                     }
                 }
+            }
+        }
+
+        Surface(
+            shape = CircleShape,
+            color = if (starredCount > 0) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f)
+            else MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.size(48.dp)
+        ) {
+            IconButton(
+                onClick = onOpenStarred,
+                modifier = Modifier.testTag("inbox_starred_shortcut")
+            ) {
+                Icon(
+                    imageVector = if (starredCount > 0) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                    contentDescription = strings.starredMessagesTitle,
+                    tint = if (starredCount > 0) MaterialTheme.colorScheme.tertiary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -654,11 +684,27 @@ fun ConversationRowItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val hasDraft = thread.draftText.isNotBlank()
+                    val snippetAnnotated = buildAnnotatedString {
+                        if (hasDraft) {
+                            withStyle(
+                                SpanStyle(
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            ) {
+                                append("${strings.draftLabel}: ")
+                            }
+                            append(thread.draftText.replace('\n', ' '))
+                        } else {
+                            append(thread.snippet.replace('\n', ' '))
+                        }
+                    }
                     Text(
-                        text = thread.snippet.replace('\n', ' '),
+                        text = snippetAnnotated,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (hasUnread) FontWeight.Medium else FontWeight.Normal,
-                        color = if (hasUnread) MaterialTheme.colorScheme.onSurface
+                        color = if (hasUnread || hasDraft) MaterialTheme.colorScheme.onSurface
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

@@ -307,6 +307,29 @@ interface AppStrings {
     val modelShareDone: String
     val messageTextSizeLabel: String
     val resetTextSize: String
+    val draftLabel: String
+    val quickTemplatesTitle: String
+    val quickTemplatesEmpty: String
+    val quickTemplatesAdd: String
+    val quickTemplatesEdit: String
+    val quickTemplatesTitleHint: String
+    val quickTemplatesBodyHint: String
+    val quickTemplatesVarHint: String
+    val quickTemplatesSavedToast: String
+    val searchInChat: String
+    val searchInChatHint: String
+    val searchInChatNoMatch: String
+    val searchPrevMatch: String
+    val searchNextMatch: String
+    val starMessage: String
+    val unstarMessage: String
+    val messageStarredToast: String
+    val messageUnstarredToast: String
+    val starredMessagesTitle: String
+    val starredMessagesEmptyTitle: String
+    val starredMessagesEmptySubtitle: String
+    val starredInThisChat: String
+    val openConversationAction: String
 
     fun categoryLabel(category: SmsCategory): String = when (category) {
         SmsCategory.ALL -> categoryAll
@@ -634,6 +657,29 @@ object FaStrings : AppStrings {
     override val modelShareDone = "بستن"
     override val messageTextSizeLabel = "اندازه متن"
     override val resetTextSize = "بازنشانی"
+    override val draftLabel = "پیش‌نویس"
+    override val quickTemplatesTitle = "پاسخ‌های سریع آفلاین"
+    override val quickTemplatesEmpty = "هنوز قالبی نساخته‌اید. دکمه افزودن را بزنید."
+    override val quickTemplatesAdd = "قالب جدید"
+    override val quickTemplatesEdit = "ویرایش قالب"
+    override val quickTemplatesTitleHint = "عنوان کوتاه (مثلاً: شماره کارت، آدرس)"
+    override val quickTemplatesBodyHint = "متن پیامک... (می‌توانید از {date} و {time} استفاده کنید)"
+    override val quickTemplatesVarHint = "کدهای {date} و {time} هنگام درج به‌صورت خودکار با تاریخ شمسی و ساعت فعلی جایگزین می‌شوند."
+    override val quickTemplatesSavedToast = "قالب پاسخ سریع ذخیره شد"
+    override val searchInChat = "جستجو در این گفتگو"
+    override val searchInChatHint = "جستجو در پیام‌های این گفتگو..."
+    override val searchInChatNoMatch = "موردی یافت نشد"
+    override val searchPrevMatch = "نتیجه قبلی"
+    override val searchNextMatch = "نتیجه بعدی"
+    override val starMessage = "ستاره‌دار کردن پیام"
+    override val unstarMessage = "حذف از ستاره‌دارها"
+    override val messageStarredToast = "پیام به ستاره‌دارها اضافه شد"
+    override val messageUnstarredToast = "ستاره پیام برداشته شد"
+    override val starredMessagesTitle = "پیام‌های ستاره‌دار"
+    override val starredMessagesEmptyTitle = "هنوز پیامی ستاره‌دار نشده است"
+    override val starredMessagesEmptySubtitle = "در هر گفتگو، انگشتتان را روی پیام‌های مهم نگه دارید و «ستاره‌دار کردن» را بزنید تا همیشه آفلاین در دسترس باشند."
+    override val starredInThisChat = "پیام‌های ستاره‌دار این گفتگو"
+    override val openConversationAction = "رفتن به گفتگو"
 }
 
 object EnStrings : AppStrings {
@@ -937,6 +983,29 @@ object EnStrings : AppStrings {
     override val modelShareDone = "Close"
     override val messageTextSizeLabel = "Text size"
     override val resetTextSize = "Reset"
+    override val draftLabel = "Draft"
+    override val quickTemplatesTitle = "Offline Quick Templates"
+    override val quickTemplatesEmpty = "No templates yet. Tap Add to create one."
+    override val quickTemplatesAdd = "New Template"
+    override val quickTemplatesEdit = "Edit Template"
+    override val quickTemplatesTitleHint = "Short title (e.g. Address, Bank Card)"
+    override val quickTemplatesBodyHint = "Message body... (supports {date} and {time})"
+    override val quickTemplatesVarHint = "{date} and {time} automatically expand to the current date and time offline."
+    override val quickTemplatesSavedToast = "Quick template saved"
+    override val searchInChat = "Search in conversation"
+    override val searchInChatHint = "Search messages in this chat..."
+    override val searchInChatNoMatch = "No matches"
+    override val searchPrevMatch = "Previous match"
+    override val searchNextMatch = "Next match"
+    override val starMessage = "Star message"
+    override val unstarMessage = "Remove star"
+    override val messageStarredToast = "Message starred"
+    override val messageUnstarredToast = "Star removed"
+    override val starredMessagesTitle = "Starred Messages"
+    override val starredMessagesEmptyTitle = "No starred messages yet"
+    override val starredMessagesEmptySubtitle = "Long-press any important SMS in a chat and tap Star to keep it saved offline here."
+    override val starredInThisChat = "Starred in this chat"
+    override val openConversationAction = "Jump to chat"
 }
 
 val LocalAppStrings = staticCompositionLocalOf<AppStrings> { EnStrings }

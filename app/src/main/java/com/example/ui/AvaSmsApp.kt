@@ -45,8 +45,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.telephony.DefaultSmsHelper
@@ -56,6 +58,7 @@ import com.example.model.TtsEngineType
 import com.example.model.VoiceEngineType
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ModelShareDialog
+import com.example.ui.components.StarredMessagesBottomSheet
 import com.example.ui.screens.ArchivedScreen
 import com.example.ui.screens.ConversationScreen
 import com.example.ui.screens.InboxScreen
@@ -79,6 +82,7 @@ fun AvaSmsApp(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val strings = LocalAppStrings.current
 
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
@@ -95,6 +99,9 @@ fun AvaSmsApp(
     val activeConversation by viewModel.activeConversation.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val scheduledMessages by viewModel.scheduledMessages.collectAsStateWithLifecycle()
+    val quickTemplates by viewModel.quickTemplates.collectAsStateWithLifecycle()
+    val starredMessages by viewModel.starredMessages.collectAsStateWithLifecycle()
+    val starredMessageIds by viewModel.starredMessageIds.collectAsStateWithLifecycle()
     val voiceModelStates by viewModel.voiceModelStates.collectAsStateWithLifecycle()
     val voiceModelsStorageBytes by viewModel.voiceModelsStorageBytes.collectAsStateWithLifecycle()
     val ttsModelStates by viewModel.ttsModelStates.collectAsStateWithLifecycle()
@@ -104,6 +111,7 @@ fun AvaSmsApp(
 
     var currentDestination by rememberSaveable { mutableStateOf(MainDestination.INBOX) }
     var showNewMessage by rememberSaveable { mutableStateOf(false) }
+    var showStarredVault by rememberSaveable { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -224,6 +232,7 @@ fun AvaSmsApp(
                                 isDefaultSmsApp = isDefaultSmsApp,
                                 hasReadSmsPermission = hasReadSmsPermission,
                                 isInitialLoading = isInitialInboxLoading,
+                                starredCount = starredMessages.size,
                                 selectedThreadIds = selectedThreadIds,
                                 activeThreadId = activeConversation?.threadId,
                                 onCategorySelected = viewModel::selectCategory,
@@ -246,6 +255,7 @@ fun AvaSmsApp(
                                 onBatchArchive = viewModel::performBatchArchive,
                                 onBatchMarkRead = viewModel::performBatchMarkRead,
                                 onBatchDelete = { viewModel.performBatchDelete(strings.defaultSmsRequiredAction) },
+                                onOpenStarred = { showStarredVault = true },
                                 onOpenSettings = { currentDestination = MainDestination.SETTINGS }
                             )
                             currentDestination == MainDestination.ARCHIVED -> ArchivedScreen(
@@ -326,6 +336,9 @@ fun AvaSmsApp(
                                     preferences = preferences,
                                     voiceModelStates = voiceModelStates,
                                     ttsModelStates = ttsModelStates,
+                                    quickTemplates = quickTemplates,
+                                    starredMessages = starredMessages,
+                                    starredMessageIds = starredMessageIds,
                                     activeSims = activeSims,
                                     selectedSimId = selectedSimId,
                                     showBackButton = false,
@@ -396,6 +409,9 @@ fun AvaSmsApp(
                             preferences = preferences,
                             voiceModelStates = voiceModelStates,
                             ttsModelStates = ttsModelStates,
+                            quickTemplates = quickTemplates,
+                            starredMessages = starredMessages,
+                            starredMessageIds = starredMessageIds,
                             activeSims = activeSims,
                             selectedSimId = selectedSimId,
                             showBackButton = true,
@@ -421,6 +437,7 @@ fun AvaSmsApp(
                             isDefaultSmsApp = isDefaultSmsApp,
                             hasReadSmsPermission = hasReadSmsPermission,
                             isInitialLoading = isInitialInboxLoading,
+                            starredCount = starredMessages.size,
                             selectedThreadIds = selectedThreadIds,
                             onCategorySelected = viewModel::selectCategory,
                             onSearchQueryChange = viewModel::updateSearchQuery,
@@ -442,6 +459,7 @@ fun AvaSmsApp(
                             onBatchArchive = viewModel::performBatchArchive,
                             onBatchMarkRead = viewModel::performBatchMarkRead,
                             onBatchDelete = { viewModel.performBatchDelete(strings.defaultSmsRequiredAction) },
+                            onOpenStarred = { showStarredVault = true },
                             onOpenSettings = { currentDestination = MainDestination.SETTINGS }
                         )
                         currentDestination == MainDestination.SCHEDULED -> ScheduledScreen(
@@ -509,6 +527,24 @@ fun AvaSmsApp(
         }
     }
 
+    if (showStarredVault) {
+        StarredMessagesBottomSheet(
+            title = strings.starredMessagesTitle,
+            starredItems = starredMessages,
+            onCopyText = { body ->
+                clipboard.setText(AnnotatedString(body))
+                viewModel.emitFeedback(strings.messageCopied)
+            },
+            onRemoveStar = viewModel::removeStarredMessage,
+            onOpenConversation = { item ->
+                showStarredVault = false
+                currentDestination = MainDestination.INBOX
+                viewModel.openConversationFromStarred(item)
+            },
+            onDismiss = { showStarredVault = false }
+        )
+    }
+
     ModelShareDialog(
         state = modelShareState,
         onRefreshPeers = viewModel::refreshReceivePeers,
@@ -530,6 +566,9 @@ private fun ConversationPaneHost(
     preferences: com.example.model.UserPreferences,
     voiceModelStates: Map<String, com.example.voice.ModelInstallState>,
     ttsModelStates: Map<String, com.example.voice.ModelInstallState>,
+    quickTemplates: List<com.example.model.QuickTemplateItem>,
+    starredMessages: List<com.example.model.StarredMessageItem>,
+    starredMessageIds: Set<Long>,
     activeSims: List<com.example.model.SimInfo>,
     selectedSimId: Int,
     showBackButton: Boolean,
@@ -540,12 +579,22 @@ private fun ConversationPaneHost(
     val matchingThread = remember(allConversations, active.threadId, active.address) {
         allConversations.firstOrNull { it.threadId == active.threadId }
     }
+    val starredInThisChat = remember(starredMessages, active.threadId, active.address) {
+        val activeMatchKey = PhoneNumberUtilsExt.matchKey(active.address)
+        starredMessages.filter {
+            (active.threadId > 0L && it.threadId == active.threadId) ||
+                PhoneNumberUtilsExt.matchKey(it.address) == activeMatchKey
+        }
+    }
 
     ConversationScreen(
         state = active,
         preferences = preferences,
         voiceModelStates = voiceModelStates,
         ttsModelStates = ttsModelStates,
+        quickTemplates = quickTemplates,
+        starredMessageIds = starredMessageIds,
+        starredMessagesInChat = starredInThisChat,
         activeSims = activeSims,
         selectedSimId = selectedSimId,
         showBackButton = showBackButton,
@@ -597,6 +646,22 @@ private fun ConversationPaneHost(
         onOpenVoiceSettings = onOpenVoiceSettings,
         onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
         onMessageTextScaleChange = viewModel::setMessageTextScale,
+        onSaveDraft = { draftText ->
+            viewModel.saveConversationDraft(active.address, active.threadId, draftText)
+        },
+        onAddQuickTemplate = viewModel::addQuickTemplate,
+        onUpdateQuickTemplate = viewModel::updateQuickTemplate,
+        onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
+        onToggleStarMessage = { msg ->
+            viewModel.toggleStarMessage(
+                message = msg,
+                displayName = active.displayName,
+                starredToast = strings.messageStarredToast,
+                unstarredToast = strings.messageUnstarredToast
+            )
+        },
+        onRemoveStarredMessage = viewModel::removeStarredMessage,
+        onJumpToMessageConsumed = viewModel::consumeJumpToMessage,
         onDraftConsumed = viewModel::consumeInitialDraft,
         onFeedback = viewModel::emitFeedback
     )
