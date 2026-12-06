@@ -664,13 +664,20 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         _activeMessages.value = repository.getMessagesForThread(threadId, addr)
     }
 
-    fun sendSms(address: String, body: String, errorFallbackMessage: String) {
+    fun sendSms(
+        address: String,
+        body: String,
+        errorFallbackMessage: String,
+        clearDraft: Boolean = true
+    ) {
         val cleanAddr = address.trim()
         val cleanBody = body.trim()
         if (cleanAddr.isEmpty() || cleanBody.isEmpty()) return
         val subId = _selectedSimId.value
         val activeThreadId = _activeConversationKey.value?.threadId ?: -1L
-        saveConversationDraft(cleanAddr, activeThreadId, "")
+        if (clearDraft) {
+            saveConversationDraft(cleanAddr, activeThreadId, "")
+        }
 
         viewModelScope.launch {
             val result = repository.sendSms(cleanAddr, cleanBody, subId)

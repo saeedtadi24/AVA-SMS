@@ -601,7 +601,10 @@ private fun ConversationPaneHost(
         onBack = viewModel::closeConversation,
         onSelectSim = viewModel::selectSim,
         onSendMessage = { body ->
-            viewModel.sendSms(active.address, body, strings.statusFailed)
+            viewModel.sendSms(active.address, body, strings.statusFailed, clearDraft = true)
+        },
+        onSendReactionMessage = { body ->
+            viewModel.sendSms(active.address, body, strings.statusFailed, clearDraft = false)
         },
         onScheduleMessage = { body, triggerAt ->
             viewModel.scheduleSms(

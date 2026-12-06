@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -106,6 +107,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.zIndex
@@ -138,15 +140,14 @@ import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.tts.TtsModelCatalog
 import com.example.tts.TtsModelSpec
+import com.example.ui.components.AppleTapbackSpotlightOverlay
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.CategoryPickerDialog
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.HoldToTalkMicButton
 import com.example.ui.components.MessageBubbleSpeakButton
 import com.example.ui.components.MessageReactionBadgesRow
-import com.example.ui.components.MessageTapbackAndActionsDialog
 import com.example.ui.components.OfflineVoicePackDialog
-import com.example.ui.components.QuickTapbackDialog
 import com.example.ui.components.QuickTemplatesBottomSheet
 import com.example.ui.components.ScheduleSmsBottomSheet
 import com.example.ui.components.SimPillBadge
@@ -191,6 +192,7 @@ fun ConversationScreen(
     onBack: () -> Unit,
     onSelectSim: (Int) -> Unit,
     onSendMessage: (String) -> Unit,
+    onSendReactionMessage: (String) -> Unit = onSendMessage,
     onScheduleMessage: (String, Long) -> Unit,
     onCancelScheduled: (Long) -> Unit,
     onSendScheduledNow: (ScheduledSmsItem) -> Unit,
@@ -277,6 +279,7 @@ fun ConversationScreen(
     val latestStrings by rememberUpdatedState(strings)
     val latestOnFeedback by rememberUpdatedState(onFeedback)
     val latestOnSendMessage by rememberUpdatedState(onSendMessage)
+    val latestOnSendReactionMessage by rememberUpdatedState(onSendReactionMessage)
     val latestOnMessageTextScaleChange by rememberUpdatedState(onMessageTextScaleChange)
     val latestOnSaveDraft by rememberUpdatedState(onSaveDraft)
     val latestMessageInput by rememberUpdatedState(messageInput)
@@ -340,11 +343,13 @@ fun ConversationScreen(
         val queued = pendingSendBody
         pendingSendBody = null
         if (granted && !queued.isNullOrBlank()) {
-            latestOnSendMessage(queued)
             if (messageInput.trim() == queued) {
+                latestOnSendMessage(queued)
                 messageInput = ""
                 userModifiedDraft = true
                 latestOnSaveDraft("")
+            } else {
+                latestOnSendReactionMessage(queued)
             }
         } else if (!granted) {
             latestOnFeedback(latestStrings.smsErrorPermission)
@@ -448,9 +453,24 @@ fun ConversationScreen(
     }
     val visibleMessages = foldedMessages.visibleMessages
 
-    LaunchedEffect(state.messages) {
+    // Only clear an optimistic reaction entry once Telephony confirms the exact state, avoiding flicker
+    LaunchedEffect(foldedMessages.reactionsByMessageId) {
         if (optimisticMyReactions.isNotEmpty()) {
-            optimisticMyReactions = emptyMap()
+            val remaining = optimisticMyReactions.filter { (msgId, expectedEmoji) ->
+                val actualMine = foldedMessages.reactionsByMessageId[msgId]
+                    ?.firstOrNull { it.isFromMe }
+                    ?.emoji
+                val matches = if (expectedEmoji == null) {
+                    actualMine == null
+                } else {
+                    actualMine != null &&
+                        ReactionKind.normalizeEmoji(actualMine) == ReactionKind.normalizeEmoji(expectedEmoji)
+                }
+                !matches
+            }
+            if (remaining.size != optimisticMyReactions.size) {
+                optimisticMyReactions = remaining
+            }
         }
     }
 
@@ -503,7 +523,7 @@ fun ConversationScreen(
             optimisticMyReactions = optimisticMyReactions + (
                 targetMessage.id to if (alreadyMySameReaction) null else kind.emoji
             )
-            onSendMessage(reactionSmsBody)
+            latestOnSendReactionMessage(reactionSmsBody)
             val feedbackText = if (alreadyMySameReaction) {
                 String.format(strings.reactionRemovedFormat, kind.emoji)
             } else {
@@ -584,8 +604,17 @@ fun ConversationScreen(
     val simsById = remember(activeSims) { activeSims.associateBy { it.subscriptionId } }
     val currentSim = simsById[selectedSimId] ?: activeSims.firstOrNull()
 
+    val isTapbackSpotlightOpen = quickReactionTargetMessage != null || selectedMessageForActions != null
+    val spotlightBackdropModifier = if (isTapbackSpotlightOpen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(14.dp)
+    } else {
+        Modifier
+    }
+
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .then(spotlightBackdropModifier),
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -1260,34 +1289,24 @@ fun ConversationScreen(
         )
     }
 
-    quickReactionTargetMessage?.let { msg ->
-        val myActiveEmoji = effectiveReactionsByMessageId[msg.id]
-            ?.firstOrNull { it.isFromMe }
-            ?.emoji
-        QuickTapbackDialog(
-            message = msg,
-            activeMyEmoji = myActiveEmoji,
-            onSelectReaction = { kind ->
-                quickReactionTargetMessage = null
-                sendSmsReaction(msg, kind)
-            },
-            onDismiss = { quickReactionTargetMessage = null }
-        )
-    }
-
-    selectedMessageForActions?.let { msg ->
+    val spotlightMessage = selectedMessageForActions ?: quickReactionTargetMessage
+    spotlightMessage?.let { msg ->
+        val showActions = selectedMessageForActions != null
         val isSpeakingSelected = ttsState.isSpeaking &&
             (ttsState.activeSource as? TtsPlaybackSource.Message)?.messageId == msg.id
         val isStarredMsg = msg.id in starredMessageIds
-        val myActiveEmoji = effectiveReactionsByMessageId[msg.id]
-            ?.firstOrNull { it.isFromMe }
-            ?.emoji
-        MessageTapbackAndActionsDialog(
+        val msgReactions = effectiveReactionsByMessageId[msg.id].orEmpty()
+        val myActiveEmoji = msgReactions.firstOrNull { it.isFromMe }?.emoji
+        AppleTapbackSpotlightOverlay(
             message = msg,
+            reactions = msgReactions,
             activeMyEmoji = myActiveEmoji,
+            textScale = localTextScale,
+            showActionsMenu = showActions,
             isSpeakingSelected = isSpeakingSelected,
             isStarred = isStarredMsg,
             onSelectReaction = { kind ->
+                quickReactionTargetMessage = null
                 selectedMessageForActions = null
                 sendSmsReaction(msg, kind)
             },
@@ -1326,7 +1345,10 @@ fun ConversationScreen(
                 onDeleteMessage(msg.id)
                 selectedMessageForActions = null
             },
-            onDismiss = { selectedMessageForActions = null }
+            onDismiss = {
+                quickReactionTargetMessage = null
+                selectedMessageForActions = null
+            }
         )
     }
 }
@@ -1614,7 +1636,7 @@ private fun MessageBubbleRow(
                     onClick = onReactionBadgeClick,
                     modifier = Modifier
                         .align(if (isIncoming) Alignment.TopEnd else Alignment.TopStart)
-                        .offset(y = (-12).dp)
+                        .offset(y = (-14).dp)
                         .zIndex(2f)
                 )
             }

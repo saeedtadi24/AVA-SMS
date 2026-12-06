@@ -17,7 +17,10 @@ enum class ReactionKind(
     QUESTION("❓", "Questioned", "a question mark"),
     SURPRISED("😮", "Reacted 😮 to", "😮"),
     SAD("😢", "Reacted 😢 to", "😢"),
-    THANKS("🙏", "Reacted 🙏 to", "🙏");
+    THANKS("🙏", "Reacted 🙏 to", "🙏"),
+    FIRE("🔥", "Reacted 🔥 to", "🔥"),
+    PARTY("🎉", "Reacted 🎉 to", "🎉"),
+    CLAP("👏", "Reacted 👏 to", "👏");
 
     companion object {
         val quickTapbacks: List<ReactionKind> = listOf(
@@ -27,6 +30,15 @@ enum class ReactionKind(
             LAUGH,
             EMPHASIZE,
             QUESTION
+        )
+
+        val extraTapbacks: List<ReactionKind> = listOf(
+            SURPRISED,
+            SAD,
+            THANKS,
+            FIRE,
+            PARTY,
+            CLAP
         )
 
         fun fromEmoji(raw: String): ReactionKind? {

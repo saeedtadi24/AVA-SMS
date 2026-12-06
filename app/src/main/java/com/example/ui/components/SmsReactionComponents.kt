@@ -1,28 +1,40 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Star
@@ -34,11 +46,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -51,6 +68,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import com.example.model.DeliveryStatus
 import com.example.model.MessageReaction
 import com.example.model.SmsMessage
@@ -59,75 +78,195 @@ import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.ReactionKind
 
+/**
+ * Apple iOS Messages-style floating Tapback Cloud Bar with two downward thought-bubble
+ * tail dots pointing toward the spotlighted message bubble.
+ * Shows the 6 iconic Apple Tapbacks immediately plus a '+' button for extra emojis.
+ */
 @Composable
-fun AppleTapbackReactionBar(
+fun AppleTapbackCloudBar(
     activeMyEmoji: String?,
+    isIncomingBubble: Boolean,
     onSelectReaction: (ReactionKind) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
     val normalizedActive = activeMyEmoji?.let { ReactionKind.normalizeEmoji(it) }
+    val activeIsExtra = normalizedActive != null && ReactionKind.extraTapbacks.any {
+        ReactionKind.normalizeEmoji(it.emoji) == normalizedActive
+    }
+    var showExtraRow by remember { mutableStateOf(activeIsExtra) }
 
-    Surface(
-        shape = RoundedCornerShape(32.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-        ),
-        modifier = modifier.testTag("apple_tapback_reaction_bar")
+    val cloudColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.97f)
+    val cloudBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+    val tailAlign = if (isIncomingBubble) Alignment.Start else Alignment.End
+
+    Column(
+        horizontalAlignment = tailAlign,
+        modifier = modifier
     ) {
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        Surface(
+            shape = RoundedCornerShape(30.dp),
+            color = cloudColor,
+            tonalElevation = 8.dp,
+            shadowElevation = 10.dp,
+            border = BorderStroke(1.dp, cloudBorder),
+            modifier = Modifier.testTag("apple_tapback_reaction_bar")
         ) {
-            ReactionKind.entries.forEach { kind ->
-                val isSelected = normalizedActive != null &&
-                    normalizedActive == ReactionKind.normalizeEmoji(kind.emoji)
-                val itemScale by animateFloatAsState(
-                    targetValue = if (isSelected) 1.14f else 1.0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "tapback_scale_${kind.name}"
-                )
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .scale(itemScale)
-                        .clip(CircleShape)
-                        .background(
-                            if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceContainerHighest
-                        )
-                        .semantics {
-                            contentDescription = kind.emoji
-                            role = Role.Button
-                        }
-                        .clickable {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSelectReaction(kind)
-                        }
-                        .testTag("reaction_pick_${kind.name.lowercase()}")
+            Column(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
-                    Text(
-                        text = kind.emoji,
-                        fontSize = 23.sp
-                    )
+                    ReactionKind.quickTapbacks.forEach { kind ->
+                        TapbackEmojiButton(
+                            kind = kind,
+                            isSelected = normalizedActive != null &&
+                                normalizedActive == ReactionKind.normalizeEmoji(kind.emoji),
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onSelectReaction(kind)
+                            }
+                        )
+                    }
+                    // Compact '+' button to expand extra iOS 18 Tapback emojis
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showExtraRow = !showExtraRow
+                            }
+                            .testTag("reaction_expand_more_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (showExtraRow) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
+                        ) {
+                            Icon(
+                                imageVector = if (showExtraRow) Icons.Filled.Close else Icons.Filled.Add,
+                                contentDescription = if (showExtraRow) "Close extra reactions" else "More reactions",
+                                tint = if (showExtraRow) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showExtraRow,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(bottom = 2.dp)
+                    ) {
+                        ReactionKind.extraTapbacks.forEach { kind ->
+                            TapbackEmojiButton(
+                                kind = kind,
+                                isSelected = normalizedActive != null &&
+                                    normalizedActive == ReactionKind.normalizeEmoji(kind.emoji),
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onSelectReaction(kind)
+                                }
+                            )
+                        }
+                    }
                 }
             }
+        }
+
+        // Apple Messages signature two downward thought-bubble tail dots
+        Column(
+            horizontalAlignment = tailAlign,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(y = (-3).dp)
+                    .size(11.dp)
+                    .clip(CircleShape)
+                    .background(cloudColor)
+                    .border(0.8.dp, cloudBorder, CircleShape)
+            )
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 5.dp)
+                    .offset(y = (-1).dp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(cloudColor)
+                    .border(0.8.dp, cloudBorder, CircleShape)
+            )
         }
     }
 }
 
+@Composable
+private fun TapbackEmojiButton(
+    kind: ReactionKind,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    val itemScale by animateFloatAsState(
+        targetValue = if (isSelected) 1.16f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "tapback_item_scale_${kind.name}"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .semantics {
+                contentDescription = kind.emoji
+                role = Role.Button
+            }
+            .clickable(onClick = onClick)
+            .testTag("reaction_pick_${kind.name.lowercase()}")
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(38.dp)
+                .scale(itemScale)
+                .clip(CircleShape)
+                .background(
+                    if (isSelected) MaterialTheme.colorScheme.primary
+                    else Color.Transparent
+                )
+        ) {
+            Text(
+                text = kind.emoji,
+                fontSize = 22.sp
+            )
+        }
+    }
+}
+
+/**
+ * Iconic Apple iOS Messages Tapback thought-bubble badge pinned onto the upper-outer corner
+ * of a message bubble, complete with the two signature trailing tail dots and cutout halo.
+ */
 @Composable
 fun MessageReactionBadgesRow(
     reactions: List<MessageReaction>,
@@ -137,13 +276,29 @@ fun MessageReactionBadgesRow(
 ) {
     if (reactions.isEmpty()) return
     val strings = LocalAppStrings.current
+    val surfaceHalo = MaterialTheme.colorScheme.surface
+
+    val popScale = remember { Animatable(0.65f) }
+    val reactionKey = remember(reactions) {
+        reactions.joinToString("|") { "${it.emoji}:${it.count}:${it.isFromMe}" }
+    }
+    LaunchedEffect(reactionKey) {
+        popScale.snapTo(0.72f)
+        popScale.animateTo(
+            targetValue = 1.0f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        )
+    }
 
     Row(
-        modifier = modifier,
+        modifier = modifier.scale(popScale.value),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        reactions.forEach { reaction ->
+        reactions.forEachIndexed { index, reaction ->
             val bgColor = if (reaction.isFromMe) {
                 MaterialTheme.colorScheme.primary
             } else {
@@ -154,35 +309,74 @@ fun MessageReactionBadgesRow(
             } else {
                 MaterialTheme.colorScheme.onSurface
             }
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = bgColor,
-                border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface),
-                shadowElevation = 3.dp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(onClick = onClick)
-                    .testTag("message_reaction_badge_${if (isIncoming) "in" else "out"}")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Text(
-                        text = reaction.emoji,
-                        fontSize = 14.sp
+            val showTail = (isIncoming && index == 0) || (!isIncoming && index == reactions.lastIndex)
+
+            Box(modifier = Modifier.padding(bottom = 3.dp)) {
+                // Apple Tapback two tiny trailing tail dots curving into the bubble corner
+                if (showTail) {
+                    val tailAlign = if (isIncoming) Alignment.BottomStart else Alignment.BottomEnd
+                    Box(
+                        modifier = Modifier
+                            .align(tailAlign)
+                            .offset(
+                                x = if (isIncoming) 2.dp else (-2).dp,
+                                y = 2.dp
+                            )
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(bgColor)
+                            .border(1.5.dp, surfaceHalo, CircleShape)
+                            .zIndex(1f)
                     )
-                    if (reaction.count > 1) {
+                    Box(
+                        modifier = Modifier
+                            .align(tailAlign)
+                            .offset(
+                                x = if (isIncoming) (-2).dp else 2.dp,
+                                y = 6.dp
+                            )
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(bgColor)
+                            .border(1.dp, surfaceHalo, CircleShape)
+                            .zIndex(1f)
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = bgColor,
+                    border = BorderStroke(2.dp, surfaceHalo),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onClick)
+                        .testTag("message_reaction_badge_${if (isIncoming) "in" else "out"}")
+                        .zIndex(2f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(
+                            horizontal = if (reaction.count > 1) 8.dp else 7.dp,
+                            vertical = 3.dp
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
                         Text(
-                            text = PhoneNumberUtilsExt.localizeDigits(
-                                reaction.count.toString(),
-                                strings.isPersian
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = fgColor
+                            text = reaction.emoji,
+                            fontSize = 14.sp
                         )
+                        if (reaction.count > 1) {
+                            Text(
+                                text = PhoneNumberUtilsExt.localizeDigits(
+                                    reaction.count.toString(),
+                                    strings.isPersian
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = fgColor
+                            )
+                        }
                     }
                 }
             }
@@ -190,56 +384,18 @@ fun MessageReactionBadgesRow(
     }
 }
 
+/**
+ * Full-screen Apple iOS Messages-style Tapback Spotlight Overlay.
+ * Floats the Apple Tapback Cloud Bar directly above the spotlighted message bubble
+ * and a sleek translucent iOS action menu directly below it over the blurred chat backdrop.
+ */
 @Composable
-fun QuickTapbackDialog(
+fun AppleTapbackSpotlightOverlay(
     message: SmsMessage,
+    reactions: List<MessageReaction>,
     activeMyEmoji: String?,
-    onSelectReaction: (ReactionKind) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val strings = LocalAppStrings.current
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            AppleTapbackReactionBar(
-                activeMyEmoji = activeMyEmoji,
-                onSelectReaction = onSelectReaction
-            )
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-                tonalElevation = 4.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = message.body,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = strings.reactionSmsHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun MessageTapbackAndActionsDialog(
-    message: SmsMessage,
-    activeMyEmoji: String?,
+    textScale: Float,
+    showActionsMenu: Boolean,
     isSpeakingSelected: Boolean,
     isStarred: Boolean,
     onSelectReaction: (ReactionKind) -> Unit,
@@ -251,110 +407,224 @@ fun MessageTapbackAndActionsDialog(
     onDismiss: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            AppleTapbackReactionBar(
-                activeMyEmoji = activeMyEmoji,
-                onSelectReaction = onSelectReaction
+    val isIncoming = message.isIncoming
+    val entryScale = remember { Animatable(0.88f) }
+    LaunchedEffect(message.id) {
+        entryScale.animateTo(
+            targetValue = 1.0f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
             )
+        )
+    }
 
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 6.dp,
-                shadowElevation = 6.dp,
-                modifier = Modifier.fillMaxWidth()
+    val bubbleShape = if (isIncoming) {
+        RoundedCornerShape(topStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
+    } else {
+        RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
+    }
+    val bubbleColor = if (isIncoming) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val textColor = if (isIncoming) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onPrimary
+    }
+    val baseBodyStyle = MaterialTheme.typography.bodyLarge
+    val scaledBodyStyle = remember(baseBodyStyle, textScale) {
+        baseBodyStyle.copy(
+            fontSize = baseBodyStyle.fontSize * textScale,
+            lineHeight = baseBodyStyle.lineHeight * textScale
+        )
+    }
+    val alignHorizontal = if (isIncoming) Alignment.Start else Alignment.End
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.42f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = alignHorizontal,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .scale(entryScale.value)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                // 1. Apple Tapback Cloud Bar floating directly above the message bubble
+                AppleTapbackCloudBar(
+                    activeMyEmoji = activeMyEmoji,
+                    isIncomingBubble = isIncoming,
+                    onSelectReaction = onSelectReaction
+                )
+
+                // 2. Spotlighted actual message bubble lifted from the chat
+                Box(
+                    modifier = Modifier.padding(top = if (reactions.isNotEmpty()) 6.dp else 0.dp)
                 ) {
-                    Text(
-                        text = JalaliCalendar.formatFullDateTime(message.dateMillis, strings.isPersian),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = strings.reactionSmsHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                    )
-
-                    if (!message.isIncoming && message.deliveryStatus == DeliveryStatus.FAILED) {
-                        MessageActionMenuRow(
-                            label = strings.retrySend,
-                            icon = {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            },
-                            labelColor = MaterialTheme.colorScheme.primary,
-                            onClick = onRetrySend
-                        )
+                    Surface(
+                        shape = bubbleShape,
+                        color = bubbleColor,
+                        shadowElevation = 12.dp,
+                        tonalElevation = 4.dp,
+                        modifier = Modifier
+                            .widthIn(max = 310.dp)
+                            .padding(
+                                end = if (reactions.isNotEmpty() && isIncoming) 8.dp else 0.dp,
+                                start = if (reactions.isNotEmpty() && !isIncoming) 8.dp else 0.dp
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = message.body,
+                                style = scaledBodyStyle,
+                                color = textColor,
+                                maxLines = 8,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = JalaliCalendar.formatFullDateTime(message.dateMillis, strings.isPersian),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = textColor.copy(alpha = 0.72f),
+                                modifier = Modifier.align(Alignment.End)
+                            )
+                        }
                     }
 
-                    MessageActionMenuRow(
-                        label = if (isSpeakingSelected) strings.ttsStopSpeaking else strings.ttsSpeakMessage,
-                        icon = {
-                            Icon(
-                                imageVector = if (isSpeakingSelected) Icons.Filled.Stop
-                                else Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        labelColor = MaterialTheme.colorScheme.primary,
-                        onClick = onToggleSpeak,
-                        modifier = Modifier.testTag("message_dialog_tts_action")
-                    )
+                    if (reactions.isNotEmpty()) {
+                        MessageReactionBadgesRow(
+                            reactions = reactions,
+                            isIncoming = isIncoming,
+                            onClick = {},
+                            modifier = Modifier
+                                .align(if (isIncoming) Alignment.TopEnd else Alignment.TopStart)
+                                .offset(y = (-12).dp)
+                                .zIndex(3f)
+                        )
+                    }
+                }
 
-                    MessageActionMenuRow(
-                        label = if (isStarred) strings.unstarMessage else strings.starMessage,
-                        icon = {
-                            Icon(
-                                imageVector = if (isStarred) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary
-                            )
-                        },
-                        onClick = onToggleStar,
-                        modifier = Modifier.testTag("message_dialog_star_action")
-                    )
+                // 3. Sleek iOS translucent action menu floating directly below the spotlighted bubble
+                if (showActionsMenu) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
+                        tonalElevation = 8.dp,
+                        shadowElevation = 10.dp,
+                        border = BorderStroke(
+                            width = 0.8.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier.widthIn(min = 220.dp, max = 270.dp)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (!message.isIncoming && message.deliveryStatus == DeliveryStatus.FAILED) {
+                                SpotlightActionRow(
+                                    label = strings.retrySend,
+                                    icon = {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    labelColor = MaterialTheme.colorScheme.primary,
+                                    onClick = onRetrySend
+                                )
+                                SpotlightHairlineDivider()
+                            }
 
-                    MessageActionMenuRow(
-                        label = strings.copyText,
-                        icon = {
-                            Icon(Icons.Filled.ContentCopy, contentDescription = null)
-                        },
-                        onClick = onCopy
-                    )
-
-                    MessageActionMenuRow(
-                        label = strings.deleteMessageTitle,
-                        icon = {
-                            Icon(
-                                Icons.Filled.Delete,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error
+                            SpotlightActionRow(
+                                label = strings.copyText,
+                                icon = {
+                                    Icon(
+                                        Icons.Filled.ContentCopy,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = onCopy
                             )
-                        },
-                        labelColor = MaterialTheme.colorScheme.error,
-                        onClick = onDelete
-                    )
+                            SpotlightHairlineDivider()
+
+                            SpotlightActionRow(
+                                label = if (isSpeakingSelected) strings.ttsStopSpeaking else strings.ttsSpeakMessage,
+                                icon = {
+                                    Icon(
+                                        imageVector = if (isSpeakingSelected) Icons.Filled.Stop
+                                        else Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                labelColor = MaterialTheme.colorScheme.primary,
+                                onClick = onToggleSpeak,
+                                modifier = Modifier.testTag("message_dialog_tts_action")
+                            )
+                            SpotlightHairlineDivider()
+
+                            SpotlightActionRow(
+                                label = if (isStarred) strings.unstarMessage else strings.starMessage,
+                                icon = {
+                                    Icon(
+                                        imageVector = if (isStarred) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = onToggleStar,
+                                modifier = Modifier.testTag("message_dialog_star_action")
+                            )
+                            SpotlightHairlineDivider()
+
+                            SpotlightActionRow(
+                                label = strings.deleteMessageTitle,
+                                icon = {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                labelColor = MaterialTheme.colorScheme.error,
+                                onClick = onDelete
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -362,27 +632,35 @@ fun MessageTapbackAndActionsDialog(
 }
 
 @Composable
-private fun MessageActionMenuRow(
+private fun SpotlightHairlineDivider() {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    )
+}
+
+@Composable
+private fun SpotlightActionRow(
     label: String,
     icon: @Composable () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    labelColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface
+    labelColor: Color = MaterialTheme.colorScheme.onSurface
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        icon()
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
             color = labelColor
         )
+        icon()
     }
 }
