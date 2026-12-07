@@ -80,3 +80,45 @@ interface StarredMessageDao {
     @Query("DELETE FROM starred_messages WHERE messageId = :messageId")
     suspend fun deleteByMessageId(messageId: Long)
 }
+
+@Dao
+interface CategoryRuleDao {
+    @Query("SELECT * FROM category_rules ORDER BY sortOrder ASC, id ASC")
+    fun observeAll(): Flow<List<CategoryRuleEntity>>
+
+    @Query("SELECT * FROM category_rules ORDER BY sortOrder ASC, id ASC")
+    suspend fun getAllSync(): List<CategoryRuleEntity>
+
+    @Query("SELECT * FROM category_rules WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): CategoryRuleEntity?
+
+    @Query("SELECT COUNT(*) FROM category_rules")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: CategoryRuleEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(entities: List<CategoryRuleEntity>)
+
+    @Query("DELETE FROM category_rules WHERE id = :id AND isBuiltIn = 0")
+    suspend fun deleteCustomById(id: String)
+}
+
+@Dao
+interface BlockedRuleDao {
+    @Query("SELECT * FROM blocked_rules ORDER BY createdAtMillis DESC, id DESC")
+    fun observeAll(): Flow<List<BlockedRuleEntity>>
+
+    @Query("SELECT * FROM blocked_rules")
+    suspend fun getAllSync(): List<BlockedRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: BlockedRuleEntity): Long
+
+    @Query("DELETE FROM blocked_rules WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM blocked_rules WHERE isKeyword = 0 AND value = :value")
+    suspend fun deleteBySenderValue(value: String)
+}

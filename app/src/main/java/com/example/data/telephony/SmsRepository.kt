@@ -2,12 +2,17 @@ package com.example.data.telephony
 
 import android.content.Context
 import com.example.data.local.AvaSmsDatabase
+import com.example.data.local.BlockedRuleEntity
 import com.example.data.local.QuickTemplateEntity
 import com.example.data.local.ScheduledSmsEntity
 import com.example.data.local.StarredMessageEntity
 import com.example.data.local.ThreadMetadataEntity
+import com.example.model.BankFinanceSummary
+import com.example.model.BlockedRuleItem
 import com.example.model.ConversationThread
+import com.example.model.CustomCategoryRule
 import com.example.model.DeviceContact
+import com.example.model.ExpiredOtpMessage
 import com.example.model.QuickTemplateItem
 import com.example.model.ScheduledSmsItem
 import com.example.model.ScheduledSmsStatus
@@ -18,6 +23,9 @@ import com.example.model.StarredMessageItem
 import com.example.sms.ScheduledSmsScheduler
 import com.example.sms.SmsNotificationHelper
 import com.example.sms.SmsSender
+import com.example.util.OfflineSmsAnalyzer
+import com.example.util.OfflineSmsAnalyzer.toDomain
+import com.example.util.OfflineSmsAnalyzer.toEntity
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.SmsClassifier
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +47,8 @@ class SmsRepository(private val context: Context) {
     private val scheduledDao = database.scheduledSmsDao()
     private val quickTemplateDao = database.quickTemplateDao()
     private val starredMessageDao = database.starredMessageDao()
+    private val categoryRuleDao = database.categoryRuleDao()
+    private val blockedRuleDao = database.blockedRuleDao()
     private val telephonyDataSource = TelephonySmsDataSource(context)
 
     private val contactsCache = MutableStateFlow<List<DeviceContact>>(emptyList())
@@ -96,12 +106,28 @@ class SmsRepository(private val context: Context) {
 
     val starredMessageIdsFlow: Flow<Set<Long>> = starredMessageDao.observeStarredIds().map { it.toSet() }
 
+    val categoryRulesFlow: Flow<List<CustomCategoryRule>> = categoryRuleDao.observeAll().map { list ->
+        val effective = if (list.isEmpty()) OfflineSmsAnalyzer.defaultBuiltInRuleEntities() else list
+        effective.map { it.toDomain() }
+    }
+
+    val blockedRulesFlow: Flow<List<BlockedRuleItem>> = blockedRuleDao.observeAll().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    private val threadRulesPairFlow = combine(
+        categoryRulesFlow,
+        blockedRulesFlow
+    ) { rules, blocked -> rules to blocked }
+
     val conversationsFlow: Flow<List<ConversationThread>> = combine(
         rawThreadsFlow,
         contactsByKeyCache,
         metadataDao.observeAllMetadata(),
-        scheduledSmsFlow
-    ) { rawThreads, contactByMatchKey, metadataList, scheduledList ->
+        scheduledSmsFlow,
+        threadRulesPairFlow
+    ) { rawThreads, contactByMatchKey, metadataList, scheduledList, rulesPair ->
+        val (categoryRules, blockedRules) = rulesPair
         val metaByKey = metadataList.associateBy { it.threadKey }
         val pendingScheduledKeys = scheduledList
             .filter { it.status == ScheduledSmsStatus.PENDING }
@@ -122,6 +148,21 @@ class SmsRepository(private val context: Context) {
             val manualCat = meta?.manualCategory?.let { name ->
                 runCatching { SmsCategory.valueOf(name) }.getOrNull()
             }
+            val matchedRule = OfflineSmsAnalyzer.matchCategoryRule(
+                address = raw.address,
+                body = raw.snippet,
+                hasContactMatch = matchedContact != null,
+                manualCustomCategoryId = meta?.manualCustomCategoryId,
+                manualBuiltInCategory = manualCat,
+                rules = categoryRules
+            )
+            val resolvedCustomCatId = matchedRule?.id?.takeIf { !matchedRule.isBuiltIn }
+            val resolvedBuiltInCat = if (matchedRule?.isBuiltIn == true) {
+                runCatching { SmsCategory.valueOf(matchedRule.id) }.getOrNull()
+            } else {
+                null
+            }
+            val blocked = OfflineSmsAnalyzer.isBlocked(raw.address, raw.snippet, blockedRules)
 
             ConversationThread(
                 threadId = raw.threadId,
@@ -133,14 +174,16 @@ class SmsRepository(private val context: Context) {
                 dateMillis = raw.dateMillis,
                 unreadCount = raw.unreadCount,
                 messageCount = raw.messageCount,
-                autoCategory = autoCat,
+                autoCategory = resolvedBuiltInCat ?: autoCat,
                 manualCategory = manualCat,
                 isPinned = meta?.isPinned == true,
                 pinnedAtMillis = meta?.pinnedAtMillis ?: 0L,
                 isArchived = meta?.isArchived == true,
                 lastSubscriptionId = raw.lastSubscriptionId,
                 hasPendingScheduled = matchKey in pendingScheduledKeys,
-                draftText = meta?.draftText.orEmpty()
+                draftText = meta?.draftText.orEmpty(),
+                customCategoryId = resolvedCustomCatId,
+                isBlocked = blocked
             )
         }.sortedWith(
             compareByDescending<ConversationThread> { it.isPinned }
@@ -226,7 +269,8 @@ class SmsRepository(private val context: Context) {
                 isArchived = existing?.isArchived ?: thread.isArchived,
                 manualCategory = existing?.manualCategory,
                 draftText = existing?.draftText ?: thread.draftText,
-                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L
+                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L,
+                manualCustomCategoryId = existing?.manualCustomCategoryId
             )
         )
     }
@@ -243,7 +287,8 @@ class SmsRepository(private val context: Context) {
                 isArchived = archived,
                 manualCategory = existing?.manualCategory,
                 draftText = existing?.draftText ?: thread.draftText,
-                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L
+                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L,
+                manualCustomCategoryId = existing?.manualCustomCategoryId
             )
         )
     }
@@ -260,9 +305,99 @@ class SmsRepository(private val context: Context) {
                 isArchived = existing?.isArchived ?: thread.isArchived,
                 manualCategory = category?.takeIf { it != SmsCategory.ALL }?.name,
                 draftText = existing?.draftText ?: thread.draftText,
-                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L
+                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L,
+                manualCustomCategoryId = null
             )
         )
+    }
+
+    suspend fun setManualCustomCategory(thread: ConversationThread, customCategoryId: String?) {
+        val key = threadKey(thread.address, thread.threadId)
+        val existing = metadataDao.getByKey(key)
+        metadataDao.upsert(
+            ThreadMetadataEntity(
+                threadKey = key,
+                threadId = thread.threadId,
+                isPinned = existing?.isPinned ?: thread.isPinned,
+                pinnedAtMillis = existing?.pinnedAtMillis ?: thread.pinnedAtMillis,
+                isArchived = existing?.isArchived ?: thread.isArchived,
+                manualCategory = if (customCategoryId != null) null else existing?.manualCategory,
+                draftText = existing?.draftText ?: thread.draftText,
+                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L,
+                manualCustomCategoryId = customCategoryId
+            )
+        )
+    }
+
+    suspend fun ensureDefaultCategoryRulesSeeded() {
+        categoryRuleDao.insertAllIgnore(OfflineSmsAnalyzer.defaultBuiltInRuleEntities())
+    }
+
+    suspend fun saveCategoryRule(rule: CustomCategoryRule) {
+        categoryRuleDao.upsert(rule.toEntity())
+    }
+
+    suspend fun deleteCustomCategoryRule(id: String) {
+        categoryRuleDao.deleteCustomById(id)
+    }
+
+    suspend fun addBlockedRule(value: String, isKeyword: Boolean) {
+        val clean = value.trim()
+        if (clean.isEmpty()) return
+        blockedRuleDao.insert(
+            BlockedRuleEntity(
+                value = clean,
+                isKeyword = isKeyword,
+                createdAtMillis = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun removeBlockedRule(id: Long) {
+        blockedRuleDao.deleteById(id)
+    }
+
+    suspend fun toggleBlockSender(address: String): Boolean {
+        val clean = address.trim()
+        if (clean.isEmpty()) return false
+        val existing = blockedRuleDao.getAllSync()
+        val addrKey = PhoneNumberUtilsExt.matchKey(clean)
+        val matched = existing.firstOrNull { !it.isKeyword && (it.value == clean || (addrKey.length >= 6 && PhoneNumberUtilsExt.matchKey(it.value) == addrKey)) }
+        return if (matched != null) {
+            blockedRuleDao.deleteById(matched.id)
+            false
+        } else {
+            blockedRuleDao.insert(
+                BlockedRuleEntity(
+                    value = clean,
+                    isKeyword = false,
+                    createdAtMillis = System.currentTimeMillis()
+                )
+            )
+            true
+        }
+    }
+
+    suspend fun scanExpiredOtps(olderThanHours: Int): List<ExpiredOtpMessage> = withContext(Dispatchers.Default) {
+        val messages = telephonyDataSource.loadRecentInboxMessagesForAnalysis(maxCount = 900)
+        OfflineSmsAnalyzer.findExpiredOtps(
+            messages = messages,
+            contactsByKey = contactsByKeyCache.value,
+            olderThanHours = olderThanHours
+        )
+    }
+
+    suspend fun deleteExpiredOtps(messageIds: List<Long>): Int {
+        val deleted = telephonyDataSource.deleteMessagesBatch(messageIds)
+        if (deleted > 0) {
+            refreshThreadsOnly()
+        }
+        return deleted
+    }
+
+    suspend fun loadBankFinanceSummary(daysBack: Int): BankFinanceSummary = withContext(Dispatchers.Default) {
+        val messages = telephonyDataSource.loadRecentInboxMessagesForAnalysis(maxCount = 900)
+        OfflineSmsAnalyzer.buildBankFinanceSummary(messages = messages, daysBack = daysBack)
     }
 
     suspend fun saveDraft(address: String, threadId: Long, draftText: String) {
@@ -280,7 +415,8 @@ class SmsRepository(private val context: Context) {
                 isArchived = existing?.isArchived ?: false,
                 manualCategory = existing?.manualCategory,
                 draftText = normalizedDraft,
-                draftUpdatedAtMillis = if (normalizedDraft.isNotEmpty()) System.currentTimeMillis() else 0L
+                draftUpdatedAtMillis = if (normalizedDraft.isNotEmpty()) System.currentTimeMillis() else 0L,
+                manualCustomCategoryId = existing?.manualCustomCategoryId
             )
         )
     }

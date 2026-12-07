@@ -57,6 +57,18 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 }
 
                 val dataSource = TelephonySmsDataSource(context)
+                val db = AvaSmsDatabase.getInstance(context)
+                val blockedRules = db.blockedRuleDao().getAllSync().map {
+                    com.example.util.OfflineSmsAnalyzer.run { it.toDomain() }
+                }
+                val categoryRules = db.categoryRuleDao().getAllSync().map {
+                    com.example.util.OfflineSmsAnalyzer.run { it.toDomain() }
+                }.ifEmpty {
+                    com.example.util.OfflineSmsAnalyzer.defaultBuiltInRuleEntities().map {
+                        com.example.util.OfflineSmsAnalyzer.run { it.toDomain() }
+                    }
+                }
+
                 grouped.forEach { (sender, bodyBuilder) ->
                     val fullBody = bodyBuilder.toString()
                     val (_, threadId) = dataSource.insertIncomingSmsSync(
@@ -66,13 +78,63 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         subscriptionId = subId
                     )
                     val displayName = dataSource.lookupContactNameSync(sender)
+                    val hasContactMatch = displayName != sender
+
+                    // 1. Offline Spam & Blocked Sender enforcement
+                    if (com.example.util.OfflineSmsAnalyzer.isBlocked(sender, fullBody, blockedRules)) {
+                        if (threadId > 0L) {
+                            dataSource.markThreadAsRead(threadId)
+                        }
+                        return@forEach
+                    }
+
+                    // 2. Per-category custom rules (Alarm / Vibrate / Silent / Mute / Auto-Read / Auto-Archive)
+                    val threadKey = com.example.util.PhoneNumberUtilsExt.matchKey(sender)
+                        .ifBlank { threadId.toString() }
+                    val existingMeta = db.threadMetadataDao().getByKey(threadKey)
+                    val manualBuiltIn = existingMeta?.manualCategory?.let { name ->
+                        runCatching { com.example.model.SmsCategory.valueOf(name) }.getOrNull()
+                    }
+                    val matchedRule = com.example.util.OfflineSmsAnalyzer.matchCategoryRule(
+                        address = sender,
+                        body = fullBody,
+                        hasContactMatch = hasContactMatch,
+                        manualCustomCategoryId = existingMeta?.manualCustomCategoryId,
+                        manualBuiltInCategory = manualBuiltIn,
+                        rules = categoryRules
+                    )
+
+                    if (matchedRule?.autoMarkRead == true && threadId > 0L) {
+                        dataSource.markThreadAsRead(threadId)
+                    }
+                    if (matchedRule?.autoArchive == true) {
+                        db.threadMetadataDao().upsert(
+                            com.example.data.local.ThreadMetadataEntity(
+                                threadKey = threadKey,
+                                threadId = threadId,
+                                isPinned = false,
+                                pinnedAtMillis = 0L,
+                                isArchived = true,
+                                manualCategory = existingMeta?.manualCategory,
+                                draftText = existingMeta?.draftText.orEmpty(),
+                                draftUpdatedAtMillis = existingMeta?.draftUpdatedAtMillis ?: 0L,
+                                manualCustomCategoryId = existingMeta?.manualCustomCategoryId
+                            )
+                        )
+                    }
+
+                    val alertMode = matchedRule?.alertMode ?: com.example.model.CategoryAlertMode.NORMAL
+                    val customCategoryLabel = matchedRule?.name?.takeIf { it.isNotBlank() }
+
                     SmsNotificationHelper.showIncomingSmsNotification(
                         context = context,
                         senderName = displayName,
                         address = sender,
                         body = fullBody,
                         threadId = threadId,
-                        subscriptionId = subId
+                        subscriptionId = subId,
+                        alertMode = alertMode,
+                        categoryLabel = customCategoryLabel
                     )
                 }
             } finally {

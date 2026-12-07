@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -14,11 +16,15 @@ import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.model.CategoryAlertMode
 import com.example.util.SmsClassifier
 
 object SmsNotificationHelper {
 
     const val CHANNEL_MESSAGES = "ava_sms_messages"
+    const val CHANNEL_URGENT_ALARM = "ava_sms_urgent_alarm"
+    const val CHANNEL_VIBRATE_ONLY = "ava_sms_vibrate_only"
+    const val CHANNEL_SILENT = "ava_sms_silent"
     const val CHANNEL_SCHEDULED = "ava_sms_scheduled"
 
     const val KEY_DIRECT_REPLY = "key_direct_reply_text"
@@ -32,6 +38,8 @@ object SmsNotificationHelper {
     const val EXTRA_OTP_CODE = "extra_otp_code"
     const val EXTRA_SUB_ID = "extra_sub_id"
 
+    private val ALARM_VIBRATION_PATTERN = longArrayOf(0L, 450L, 180L, 450L, 180L, 650L)
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -43,6 +51,47 @@ object SmsNotificationHelper {
                 description = context.getString(R.string.notification_channel_messages_desc)
                 enableVibration(true)
             }
+
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val alarmAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val urgentAlarmChannel = NotificationChannel(
+                CHANNEL_URGENT_ALARM,
+                "Urgent Category Alarms / آلارم دسته‌های مهم",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "High-priority alarm sound and vibration for custom SMS categories"
+                setSound(alarmUri, alarmAttrs)
+                enableVibration(true)
+                vibrationPattern = ALARM_VIBRATION_PATTERN
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            }
+
+            val vibrateChannel = NotificationChannel(
+                CHANNEL_VIBRATE_ONLY,
+                "Vibrate-Only Messages / فقط لرزش",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Vibration-only incoming SMS alerts"
+                setSound(null, null)
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 280L, 120L, 280L)
+            }
+
+            val silentChannel = NotificationChannel(
+                CHANNEL_SILENT,
+                "Silent Categories / دسته‌های بی‌صدا",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Silent incoming SMS notifications without sound or pop-up"
+                setSound(null, null)
+                enableVibration(false)
+            }
+
             val scheduledChannel = NotificationChannel(
                 CHANNEL_SCHEDULED,
                 context.getString(R.string.notification_channel_scheduled_name),
@@ -50,7 +99,11 @@ object SmsNotificationHelper {
             ).apply {
                 description = context.getString(R.string.notification_channel_scheduled_desc)
             }
+
             manager.createNotificationChannel(msgChannel)
+            manager.createNotificationChannel(urgentAlarmChannel)
+            manager.createNotificationChannel(vibrateChannel)
+            manager.createNotificationChannel(silentChannel)
             manager.createNotificationChannel(scheduledChannel)
         }
     }
@@ -61,8 +114,12 @@ object SmsNotificationHelper {
         address: String,
         body: String,
         threadId: Long,
-        subscriptionId: Int
+        subscriptionId: Int,
+        alertMode: CategoryAlertMode = CategoryAlertMode.NORMAL,
+        categoryLabel: String? = null
     ) {
+        if (alertMode == CategoryAlertMode.MUTE) return
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -73,6 +130,13 @@ object SmsNotificationHelper {
 
         ensureChannels(context)
         val notificationId = if (threadId > 0L) threadId.toInt() else address.hashCode()
+
+        val channelId = when (alertMode) {
+            CategoryAlertMode.ALARM -> CHANNEL_URGENT_ALARM
+            CategoryAlertMode.VIBRATE_ONLY -> CHANNEL_VIBRATE_ONLY
+            CategoryAlertMode.SILENT -> CHANNEL_SILENT
+            CategoryAlertMode.NORMAL, CategoryAlertMode.MUTE -> CHANNEL_MESSAGES
+        }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -125,17 +189,53 @@ object SmsNotificationHelper {
             replyPendingIntent
         ).addRemoteInput(remoteInput).build()
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+        val titleBase = senderName.ifBlank { address }
+        val formattedTitle = if (!categoryLabel.isNullOrBlank() && alertMode == CategoryAlertMode.ALARM) {
+            "🔔 $titleBase • $categoryLabel"
+        } else if (!categoryLabel.isNullOrBlank()) {
+            "$titleBase • $categoryLabel"
+        } else {
+            titleBase
+        }
+
+        val priority = when (alertMode) {
+            CategoryAlertMode.ALARM -> NotificationCompat.PRIORITY_MAX
+            CategoryAlertMode.NORMAL -> NotificationCompat.PRIORITY_HIGH
+            CategoryAlertMode.VIBRATE_ONLY -> NotificationCompat.PRIORITY_DEFAULT
+            CategoryAlertMode.SILENT, CategoryAlertMode.MUTE -> NotificationCompat.PRIORITY_LOW
+        }
+
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(senderName.ifBlank { address })
+            .setContentTitle(formattedTitle)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(priority)
+            .setCategory(
+                if (alertMode == CategoryAlertMode.ALARM) NotificationCompat.CATEGORY_ALARM
+                else NotificationCompat.CATEGORY_MESSAGE
+            )
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
             .addAction(replyAction)
             .addAction(android.R.drawable.ic_menu_view, "Mark read", markReadPendingIntent)
+
+        when (alertMode) {
+            CategoryAlertMode.ALARM -> {
+                val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                if (alarmUri != null) builder.setSound(alarmUri)
+                builder.setVibrate(ALARM_VIBRATION_PATTERN)
+            }
+            CategoryAlertMode.VIBRATE_ONLY -> {
+                builder.setSound(null)
+                builder.setVibrate(longArrayOf(0L, 280L, 120L, 280L))
+            }
+            CategoryAlertMode.SILENT -> {
+                builder.setSilent(true)
+            }
+            CategoryAlertMode.NORMAL, CategoryAlertMode.MUTE -> Unit
+        }
 
         val otpCode = SmsClassifier.extractOtp(body)
         if (otpCode != null) {

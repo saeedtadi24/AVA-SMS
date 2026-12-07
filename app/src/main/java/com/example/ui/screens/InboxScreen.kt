@@ -20,25 +20,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Drafts
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MarkChatRead
+import androidx.compose.material.icons.filled.MarkChatUnread
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -46,6 +53,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -61,11 +70,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -73,7 +85,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.example.model.CategoryAlertMode
 import com.example.model.ConversationThread
+import com.example.model.CustomCategoryRule
+import com.example.model.InboxSearchFilter
 import com.example.model.SimInfo
 import com.example.model.SmsCategory
 import com.example.ui.components.CategoryBadge
@@ -82,10 +97,14 @@ import com.example.ui.components.DefaultSmsPromptBanner
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.PermissionOnboardingCard
 import com.example.ui.components.SimPillBadge
+import com.example.ui.components.categoryAccentColor
+import com.example.ui.components.categoryRuleIcon
+import com.example.ui.components.resolveCategoryRuleLabel
 import com.example.util.JalaliCalendar
 import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.SmsReactionParser
+import com.example.util.smartFeatureStrings
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,12 +121,22 @@ fun InboxScreen(
     selectedThreadIds: Set<Long>,
     activeThreadId: Long? = null,
     showFab: Boolean = true,
-    onCategorySelected: (SmsCategory) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    categoryRules: List<CustomCategoryRule> = emptyList(),
+    selectedCategoryKey: String = selectedCategory.name,
+    unreadCountsByKey: Map<String, Int> = emptyMap(),
+    activeSearchFilters: Set<InboxSearchFilter> = emptySet(),
+    onCategorySelected: (SmsCategory) -> Unit = {},
+    onCategoryKeySelected: (String) -> Unit = { key ->
+        runCatching { SmsCategory.valueOf(key) }.getOrNull()?.let(onCategorySelected)
+    },
     onSearchQueryChange: (String) -> Unit,
+    onToggleSearchFilter: (InboxSearchFilter) -> Unit = {},
+    onClearSearchFilters: () -> Unit = {},
     onThreadClick: (ConversationThread) -> Unit,
     onThreadLongClick: (ConversationThread) -> Unit,
     onSwipeArchive: (ConversationThread) -> Unit,
-    onSwipeMarkRead: (ConversationThread) -> Unit,
+    onSwipeDelete: (ConversationThread) -> Unit = {},
     onNewMessageClick: () -> Unit,
     onSetDefaultSmsClick: () -> Unit,
     onGrantPermissionsClick: () -> Unit,
@@ -117,13 +146,19 @@ fun InboxScreen(
     onBatchMarkRead: () -> Unit,
     onBatchDelete: () -> Unit,
     onOpenStarred: () -> Unit = {},
+    onOpenOfflineTools: () -> Unit = onOpenStarred,
+    onOpenCategoryManager: () -> Unit = {},
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingSwipeDeleteThread by remember { mutableStateOf<ConversationThread?>(null) }
     val inSelectionMode = selectedThreadIds.isNotEmpty()
     val simsById = remember(activeSims) { activeSims.associateBy { it.subscriptionId } }
+    val rulesById = remember(categoryRules) { categoryRules.associateBy { it.id } }
+    val totalUnreadCount = unreadCountsByKey[SmsCategory.ALL.name] ?: unreadCounts[SmsCategory.ALL] ?: 0
 
     Scaffold(
         modifier = modifier,
@@ -189,7 +224,7 @@ fun InboxScreen(
                             Icon(Icons.Filled.Archive, contentDescription = strings.archive)
                         }
                         IconButton(
-                            onClick = { showDeleteConfirm = true },
+                            onClick = { showBatchDeleteConfirm = true },
                             modifier = Modifier.testTag("batch_delete_button")
                         ) {
                             Icon(Icons.Filled.Delete, contentDescription = strings.delete)
@@ -199,9 +234,8 @@ fun InboxScreen(
             } else {
                 InboxSearchHeader(
                     searchQuery = searchQuery,
-                    starredCount = starredCount,
                     onSearchQueryChange = onSearchQueryChange,
-                    onOpenStarred = onOpenStarred,
+                    onOpenOfflineTools = onOpenOfflineTools,
                     onOpenSettings = onOpenSettings
                 )
             }
@@ -212,14 +246,26 @@ fun InboxScreen(
                     modifier = Modifier.weight(1f)
                 )
             } else {
-                // Smart Category Filter Bar
+                // Quick Search Filter Tags (Unread, OTP, Pinned, Drafts)
+                SearchFilterTagsRow(
+                    activeFilters = activeSearchFilters,
+                    totalUnreadCount = totalUnreadCount,
+                    onToggleFilter = onToggleSearchFilter,
+                    onClearFilters = onClearSearchFilters
+                )
+
+                // Customizable Category Quick-Access Bar
                 CategoryFilterRow(
-                    selectedCategory = selectedCategory,
-                    unreadCounts = unreadCounts,
-                    onCategorySelected = onCategorySelected
+                    selectedCategoryKey = selectedCategoryKey,
+                    categoryRules = categoryRules,
+                    unreadCountsByKey = unreadCountsByKey,
+                    fallbackUnreadCounts = unreadCounts,
+                    onCategoryKeySelected = onCategoryKeySelected,
+                    onOpenCategoryManager = onOpenCategoryManager
                 )
 
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("inbox_thread_list"),
@@ -235,19 +281,23 @@ fun InboxScreen(
                     }
 
                     if (threads.isEmpty()) {
-                        if (isInitialLoading && searchQuery.isBlank() && selectedCategory == SmsCategory.ALL) {
+                        if (isInitialLoading &&
+                            searchQuery.isBlank() &&
+                            selectedCategoryKey == SmsCategory.ALL.name &&
+                            activeSearchFilters.isEmpty()
+                        ) {
                             items(7, key = { "skeleton_$it" }) {
                                 InboxSkeletonRow()
                             }
                         } else {
                             item(key = "empty_state") {
-                                if (searchQuery.isNotBlank()) {
+                                if (searchQuery.isNotBlank() || activeSearchFilters.isNotEmpty()) {
                                     EmptyStateView(
                                         title = strings.noSearchResults,
-                                        subtitle = searchQuery,
+                                        subtitle = searchQuery.ifBlank { fStrings.clearFilters },
                                         icon = Icons.Filled.Search
                                     )
-                                } else if (selectedCategory != SmsCategory.ALL) {
+                                } else if (selectedCategoryKey != SmsCategory.ALL.name) {
                                     EmptyStateView(
                                         title = strings.emptyCategoryTitle,
                                         subtitle = strings.emptyCategorySubtitle,
@@ -274,12 +324,13 @@ fun InboxScreen(
                                 SwipeableConversationRow(
                                     thread = thread,
                                     simInfo = if (activeSims.size > 1) simsById[thread.lastSubscriptionId] else null,
+                                    customRule = thread.customCategoryId?.let { rulesById[it] },
                                     isSelected = thread.threadId in selectedThreadIds,
                                     isActivePane = thread.threadId == activeThreadId,
                                     onClick = { onThreadClick(thread) },
                                     onLongClick = { onThreadLongClick(thread) },
                                     onSwipeArchive = { onSwipeArchive(thread) },
-                                    onSwipeMarkRead = { onSwipeMarkRead(thread) }
+                                    onSwipeDelete = { pendingSwipeDeleteThread = thread }
                                 )
                             }
                             if (regular.isNotEmpty()) {
@@ -293,12 +344,13 @@ fun InboxScreen(
                             SwipeableConversationRow(
                                 thread = thread,
                                 simInfo = if (activeSims.size > 1) simsById[thread.lastSubscriptionId] else null,
+                                customRule = thread.customCategoryId?.let { rulesById[it] },
                                 isSelected = thread.threadId in selectedThreadIds,
                                 isActivePane = thread.threadId == activeThreadId,
                                 onClick = { onThreadClick(thread) },
                                 onLongClick = { onThreadLongClick(thread) },
                                 onSwipeArchive = { onSwipeArchive(thread) },
-                                onSwipeMarkRead = { onSwipeMarkRead(thread) }
+                                onSwipeDelete = { pendingSwipeDeleteThread = thread }
                             )
                         }
                     }
@@ -307,15 +359,15 @@ fun InboxScreen(
         }
     }
 
-    if (showDeleteConfirm) {
+    if (showBatchDeleteConfirm) {
         AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
+            onDismissRequest = { showBatchDeleteConfirm = false },
             title = { Text(strings.deleteThreadTitle) },
             text = { Text(strings.deleteThreadMessage) },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        showDeleteConfirm = false
+                        showBatchDeleteConfirm = false
                         onBatchDelete()
                     },
                     modifier = Modifier.testTag("confirm_batch_delete_button")
@@ -324,7 +376,31 @@ fun InboxScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    pendingSwipeDeleteThread?.let { threadToDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingSwipeDeleteThread = null },
+            title = { Text(strings.deleteThreadTitle) },
+            text = { Text("${threadToDelete.displayName}\n${strings.deleteThreadMessage}") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingSwipeDeleteThread = null
+                        onSwipeDelete(threadToDelete)
+                    },
+                    modifier = Modifier.testTag("confirm_swipe_delete_button")
+                ) {
+                    Text(strings.delete, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSwipeDeleteThread = null }) {
                     Text(strings.cancel)
                 }
             }
@@ -335,31 +411,31 @@ fun InboxScreen(
 @Composable
 private fun InboxSearchHeader(
     searchQuery: String,
-    starredCount: Int,
     onSearchQueryChange: (String) -> Unit,
-    onOpenStarred: () -> Unit,
+    onOpenOfflineTools: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Surface(
             modifier = Modifier
                 .weight(1f)
-                .height(52.dp),
-            shape = RoundedCornerShape(28.dp),
+                .height(50.dp),
+            shape = RoundedCornerShape(26.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 1.dp
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -367,7 +443,7 @@ private fun InboxSearchHeader(
                     imageVector = Icons.Filled.Search,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(21.dp)
                 )
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (searchQuery.isEmpty()) {
@@ -396,7 +472,7 @@ private fun InboxSearchHeader(
                     IconButton(
                         onClick = { onSearchQueryChange("") },
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .testTag("clear_search_button")
                     ) {
                         Icon(
@@ -412,19 +488,17 @@ private fun InboxSearchHeader(
 
         Surface(
             shape = CircleShape,
-            color = if (starredCount > 0) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f)
-            else MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f),
             modifier = Modifier.size(48.dp)
         ) {
             IconButton(
-                onClick = onOpenStarred,
-                modifier = Modifier.testTag("inbox_starred_shortcut")
+                onClick = onOpenOfflineTools,
+                modifier = Modifier.testTag("inbox_offline_tools_shortcut")
             ) {
                 Icon(
-                    imageVector = if (starredCount > 0) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                    contentDescription = strings.starredMessagesTitle,
-                    tint = if (starredCount > 0) MaterialTheme.colorScheme.tertiary
-                    else MaterialTheme.colorScheme.onSurfaceVariant
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = fStrings.offlineToolsTitle,
+                    tint = MaterialTheme.colorScheme.primary
                 )
             }
         }
@@ -449,67 +523,262 @@ private fun InboxSearchHeader(
 }
 
 @Composable
-private fun CategoryFilterRow(
-    selectedCategory: SmsCategory,
-    unreadCounts: Map<SmsCategory, Int>,
-    onCategorySelected: (SmsCategory) -> Unit
+private fun SearchFilterTagsRow(
+    activeFilters: Set<InboxSearchFilter>,
+    totalUnreadCount: Int,
+    onToggleFilter: (InboxSearchFilter) -> Unit,
+    onClearFilters: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val categories = SmsCategory.entries
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
+
+    val tags = remember(fStrings) {
+        listOf(
+            Triple(InboxSearchFilter.UNREAD, fStrings.filterUnread, Icons.Filled.MarkChatUnread),
+            Triple(InboxSearchFilter.OTP, fStrings.filterOtp, Icons.Filled.Key),
+            Triple(InboxSearchFilter.PINNED, fStrings.filterPinned, Icons.Filled.PushPin),
+            Triple(InboxSearchFilter.HAS_DRAFT, fStrings.filterDraft, Icons.Filled.Drafts)
+        )
+    }
+
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(tags, key = { it.first.name }) { (filter, label, icon) ->
+            val selected = filter in activeFilters
+            val unreadLabelSuffix = if (filter == InboxSearchFilter.UNREAD && totalUnreadCount > 0) {
+                " (${PhoneNumberUtilsExt.localizeDigits(if (totalUnreadCount > 99) "99+" else totalUnreadCount.toString(), strings.isPersian)})"
+            } else {
+                ""
+            }
+            InputChip(
+                selected = selected,
+                onClick = { onToggleFilter(filter) },
+                modifier = Modifier.testTag("search_filter_tag_${filter.name.lowercase()}"),
+                shape = RoundedCornerShape(12.dp),
+                colors = InputChipDefaults.inputChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                ),
+                leadingIcon = {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "$label$unreadLabelSuffix",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            )
+        }
+
+        if (activeFilters.isNotEmpty()) {
+            item(key = "clear_search_filters") {
+                InputChip(
+                    selected = false,
+                    onClick = onClearFilters,
+                    modifier = Modifier.testTag("clear_search_filters_chip"),
+                    shape = RoundedCornerShape(12.dp),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = fStrings.clearFilters,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryFilterRow(
+    selectedCategoryKey: String,
+    categoryRules: List<CustomCategoryRule>,
+    unreadCountsByKey: Map<String, Int>,
+    fallbackUnreadCounts: Map<SmsCategory, Int>,
+    onCategoryKeySelected: (String) -> Unit,
+    onOpenCategoryManager: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
+    val visibleRules = remember(categoryRules) {
+        categoryRules.filter { it.showInQuickBar }.sortedBy { it.sortOrder }
+    }
 
     LazyRow(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(categories, key = { it.name }) { category ->
-            val unread = unreadCounts[category] ?: 0
-            val isSelected = selectedCategory == category
+        // "All" tab
+        item(key = SmsCategory.ALL.name) {
+            val allUnread = unreadCountsByKey[SmsCategory.ALL.name] ?: fallbackUnreadCounts[SmsCategory.ALL] ?: 0
+            val isSelected = selectedCategoryKey == SmsCategory.ALL.name
+            CategoryTabChip(
+                label = strings.categoryLabel(SmsCategory.ALL),
+                unread = allUnread,
+                isSelected = isSelected,
+                alertMode = CategoryAlertMode.NORMAL,
+                iconKey = null,
+                isPersian = strings.isPersian,
+                testTag = "category_chip_all",
+                onClick = { onCategoryKeySelected(SmsCategory.ALL.name) }
+            )
+        }
+
+        if (visibleRules.isNotEmpty()) {
+            items(visibleRules, key = { it.id }) { rule ->
+                val unread = unreadCountsByKey[rule.id] ?: 0
+                val isSelected = selectedCategoryKey == rule.id
+                CategoryTabChip(
+                    label = resolveCategoryRuleLabel(rule, strings),
+                    unread = unread,
+                    isSelected = isSelected,
+                    alertMode = rule.alertMode,
+                    iconKey = if (!rule.isBuiltIn) rule.iconKey else null,
+                    isPersian = strings.isPersian,
+                    testTag = "category_chip_${rule.id.lowercase()}",
+                    onClick = { onCategoryKeySelected(rule.id) }
+                )
+            }
+        } else {
+            items(SmsCategory.entries.filter { it != SmsCategory.ALL }, key = { it.name }) { category ->
+                val unread = fallbackUnreadCounts[category] ?: 0
+                val isSelected = selectedCategoryKey == category.name
+                CategoryTabChip(
+                    label = strings.categoryLabel(category),
+                    unread = unread,
+                    isSelected = isSelected,
+                    alertMode = CategoryAlertMode.NORMAL,
+                    iconKey = null,
+                    isPersian = strings.isPersian,
+                    testTag = "category_chip_${category.name.lowercase()}",
+                    onClick = { onCategoryKeySelected(category.name) }
+                )
+            }
+        }
+
+        // Customize Categories & Alert Rules chip
+        item(key = "manage_categories_chip") {
             FilterChip(
-                selected = isSelected,
-                onClick = { onCategorySelected(category) },
-                modifier = Modifier.testTag("category_chip_${category.name.lowercase()}"),
+                selected = false,
+                onClick = onOpenCategoryManager,
+                modifier = Modifier.testTag("inbox_manage_categories_chip"),
                 shape = RoundedCornerShape(14.dp),
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ),
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = fStrings.manageCategoriesTitle,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
                 label = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = strings.categoryLabel(category),
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        if (unread > 0) {
-                            val badgeText = PhoneNumberUtilsExt.localizeDigits(
-                                if (unread > 99) "99+" else unread.toString(),
-                                strings.isPersian
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (isSelected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.secondaryContainer
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                            ) {
-                                Text(
-                                    text = badgeText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = fStrings.addCustomCategory,
+                        style = MaterialTheme.typography.labelMedium
+                    )
                 }
             )
         }
     }
+}
+
+@Composable
+private fun CategoryTabChip(
+    label: String,
+    unread: Int,
+    isSelected: Boolean,
+    alertMode: CategoryAlertMode,
+    iconKey: String?,
+    isPersian: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    FilterChip(
+        selected = isSelected,
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag),
+        shape = RoundedCornerShape(14.dp),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+        ),
+        leadingIcon = if (iconKey != null) {
+            {
+                Icon(
+                    imageVector = categoryRuleIcon(iconKey),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        } else {
+            null
+        },
+        label = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge
+                )
+                if (alertMode == CategoryAlertMode.ALARM) {
+                    Icon(
+                        imageVector = Icons.Filled.Alarm,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(14.dp)
+                    )
+                } else if (alertMode == CategoryAlertMode.MUTE) {
+                    Icon(
+                        imageVector = Icons.Filled.NotificationsOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                if (unread > 0) {
+                    val badgeText = PhoneNumberUtilsExt.localizeDigits(
+                        if (unread > 99) "99+" else unread.toString(),
+                        isPersian
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.secondaryContainer
+                            )
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -528,22 +797,31 @@ private fun SectionLabel(text: String) {
 private fun SwipeableConversationRow(
     thread: ConversationThread,
     simInfo: SimInfo?,
+    customRule: CustomCategoryRule?,
     isSelected: Boolean,
     isActivePane: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onSwipeArchive: () -> Unit,
-    onSwipeMarkRead: () -> Unit
+    onSwipeDelete: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
+    val haptics = LocalHapticFeedback.current
+    val latestArchive by rememberUpdatedState(onSwipeArchive)
+    val latestDelete by rememberUpdatedState(onSwipeDelete)
+
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             when (value) {
                 SwipeToDismissBoxValue.StartToEnd -> {
-                    onSwipeArchive()
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    latestArchive()
                     false
                 }
                 SwipeToDismissBoxValue.EndToStart -> {
-                    onSwipeMarkRead()
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    latestDelete()
                     false
                 }
                 SwipeToDismissBoxValue.Settled -> false
@@ -551,7 +829,7 @@ private fun SwipeableConversationRow(
         }
     )
 
-    LaunchedEffect(thread.isArchived) {
+    LaunchedEffect(thread.threadId, thread.isArchived) {
         if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
             dismissState.snapTo(SwipeToDismissBoxValue.Settled)
         }
@@ -559,17 +837,20 @@ private fun SwipeableConversationRow(
 
     SwipeToDismissBox(
         state = dismissState,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = true,
         backgroundContent = {
-            val isStart = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
-            val bg = if (isStart) {
-                MaterialTheme.colorScheme.tertiaryContainer
-            } else {
-                MaterialTheme.colorScheme.primaryContainer
+            val direction = dismissState.dismissDirection
+            val isArchive = direction == SwipeToDismissBoxValue.StartToEnd
+            val bg = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.tertiaryContainer
+                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
+                SwipeToDismissBoxValue.Settled -> MaterialTheme.colorScheme.surface
             }
-            val iconTint = if (isStart) {
-                MaterialTheme.colorScheme.onTertiaryContainer
-            } else {
-                MaterialTheme.colorScheme.onPrimaryContainer
+            val fg = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.onTertiaryContainer
+                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.onErrorContainer
+                SwipeToDismissBoxValue.Settled -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             Box(
                 modifier = Modifier
@@ -578,19 +859,47 @@ private fun SwipeableConversationRow(
                     .clip(RoundedCornerShape(18.dp))
                     .background(bg)
                     .padding(horizontal = 20.dp),
-                contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd
+                contentAlignment = if (isArchive) Alignment.CenterStart else Alignment.CenterEnd
             ) {
-                Icon(
-                    imageVector = if (isStart) Icons.Filled.Archive else Icons.Filled.MarkChatRead,
-                    contentDescription = null,
-                    tint = iconTint
-                )
+                if (direction != SwipeToDismissBoxValue.Settled) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isArchive) {
+                            Icon(
+                                imageVector = Icons.Filled.Archive,
+                                contentDescription = fStrings.swipeArchiveLabel,
+                                tint = fg
+                            )
+                            Text(
+                                text = fStrings.swipeArchiveLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fg
+                            )
+                        } else {
+                            Text(
+                                text = fStrings.swipeDeleteLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fg
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = fStrings.swipeDeleteLabel,
+                                tint = fg
+                            )
+                        }
+                    }
+                }
             }
         }
     ) {
         ConversationRowItem(
             thread = thread,
             simInfo = simInfo,
+            customRule = customRule,
             isSelected = isSelected,
             isActivePane = isActivePane,
             onClick = onClick,
@@ -606,6 +915,7 @@ fun ConversationRowItem(
     simInfo: SimInfo?,
     isSelected: Boolean,
     isActivePane: Boolean = false,
+    customRule: CustomCategoryRule? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -760,13 +1070,50 @@ fun ConversationRowItem(
                     }
                 }
 
-                if (thread.effectiveCategory != SmsCategory.PERSONAL || simInfo != null) {
+                if (customRule != null || thread.effectiveCategory != SmsCategory.PERSONAL || simInfo != null) {
                     Spacer(modifier = Modifier.height(5.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CategoryBadge(category = thread.effectiveCategory)
+                        if (customRule != null) {
+                            val accent = categoryAccentColor(customRule.colorIndex)
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = accent.copy(alpha = 0.14f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = categoryRuleIcon(customRule.iconKey),
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = resolveCategoryRuleLabel(customRule, strings),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (customRule.alertMode == CategoryAlertMode.ALARM) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Alarm,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (thread.effectiveCategory != SmsCategory.PERSONAL) {
+                            CategoryBadge(category = thread.effectiveCategory)
+                        }
                         if (simInfo != null) {
                             SimPillBadge(simInfo = simInfo, compact = true)
                         }
@@ -827,4 +1174,3 @@ private fun InboxSkeletonRow() {
         }
     }
 }
-

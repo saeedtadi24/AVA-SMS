@@ -345,6 +345,82 @@ class TelephonySmsDataSource(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    suspend fun deleteMessagesBatch(messageIds: List<Long>): Int = withContext(Dispatchers.IO) {
+        if (messageIds.isEmpty() || !DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext 0
+        var totalDeleted = 0
+        messageIds.chunked(80).forEach { batch ->
+            val placeholders = batch.joinToString(",") { "?" }
+            val args = batch.map { it.toString() }.toTypedArray()
+            val deleted = runCatching {
+                context.contentResolver.delete(
+                    Telephony.Sms.CONTENT_URI,
+                    "${Telephony.Sms._ID} IN ($placeholders)",
+                    args
+                )
+            }.getOrDefault(0)
+            totalDeleted += deleted
+        }
+        totalDeleted
+    }
+
+    suspend fun loadRecentInboxMessagesForAnalysis(maxCount: Int = 800): List<SmsMessage> =
+        withContext(Dispatchers.IO) {
+            if (!DefaultSmsHelper.hasReadSmsPermission(context)) return@withContext emptyList()
+            val projection = arrayOf(
+                Telephony.Sms._ID,
+                Telephony.Sms.THREAD_ID,
+                Telephony.Sms.ADDRESS,
+                Telephony.Sms.BODY,
+                Telephony.Sms.DATE,
+                Telephony.Sms.READ,
+                Telephony.Sms.TYPE,
+                Telephony.Sms.SUBSCRIPTION_ID
+            )
+            val result = ArrayList<SmsMessage>(minOf(maxCount, 256))
+            runCatching {
+                context.contentResolver.query(
+                    Telephony.Sms.Inbox.CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    "${Telephony.Sms.DATE} DESC"
+                )?.use { cursor ->
+                    val idxId = cursor.getColumnIndex(Telephony.Sms._ID)
+                    val idxThread = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
+                    val idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                    val idxBody = cursor.getColumnIndex(Telephony.Sms.BODY)
+                    val idxDate = cursor.getColumnIndex(Telephony.Sms.DATE)
+                    val idxRead = cursor.getColumnIndex(Telephony.Sms.READ)
+                    val idxSub = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+
+                    while (cursor.moveToNext() && result.size < maxCount) {
+                        val id = if (idxId >= 0) cursor.getLong(idxId) else 0L
+                        val tId = if (idxThread >= 0) cursor.getLong(idxThread) else -1L
+                        val addr = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else ""
+                        val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else ""
+                        val date = if (idxDate >= 0) cursor.getLong(idxDate) else 0L
+                        val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
+                        val subId = if (idxSub >= 0) cursor.getInt(idxSub) else -1
+                        result.add(
+                            SmsMessage(
+                                id = id,
+                                threadId = tId,
+                                address = addr,
+                                body = body,
+                                dateMillis = date,
+                                isRead = isRead,
+                                type = SmsMessageType.INBOX,
+                                deliveryStatus = DeliveryStatus.NONE,
+                                subscriptionId = subId,
+                                otpCode = SmsClassifier.extractOtp(body)
+                            )
+                        )
+                    }
+                }
+            }
+            result
+        }
+
     fun insertIncomingSmsSync(
         address: String,
         body: String,

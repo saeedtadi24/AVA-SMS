@@ -172,6 +172,9 @@ import com.example.util.TtsPlaybackSource
 import com.example.util.VoiceErrorType
 import com.example.util.VoiceInputState
 import com.example.util.VoiceLocale
+import androidx.compose.material.icons.filled.Block
+import com.example.model.CustomCategoryRule
+import com.example.util.smartFeatureStrings
 import com.example.voice.ModelInstallState
 import com.example.voice.VoiceModelCatalog
 import com.example.voice.VoiceModelSpec
@@ -199,6 +202,9 @@ fun ConversationScreen(
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
     onSetCategory: (SmsCategory?) -> Unit,
+    categoryRules: List<CustomCategoryRule> = emptyList(),
+    onSetCustomCategory: (String?) -> Unit = {},
+    onToggleBlockSender: () -> Unit = {},
     onDeleteThread: () -> Unit,
     onDeleteMessage: (Long) -> Unit,
     onQuickDownloadVoiceModel: (VoiceModelSpec) -> Unit,
@@ -222,6 +228,7 @@ fun ConversationScreen(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
@@ -764,6 +771,26 @@ fun ConversationScreen(
                                     showCategoryDialog = true
                                 }
                             )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (state.isBlocked) fStrings.unblockSenderAction
+                                        else fStrings.blockSenderAction
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Block,
+                                        contentDescription = null,
+                                        tint = if (state.isBlocked) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onToggleBlockSender()
+                                }
+                            )
                             if (state.threadId > 0L) {
                                 DropdownMenuItem(
                                     text = {
@@ -1160,7 +1187,15 @@ fun ConversationScreen(
     if (showCategoryDialog) {
         CategoryPickerDialog(
             currentManualCategory = state.manualCategory,
-            onSelect = onSetCategory,
+            onSelect = { cat ->
+                onSetCustomCategory(null)
+                onSetCategory(cat)
+            },
+            customRules = categoryRules.filter { !it.isBuiltIn },
+            currentCustomCategoryId = state.customCategoryId,
+            onSelectCustom = { customId ->
+                onSetCustomCategory(customId)
+            },
             onDismiss = { showCategoryDialog = false }
         )
     }

@@ -12,8 +12,13 @@ import com.example.data.telephony.DefaultSmsHelper
 import com.example.data.telephony.SmsRepository
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
+import com.example.model.BankFinanceSummary
+import com.example.model.BlockedRuleItem
 import com.example.model.ConversationThread
+import com.example.model.CustomCategoryRule
 import com.example.model.DeviceContact
+import com.example.model.ExpiredOtpMessage
+import com.example.model.InboxSearchFilter
 import com.example.model.QuickTemplateItem
 import com.example.model.ScheduledSmsItem
 import com.example.model.ScheduledSmsStatus
@@ -83,6 +88,8 @@ data class ActiveConversationUiState(
     val isArchived: Boolean,
     val effectiveCategory: SmsCategory,
     val manualCategory: SmsCategory?,
+    val customCategoryId: String? = null,
+    val isBlocked: Boolean = false,
     val messages: List<SmsMessage>,
     val pendingScheduled: List<ScheduledSmsItem>,
     val initialDraftText: String = "",
@@ -138,8 +145,26 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     private val _selectedCategory = MutableStateFlow(SmsCategory.ALL)
     val selectedCategory: StateFlow<SmsCategory> = _selectedCategory.asStateFlow()
 
+    private val _selectedCategoryKey = MutableStateFlow(SmsCategory.ALL.name)
+    val selectedCategoryKey: StateFlow<String> = _selectedCategoryKey.asStateFlow()
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _activeSearchFilters = MutableStateFlow<Set<InboxSearchFilter>>(emptySet())
+    val activeSearchFilters: StateFlow<Set<InboxSearchFilter>> = _activeSearchFilters.asStateFlow()
+
+    private val _expiredOtps = MutableStateFlow<List<ExpiredOtpMessage>>(emptyList())
+    val expiredOtps: StateFlow<List<ExpiredOtpMessage>> = _expiredOtps.asStateFlow()
+
+    private val _isScanningOtps = MutableStateFlow(false)
+    val isScanningOtps: StateFlow<Boolean> = _isScanningOtps.asStateFlow()
+
+    private val _bankFinanceSummary = MutableStateFlow(BankFinanceSummary())
+    val bankFinanceSummary: StateFlow<BankFinanceSummary> = _bankFinanceSummary.asStateFlow()
+
+    private val _isLoadingBankSummary = MutableStateFlow(false)
+    val isLoadingBankSummary: StateFlow<Boolean> = _isLoadingBankSummary.asStateFlow()
 
     private val _activeSims = MutableStateFlow<List<SimInfo>>(emptyList())
     val activeSims: StateFlow<List<SimInfo>> = _activeSims.asStateFlow()
@@ -207,22 +232,60 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             initialValue = emptySet()
         )
 
+    val categoryRules: StateFlow<List<CustomCategoryRule>> = repository.categoryRulesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    val blockedRules: StateFlow<List<BlockedRuleItem>> = repository.blockedRulesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val blockedThreads: StateFlow<List<ConversationThread>> = allConversations
+        .combine(blockedRules) { threads, _ ->
+            threads.filter { it.isBlocked }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
     val inboxThreads: StateFlow<List<ConversationThread>> = combine(
         allConversations,
-        _selectedCategory,
-        _searchQuery
-    ) { threads, category, query ->
-        val active = threads.filter { !it.isArchived }
-        val byCategory = if (category == SmsCategory.ALL) {
+        _selectedCategoryKey,
+        _searchQuery,
+        _activeSearchFilters
+    ) { threads, categoryKey, query, filters ->
+        val active = threads.filter { !it.isArchived && !it.isBlocked }
+        val byCategory = if (categoryKey == SmsCategory.ALL.name) {
             active
         } else {
-            active.filter { it.effectiveCategory == category }
+            active.filter { it.effectiveCategoryKey == categoryKey }
         }
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
+        val byFilters = if (filters.isEmpty()) {
             byCategory
         } else {
             byCategory.filter { thread ->
+                var ok = true
+                if (InboxSearchFilter.UNREAD in filters && thread.unreadCount <= 0) ok = false
+                if (InboxSearchFilter.OTP in filters && thread.effectiveCategory != SmsCategory.OTP) ok = false
+                if (InboxSearchFilter.PINNED in filters && !thread.isPinned) ok = false
+                if (InboxSearchFilter.HAS_DRAFT in filters && thread.draftText.isBlank()) ok = false
+                ok
+            }
+        }
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            byFilters
+        } else {
+            byFilters.filter { thread ->
                 thread.displayName.contains(trimmed, ignoreCase = true) ||
                     thread.address.contains(trimmed, ignoreCase = true) ||
                     thread.snippet.contains(trimmed, ignoreCase = true)
@@ -236,7 +299,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     val archivedThreads: StateFlow<List<ConversationThread>> = allConversations
         .combine(_searchQuery) { threads, _ ->
-            threads.filter { it.isArchived }
+            threads.filter { it.isArchived && !it.isBlocked }
         }
         .flowOn(Dispatchers.Default)
         .stateIn(
@@ -247,14 +310,36 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     val categoryUnreadCounts: StateFlow<Map<SmsCategory, Int>> = allConversations
         .combine(_selectedCategory) { threads, _ ->
-            val active = threads.filter { !it.isArchived }
+            val active = threads.filter { !it.isArchived && !it.isBlocked }
             mapOf(
                 SmsCategory.ALL to active.sumOf { it.unreadCount },
-                SmsCategory.PERSONAL to active.filter { it.effectiveCategory == SmsCategory.PERSONAL }.sumOf { it.unreadCount },
-                SmsCategory.OTP to active.filter { it.effectiveCategory == SmsCategory.OTP }.sumOf { it.unreadCount },
-                SmsCategory.BANKING to active.filter { it.effectiveCategory == SmsCategory.BANKING }.sumOf { it.unreadCount },
-                SmsCategory.PROMOTIONS to active.filter { it.effectiveCategory == SmsCategory.PROMOTIONS }.sumOf { it.unreadCount }
+                SmsCategory.PERSONAL to active.filter { it.effectiveCategoryKey == SmsCategory.PERSONAL.name }.sumOf { it.unreadCount },
+                SmsCategory.OTP to active.filter { it.effectiveCategoryKey == SmsCategory.OTP.name }.sumOf { it.unreadCount },
+                SmsCategory.BANKING to active.filter { it.effectiveCategoryKey == SmsCategory.BANKING.name }.sumOf { it.unreadCount },
+                SmsCategory.PROMOTIONS to active.filter { it.effectiveCategoryKey == SmsCategory.PROMOTIONS.name }.sumOf { it.unreadCount }
             )
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyMap()
+        )
+
+    val categoryUnreadCountsByKey: StateFlow<Map<String, Int>> = allConversations
+        .combine(categoryRules) { threads, rules ->
+            val active = threads.filter { !it.isArchived && !it.isBlocked }
+            val result = LinkedHashMap<String, Int>()
+            result[SmsCategory.ALL.name] = active.sumOf { it.unreadCount }
+            rules.forEach { rule ->
+                result[rule.id] = active.filter { it.effectiveCategoryKey == rule.id }.sumOf { it.unreadCount }
+            }
+            SmsCategory.entries.filter { it != SmsCategory.ALL }.forEach { cat ->
+                if (cat.name !in result) {
+                    result[cat.name] = active.filter { it.effectiveCategoryKey == cat.name }.sumOf { it.unreadCount }
+                }
+            }
+            result
         }
         .flowOn(Dispatchers.Default)
         .stateIn(
@@ -310,6 +395,8 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             isArchived = matchedThread?.isArchived == true,
             effectiveCategory = matchedThread?.effectiveCategory ?: SmsCategory.PERSONAL,
             manualCategory = matchedThread?.manualCategory,
+            customCategoryId = matchedThread?.customCategoryId,
+            isBlocked = matchedThread?.isBlocked == true,
             messages = messages,
             pendingScheduled = pendingForRecipient,
             initialDraftText = draft,
@@ -330,6 +417,13 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         observeDefaultSimPreference()
         observeSmsSendStatus()
         seedOfflineQuickTemplates()
+        seedDefaultCategoryRules()
+    }
+
+    private fun seedDefaultCategoryRules() {
+        viewModelScope.launch {
+            repository.ensureDefaultCategoryRulesSeeded()
+        }
     }
 
     private fun seedOfflineQuickTemplates() {
@@ -440,10 +534,118 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectCategory(category: SmsCategory) {
         _selectedCategory.value = category
+        _selectedCategoryKey.value = category.name
+    }
+
+    fun selectCategoryKey(categoryKey: String) {
+        _selectedCategoryKey.value = categoryKey
+        runCatching { SmsCategory.valueOf(categoryKey) }.getOrNull()?.let {
+            _selectedCategory.value = it
+        }
     }
 
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
+    }
+
+    fun toggleSearchFilter(filter: InboxSearchFilter) {
+        val current = _activeSearchFilters.value.toMutableSet()
+        if (!current.add(filter)) {
+            current.remove(filter)
+        }
+        _activeSearchFilters.value = current
+    }
+
+    fun clearSearchFilters() {
+        _activeSearchFilters.value = emptySet()
+    }
+
+    fun saveCategoryRule(rule: CustomCategoryRule, toastMessage: String? = null) {
+        viewModelScope.launch {
+            repository.saveCategoryRule(rule)
+            if (!toastMessage.isNullOrBlank()) {
+                _uiEvent.tryEmit(toastMessage)
+            }
+        }
+    }
+
+    fun deleteCustomCategoryRule(id: String, toastMessage: String? = null) {
+        viewModelScope.launch {
+            repository.deleteCustomCategoryRule(id)
+            if (_selectedCategoryKey.value == id) {
+                _selectedCategoryKey.value = SmsCategory.ALL.name
+                _selectedCategory.value = SmsCategory.ALL
+            }
+            if (!toastMessage.isNullOrBlank()) {
+                _uiEvent.tryEmit(toastMessage)
+            }
+        }
+    }
+
+    fun setManualCustomCategory(thread: ConversationThread, customCategoryId: String?) {
+        viewModelScope.launch {
+            repository.setManualCustomCategory(thread, customCategoryId)
+        }
+    }
+
+    fun addBlockedRule(value: String, isKeyword: Boolean) {
+        viewModelScope.launch {
+            repository.addBlockedRule(value, isKeyword)
+        }
+    }
+
+    fun removeBlockedRule(id: Long) {
+        viewModelScope.launch {
+            repository.removeBlockedRule(id)
+        }
+    }
+
+    fun toggleBlockSender(address: String, blockedToast: String, unblockedToast: String) {
+        viewModelScope.launch {
+            val nowBlocked = repository.toggleBlockSender(address)
+            _uiEvent.tryEmit(if (nowBlocked) blockedToast else unblockedToast)
+        }
+    }
+
+    fun scanExpiredOtps(olderThanHours: Int) {
+        viewModelScope.launch {
+            _isScanningOtps.value = true
+            try {
+                _expiredOtps.value = repository.scanExpiredOtps(olderThanHours)
+            } finally {
+                _isScanningOtps.value = false
+            }
+        }
+    }
+
+    fun cleanExpiredOtps(
+        messageIds: List<Long>,
+        olderThanHours: Int,
+        defaultSmsRequiredMsg: String,
+        cleanedFormat: String,
+        isPersian: Boolean
+    ) {
+        viewModelScope.launch {
+            if (!DefaultSmsHelper.isDefaultSmsApp(appContext)) {
+                _uiEvent.tryEmit(defaultSmsRequiredMsg)
+                return@launch
+            }
+            val deleted = repository.deleteExpiredOtps(messageIds)
+            _expiredOtps.value = repository.scanExpiredOtps(olderThanHours)
+            val countStr = PhoneNumberUtilsExt.localizeDigits(deleted.toString(), isPersian)
+            _uiEvent.tryEmit(String.format(cleanedFormat, countStr))
+        }
+    }
+
+    fun loadBankFinanceSummary(daysBack: Int) {
+        viewModelScope.launch {
+            _isLoadingBankSummary.value = true
+            try {
+                _bankFinanceSummary.value = repository.loadBankFinanceSummary(daysBack)
+            } finally {
+                _isLoadingBankSummary.value = false
+            }
+        }
     }
 
     fun selectSim(subscriptionId: Int) {

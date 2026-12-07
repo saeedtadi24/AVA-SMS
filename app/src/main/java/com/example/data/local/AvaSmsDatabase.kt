@@ -12,9 +12,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ThreadMetadataEntity::class,
         ScheduledSmsEntity::class,
         QuickTemplateEntity::class,
-        StarredMessageEntity::class
+        StarredMessageEntity::class,
+        CategoryRuleEntity::class,
+        BlockedRuleEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AvaSmsDatabase : RoomDatabase() {
@@ -22,6 +24,8 @@ abstract class AvaSmsDatabase : RoomDatabase() {
     abstract fun scheduledSmsDao(): ScheduledSmsDao
     abstract fun quickTemplateDao(): QuickTemplateDao
     abstract fun starredMessageDao(): StarredMessageDao
+    abstract fun categoryRuleDao(): CategoryRuleDao
+    abstract fun blockedRuleDao(): BlockedRuleDao
 
     companion object {
         @Volatile
@@ -62,6 +66,42 @@ abstract class AvaSmsDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE thread_metadata ADD COLUMN manualCustomCategoryId TEXT DEFAULT NULL"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `category_rules` (
+                        `id` TEXT PRIMARY KEY NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `isBuiltIn` INTEGER NOT NULL DEFAULT 0,
+                        `colorIndex` INTEGER NOT NULL DEFAULT 0,
+                        `iconKey` TEXT NOT NULL DEFAULT 'folder',
+                        `keywordsCsv` TEXT NOT NULL DEFAULT '',
+                        `sendersCsv` TEXT NOT NULL DEFAULT '',
+                        `alertMode` TEXT NOT NULL DEFAULT 'NORMAL',
+                        `autoMarkRead` INTEGER NOT NULL DEFAULT 0,
+                        `autoArchive` INTEGER NOT NULL DEFAULT 0,
+                        `showInQuickBar` INTEGER NOT NULL DEFAULT 1,
+                        `sortOrder` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `blocked_rules` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `value` TEXT NOT NULL,
+                        `isKeyword` INTEGER NOT NULL DEFAULT 0,
+                        `createdAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AvaSmsDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -69,7 +109,7 @@ abstract class AvaSmsDatabase : RoomDatabase() {
                     AvaSmsDatabase::class.java,
                     "ava_sms_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

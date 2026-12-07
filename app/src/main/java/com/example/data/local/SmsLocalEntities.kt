@@ -12,7 +12,8 @@ data class ThreadMetadataEntity(
     val isArchived: Boolean = false,
     val manualCategory: String? = null,
     val draftText: String = "",
-    val draftUpdatedAtMillis: Long = 0L
+    val draftUpdatedAtMillis: Long = 0L,
+    val manualCustomCategoryId: String? = null
 )
 
 @Entity(tableName = "scheduled_sms")
@@ -45,4 +46,28 @@ data class StarredMessageEntity(
     val dateMillis: Long,
     val isIncoming: Boolean,
     val starredAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "category_rules")
+data class CategoryRuleEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val isBuiltIn: Boolean = false,
+    val colorIndex: Int = 0,
+    val iconKey: String = "folder",
+    val keywordsCsv: String = "",
+    val sendersCsv: String = "",
+    val alertMode: String = "NORMAL",
+    val autoMarkRead: Boolean = false,
+    val autoArchive: Boolean = false,
+    val showInQuickBar: Boolean = true,
+    val sortOrder: Int = 0
+)
+
+@Entity(tableName = "blocked_rules")
+data class BlockedRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val value: String,
+    val isKeyword: Boolean = false,
+    val createdAtMillis: Long = System.currentTimeMillis()
 )

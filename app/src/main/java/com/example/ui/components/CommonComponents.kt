@@ -436,7 +436,10 @@ fun EmptyStateView(
 fun CategoryPickerDialog(
     currentManualCategory: SmsCategory?,
     onSelect: (SmsCategory?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    customRules: List<com.example.model.CustomCategoryRule> = emptyList(),
+    currentCustomCategoryId: String? = null,
+    onSelectCustom: (String) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val options: List<Pair<SmsCategory?, String>> = listOf(
@@ -453,6 +456,7 @@ fun CategoryPickerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 options.forEach { (category, label) ->
+                    val isSelected = currentCustomCategoryId == null && currentManualCategory == category
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -461,11 +465,11 @@ fun CategoryPickerDialog(
                                 onSelect(category)
                                 onDismiss()
                             }
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         RadioButton(
-                            selected = currentManualCategory == category,
+                            selected = isSelected,
                             onClick = {
                                 onSelect(category)
                                 onDismiss()
@@ -473,6 +477,35 @@ fun CategoryPickerDialog(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(text = label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                if (customRules.isNotEmpty()) {
+                    customRules.forEach { rule ->
+                        val isSelected = currentCustomCategoryId == rule.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onSelectCustom(rule.id)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = {
+                                    onSelectCustom(rule.id)
+                                    onDismiss()
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = resolveCategoryRuleLabel(rule, strings),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
                     }
                 }
             }

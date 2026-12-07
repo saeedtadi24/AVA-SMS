@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Inbox
@@ -32,8 +33,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -41,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,12 +56,19 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.telephony.DefaultSmsHelper
+import com.example.model.ConversationThread
+import com.example.model.CustomCategoryRule
 import com.example.model.ScheduledSmsStatus
 import com.example.model.SmsCategory
 import com.example.model.TtsEngineType
 import com.example.model.VoiceEngineType
+import com.example.ui.components.BankInsightsSheet
+import com.example.ui.components.CustomCategoryManagerSheet
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.ExpiredOtpCleanerSheet
 import com.example.ui.components.ModelShareDialog
+import com.example.ui.components.OfflineToolsHubSheet
+import com.example.ui.components.SpamBlockerSheet
 import com.example.ui.components.StarredMessagesBottomSheet
 import com.example.ui.screens.ArchivedScreen
 import com.example.ui.screens.ConversationScreen
@@ -68,6 +79,8 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.viewmodel.AvaSmsViewModel
 import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
+import com.example.util.smartFeatureStrings
+import kotlinx.coroutines.launch
 
 enum class MainDestination {
     INBOX,
@@ -84,15 +97,27 @@ fun AvaSmsApp(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
+    val coroutineScope = rememberCoroutineScope()
 
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val isDefaultSmsApp by viewModel.isDefaultSmsApp.collectAsStateWithLifecycle()
     val hasReadSmsPermission by viewModel.hasReadSmsPermission.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val selectedCategoryKey by viewModel.selectedCategoryKey.collectAsStateWithLifecycle()
+    val categoryRules by viewModel.categoryRules.collectAsStateWithLifecycle()
+    val categoryUnreadCounts by viewModel.categoryUnreadCounts.collectAsStateWithLifecycle()
+    val categoryUnreadCountsByKey by viewModel.categoryUnreadCountsByKey.collectAsStateWithLifecycle()
+    val activeSearchFilters by viewModel.activeSearchFilters.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val inboxThreads by viewModel.inboxThreads.collectAsStateWithLifecycle()
     val archivedThreads by viewModel.archivedThreads.collectAsStateWithLifecycle()
-    val categoryUnreadCounts by viewModel.categoryUnreadCounts.collectAsStateWithLifecycle()
+    val blockedRules by viewModel.blockedRules.collectAsStateWithLifecycle()
+    val blockedThreads by viewModel.blockedThreads.collectAsStateWithLifecycle()
+    val expiredOtps by viewModel.expiredOtps.collectAsStateWithLifecycle()
+    val isScanningOtps by viewModel.isScanningOtps.collectAsStateWithLifecycle()
+    val bankFinanceSummary by viewModel.bankFinanceSummary.collectAsStateWithLifecycle()
+    val isLoadingBankSummary by viewModel.isLoadingBankSummary.collectAsStateWithLifecycle()
     val selectedThreadIds by viewModel.selectedThreadIds.collectAsStateWithLifecycle()
     val activeSims by viewModel.activeSims.collectAsStateWithLifecycle()
     val selectedSimId by viewModel.selectedSimId.collectAsStateWithLifecycle()
@@ -109,14 +134,37 @@ fun AvaSmsApp(
     val modelShareState by viewModel.modelShareState.collectAsStateWithLifecycle()
     val isInitialInboxLoading by viewModel.isInitialInboxLoading.collectAsStateWithLifecycle()
 
+    // Hoisted LazyListState so returning from any conversation preserves exact scroll position
+    val inboxListState = rememberLazyListState()
+
     var currentDestination by rememberSaveable { mutableStateOf(MainDestination.INBOX) }
     var showNewMessage by rememberSaveable { mutableStateOf(false) }
     var showStarredVault by rememberSaveable { mutableStateOf(false) }
+    var showOfflineToolsHub by rememberSaveable { mutableStateOf(false) }
+    var showCategoryManager by rememberSaveable { mutableStateOf(false) }
+    var showSpamBlocker by rememberSaveable { mutableStateOf(false) }
+    var showOtpCleaner by rememberSaveable { mutableStateOf(false) }
+    var showBankInsights by rememberSaveable { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         viewModel.uiEvent.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val archiveThreadWithUndo: (ConversationThread) -> Unit = { thread ->
+        viewModel.setArchived(thread, true)
+        coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = fStrings.threadArchivedUndoMsg,
+                actionLabel = fStrings.undoAction,
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.setArchived(thread, false)
+            }
         }
     }
 
@@ -149,7 +197,9 @@ fun AvaSmsApp(
     val pendingScheduledCount = remember(scheduledMessages) {
         scheduledMessages.count { it.status == ScheduledSmsStatus.PENDING }
     }
-    val totalUnread = categoryUnreadCounts[SmsCategory.ALL] ?: 0
+    val totalUnread = categoryUnreadCountsByKey[SmsCategory.ALL.name]
+        ?: categoryUnreadCounts[SmsCategory.ALL]
+        ?: 0
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 840.dp
@@ -235,8 +285,16 @@ fun AvaSmsApp(
                                 starredCount = starredMessages.size,
                                 selectedThreadIds = selectedThreadIds,
                                 activeThreadId = activeConversation?.threadId,
+                                listState = inboxListState,
+                                categoryRules = categoryRules,
+                                selectedCategoryKey = selectedCategoryKey,
+                                unreadCountsByKey = categoryUnreadCountsByKey,
+                                activeSearchFilters = activeSearchFilters,
                                 onCategorySelected = viewModel::selectCategory,
+                                onCategoryKeySelected = viewModel::selectCategoryKey,
                                 onSearchQueryChange = viewModel::updateSearchQuery,
+                                onToggleSearchFilter = viewModel::toggleSearchFilter,
+                                onClearSearchFilters = viewModel::clearSearchFilters,
                                 onThreadClick = { thread ->
                                     if (selectedThreadIds.isNotEmpty()) {
                                         viewModel.toggleThreadSelection(thread.threadId)
@@ -245,8 +303,8 @@ fun AvaSmsApp(
                                     }
                                 },
                                 onThreadLongClick = { viewModel.toggleThreadSelection(it.threadId) },
-                                onSwipeArchive = { viewModel.setArchived(it, true) },
-                                onSwipeMarkRead = { viewModel.markRead(it) },
+                                onSwipeArchive = archiveThreadWithUndo,
+                                onSwipeDelete = { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) },
                                 onNewMessageClick = { showNewMessage = true },
                                 onSetDefaultSmsClick = requestDefaultSms,
                                 onGrantPermissionsClick = requestPermissions,
@@ -256,6 +314,8 @@ fun AvaSmsApp(
                                 onBatchMarkRead = viewModel::performBatchMarkRead,
                                 onBatchDelete = { viewModel.performBatchDelete(strings.defaultSmsRequiredAction) },
                                 onOpenStarred = { showStarredVault = true },
+                                onOpenOfflineTools = { showOfflineToolsHub = true },
+                                onOpenCategoryManager = { showCategoryManager = true },
                                 onOpenSettings = { currentDestination = MainDestination.SETTINGS }
                             )
                             currentDestination == MainDestination.ARCHIVED -> ArchivedScreen(
@@ -334,6 +394,7 @@ fun AvaSmsApp(
                                     viewModel = viewModel,
                                     active = active,
                                     preferences = preferences,
+                                    categoryRules = categoryRules,
                                     voiceModelStates = voiceModelStates,
                                     ttsModelStates = ttsModelStates,
                                     quickTemplates = quickTemplates,
@@ -407,6 +468,7 @@ fun AvaSmsApp(
                             viewModel = viewModel,
                             active = active,
                             preferences = preferences,
+                            categoryRules = categoryRules,
                             voiceModelStates = voiceModelStates,
                             ttsModelStates = ttsModelStates,
                             quickTemplates = quickTemplates,
@@ -439,8 +501,16 @@ fun AvaSmsApp(
                             isInitialLoading = isInitialInboxLoading,
                             starredCount = starredMessages.size,
                             selectedThreadIds = selectedThreadIds,
+                            listState = inboxListState,
+                            categoryRules = categoryRules,
+                            selectedCategoryKey = selectedCategoryKey,
+                            unreadCountsByKey = categoryUnreadCountsByKey,
+                            activeSearchFilters = activeSearchFilters,
                             onCategorySelected = viewModel::selectCategory,
+                            onCategoryKeySelected = viewModel::selectCategoryKey,
                             onSearchQueryChange = viewModel::updateSearchQuery,
+                            onToggleSearchFilter = viewModel::toggleSearchFilter,
+                            onClearSearchFilters = viewModel::clearSearchFilters,
                             onThreadClick = { thread ->
                                 if (selectedThreadIds.isNotEmpty()) {
                                     viewModel.toggleThreadSelection(thread.threadId)
@@ -449,8 +519,8 @@ fun AvaSmsApp(
                                 }
                             },
                             onThreadLongClick = { viewModel.toggleThreadSelection(it.threadId) },
-                            onSwipeArchive = { viewModel.setArchived(it, true) },
-                            onSwipeMarkRead = { viewModel.markRead(it) },
+                            onSwipeArchive = archiveThreadWithUndo,
+                            onSwipeDelete = { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) },
                             onNewMessageClick = { showNewMessage = true },
                             onSetDefaultSmsClick = requestDefaultSms,
                             onGrantPermissionsClick = requestPermissions,
@@ -460,6 +530,8 @@ fun AvaSmsApp(
                             onBatchMarkRead = viewModel::performBatchMarkRead,
                             onBatchDelete = { viewModel.performBatchDelete(strings.defaultSmsRequiredAction) },
                             onOpenStarred = { showStarredVault = true },
+                            onOpenOfflineTools = { showOfflineToolsHub = true },
+                            onOpenCategoryManager = { showCategoryManager = true },
                             onOpenSettings = { currentDestination = MainDestination.SETTINGS }
                         )
                         currentDestination == MainDestination.SCHEDULED -> ScheduledScreen(
@@ -527,6 +599,97 @@ fun AvaSmsApp(
         }
     }
 
+    if (showOfflineToolsHub) {
+        OfflineToolsHubSheet(
+            starredCount = starredMessages.size,
+            blockedCount = blockedRules.size,
+            onOpenCategories = {
+                showOfflineToolsHub = false
+                showCategoryManager = true
+            },
+            onOpenBankInsights = {
+                showOfflineToolsHub = false
+                showBankInsights = true
+            },
+            onOpenOtpCleaner = {
+                showOfflineToolsHub = false
+                showOtpCleaner = true
+            },
+            onOpenSpamBlocker = {
+                showOfflineToolsHub = false
+                showSpamBlocker = true
+            },
+            onOpenStarred = {
+                showOfflineToolsHub = false
+                showStarredVault = true
+            },
+            onDismiss = { showOfflineToolsHub = false }
+        )
+    }
+
+    if (showCategoryManager) {
+        CustomCategoryManagerSheet(
+            rules = categoryRules,
+            onSaveRule = { rule ->
+                viewModel.saveCategoryRule(rule, fStrings.categorySavedToast)
+            },
+            onDeleteCustomRule = { id ->
+                viewModel.deleteCustomCategoryRule(id, fStrings.categoryDeletedToast)
+            },
+            onDismiss = { showCategoryManager = false }
+        )
+    }
+
+    if (showSpamBlocker) {
+        SpamBlockerSheet(
+            blockedRules = blockedRules,
+            blockedThreads = blockedThreads,
+            onAddRule = { value, isKeyword ->
+                viewModel.addBlockedRule(value, isKeyword)
+            },
+            onRemoveRule = viewModel::removeBlockedRule,
+            onOpenBlockedThread = { thread ->
+                showSpamBlocker = false
+                currentDestination = MainDestination.INBOX
+                viewModel.openConversation(thread)
+            },
+            onDismiss = { showSpamBlocker = false }
+        )
+    }
+
+    if (showOtpCleaner) {
+        ExpiredOtpCleanerSheet(
+            expiredOtps = expiredOtps,
+            isScanning = isScanningOtps,
+            isDefaultSmsApp = isDefaultSmsApp,
+            onScan = viewModel::scanExpiredOtps,
+            onCleanAll = { ids, olderThanHours ->
+                viewModel.cleanExpiredOtps(
+                    messageIds = ids,
+                    olderThanHours = olderThanHours,
+                    defaultSmsRequiredMsg = strings.defaultSmsRequiredAction,
+                    cleanedFormat = fStrings.otpCleanedToastFormat,
+                    isPersian = strings.isPersian
+                )
+            },
+            onDismiss = { showOtpCleaner = false }
+        )
+    }
+
+    if (showBankInsights) {
+        BankInsightsSheet(
+            summary = bankFinanceSummary,
+            isLoading = isLoadingBankSummary,
+            onLoadPeriod = viewModel::loadBankFinanceSummary,
+            onOpenTransaction = { tx ->
+                showBankInsights = false
+                currentDestination = MainDestination.INBOX
+                viewModel.openConversationByAddress(tx.address, tx.bankName)
+            },
+            onDismiss = { showBankInsights = false }
+        )
+    }
+
     if (showStarredVault) {
         StarredMessagesBottomSheet(
             title = strings.starredMessagesTitle,
@@ -564,6 +727,7 @@ private fun ConversationPaneHost(
     viewModel: AvaSmsViewModel,
     active: com.example.ui.viewmodel.ActiveConversationUiState,
     preferences: com.example.model.UserPreferences,
+    categoryRules: List<CustomCategoryRule>,
     voiceModelStates: Map<String, com.example.voice.ModelInstallState>,
     ttsModelStates: Map<String, com.example.voice.ModelInstallState>,
     quickTemplates: List<com.example.model.QuickTemplateItem>,
@@ -575,6 +739,7 @@ private fun ConversationPaneHost(
     onOpenVoiceSettings: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
     val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
     val matchingThread = remember(allConversations, active.threadId, active.address) {
         allConversations.firstOrNull { it.threadId == active.threadId }
@@ -625,6 +790,17 @@ private fun ConversationPaneHost(
         },
         onSetCategory = { category ->
             matchingThread?.let { viewModel.setManualCategory(it, category) }
+        },
+        categoryRules = categoryRules,
+        onSetCustomCategory = { customId ->
+            matchingThread?.let { viewModel.setManualCustomCategory(it, customId) }
+        },
+        onToggleBlockSender = {
+            viewModel.toggleBlockSender(
+                address = active.address,
+                blockedToast = fStrings.senderBlockedToast,
+                unblockedToast = fStrings.senderUnblockedToast
+            )
         },
         onDeleteThread = {
             matchingThread?.let { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) }

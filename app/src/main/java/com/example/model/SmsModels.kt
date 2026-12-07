@@ -58,10 +58,15 @@ data class ConversationThread(
     val isArchived: Boolean = false,
     val lastSubscriptionId: Int = -1,
     val hasPendingScheduled: Boolean = false,
-    val draftText: String = ""
+    val draftText: String = "",
+    val customCategoryId: String? = null,
+    val isBlocked: Boolean = false
 ) {
     val effectiveCategory: SmsCategory
         get() = manualCategory ?: autoCategory
+
+    val effectiveCategoryKey: String
+        get() = customCategoryId ?: effectiveCategory.name
 }
 
 data class SimInfo(
@@ -186,3 +191,72 @@ data class MessageReaction(
     val count: Int = 1,
     val isFromMe: Boolean = false
 )
+
+enum class CategoryAlertMode {
+    NORMAL,
+    ALARM,
+    VIBRATE_ONLY,
+    SILENT,
+    MUTE
+}
+
+enum class InboxSearchFilter {
+    UNREAD,
+    OTP,
+    PINNED,
+    HAS_DRAFT
+}
+
+data class CustomCategoryRule(
+    val id: String,
+    val name: String,
+    val isBuiltIn: Boolean = false,
+    val colorIndex: Int = 0,
+    val iconKey: String = "folder",
+    val keywordsCsv: String = "",
+    val sendersCsv: String = "",
+    val alertMode: CategoryAlertMode = CategoryAlertMode.NORMAL,
+    val autoMarkRead: Boolean = false,
+    val autoArchive: Boolean = false,
+    val showInQuickBar: Boolean = true,
+    val sortOrder: Int = 0
+)
+
+data class BlockedRuleItem(
+    val id: Long,
+    val value: String,
+    val isKeyword: Boolean,
+    val createdAtMillis: Long = 0L
+)
+
+data class ExpiredOtpMessage(
+    val messageId: Long,
+    val threadId: Long,
+    val address: String,
+    val displayName: String,
+    val body: String,
+    val otpCode: String,
+    val dateMillis: Long
+)
+
+data class BankTransactionItem(
+    val messageId: Long,
+    val threadId: Long,
+    val address: String,
+    val bankName: String,
+    val amountToman: Long,
+    val isDeposit: Boolean,
+    val balanceToman: Long?,
+    val dateMillis: Long,
+    val body: String
+)
+
+data class BankFinanceSummary(
+    val totalDepositsToman: Long = 0L,
+    val totalWithdrawalsToman: Long = 0L,
+    val latestBalancesByBank: Map<String, Long> = emptyMap(),
+    val transactions: List<BankTransactionItem> = emptyList()
+) {
+    val netFlowToman: Long
+        get() = totalDepositsToman - totalWithdrawalsToman
+}
