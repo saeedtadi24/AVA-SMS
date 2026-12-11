@@ -66,6 +66,7 @@ import com.example.ui.components.BankInsightsSheet
 import com.example.ui.components.CustomCategoryManagerSheet
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ExpiredOtpCleanerSheet
+import com.example.ui.components.IncomingSmsHeadsUpBanner
 import com.example.ui.components.ModelShareDialog
 import com.example.ui.components.OfflineToolsHubSheet
 import com.example.ui.components.SpamBlockerSheet
@@ -133,6 +134,8 @@ fun AvaSmsApp(
     val ttsModelsStorageBytes by viewModel.ttsModelsStorageBytes.collectAsStateWithLifecycle()
     val modelShareState by viewModel.modelShareState.collectAsStateWithLifecycle()
     val isInitialInboxLoading by viewModel.isInitialInboxLoading.collectAsStateWithLifecycle()
+    val incomingBanner by viewModel.incomingBanner.collectAsStateWithLifecycle()
+    val draftThreadsCount by viewModel.draftThreadsCount.collectAsStateWithLifecycle()
 
     // Hoisted LazyListState so returning from any conversation preserves exact scroll position
     val inboxListState = rememberLazyListState()
@@ -289,6 +292,7 @@ fun AvaSmsApp(
                                 categoryRules = categoryRules,
                                 selectedCategoryKey = selectedCategoryKey,
                                 unreadCountsByKey = categoryUnreadCountsByKey,
+                                draftThreadsCount = draftThreadsCount,
                                 activeSearchFilters = activeSearchFilters,
                                 onCategorySelected = viewModel::selectCategory,
                                 onCategoryKeySelected = viewModel::selectCategoryKey,
@@ -375,7 +379,8 @@ fun AvaSmsApp(
                                 },
                                 onShareTtsModel = viewModel::shareTtsModel,
                                 onOpenReceiveModel = viewModel::openReceiveModelSheet,
-                                onSetDefaultSmsClick = requestDefaultSms
+                                onSetDefaultSmsClick = requestDefaultSms,
+                                onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy
                             )
                         }
                     }
@@ -505,6 +510,7 @@ fun AvaSmsApp(
                             categoryRules = categoryRules,
                             selectedCategoryKey = selectedCategoryKey,
                             unreadCountsByKey = categoryUnreadCountsByKey,
+                            draftThreadsCount = draftThreadsCount,
                             activeSearchFilters = activeSearchFilters,
                             onCategorySelected = viewModel::selectCategory,
                             onCategoryKeySelected = viewModel::selectCategoryKey,
@@ -591,12 +597,34 @@ fun AvaSmsApp(
                             },
                             onShareTtsModel = viewModel::shareTtsModel,
                             onOpenReceiveModel = viewModel::openReceiveModelSheet,
-                            onSetDefaultSmsClick = requestDefaultSms
+                            onSetDefaultSmsClick = requestDefaultSms,
+                            onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy
                         )
                     }
                 }
             }
         }
+
+        // Live In-App Heads-Up Banner for incoming SMS from other conversations while AVA SMS is open
+        IncomingSmsHeadsUpBanner(
+            event = incomingBanner,
+            onOpenConversation = { event ->
+                currentDestination = MainDestination.INBOX
+                showNewMessage = false
+                viewModel.openConversationFromBanner(event)
+            },
+            onCopyOtp = { event, otp ->
+                clipboard.setText(AnnotatedString(otp))
+                viewModel.markThreadReadById(event.threadId, event.address)
+                viewModel.dismissIncomingBanner()
+                val localizedOtp = PhoneNumberUtilsExt.localizeDigits(otp, strings.isPersian)
+                viewModel.emitFeedback(
+                    if (strings.isPersian) "کد $localizedOtp کپی شد" else "Copied: $otp"
+                )
+            },
+            onDismiss = viewModel::dismissIncomingBanner,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
     }
 
     if (showOfflineToolsHub) {

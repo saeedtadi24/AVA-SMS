@@ -69,9 +69,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        com.example.sms.IncomingSmsEventBus.setAppForeground(true)
+    }
+
+    override fun onStop() {
+        com.example.sms.IncomingSmsEventBus.setAppForeground(false)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
-        viewModel.refreshSystemState()
+        viewModel.refreshSystemState(forceReload = true)
     }
 
     override fun onNewIntent(intent: Intent) {

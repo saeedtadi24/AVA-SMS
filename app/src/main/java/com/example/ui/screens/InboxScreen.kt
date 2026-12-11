@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,8 +78,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -125,6 +132,7 @@ fun InboxScreen(
     categoryRules: List<CustomCategoryRule> = emptyList(),
     selectedCategoryKey: String = selectedCategory.name,
     unreadCountsByKey: Map<String, Int> = emptyMap(),
+    draftThreadsCount: Int = 0,
     activeSearchFilters: Set<InboxSearchFilter> = emptySet(),
     onCategorySelected: (SmsCategory) -> Unit = {},
     onCategoryKeySelected: (String) -> Unit = { key ->
@@ -153,12 +161,15 @@ fun InboxScreen(
 ) {
     val strings = LocalAppStrings.current
     val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
+    val focusManager = LocalFocusManager.current
+    var isSearchFocused by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingSwipeDeleteThread by remember { mutableStateOf<ConversationThread?>(null) }
     val inSelectionMode = selectedThreadIds.isNotEmpty()
     val simsById = remember(activeSims) { activeSims.associateBy { it.subscriptionId } }
     val rulesById = remember(categoryRules) { categoryRules.associateBy { it.id } }
     val totalUnreadCount = unreadCountsByKey[SmsCategory.ALL.name] ?: unreadCounts[SmsCategory.ALL] ?: 0
+    val showSearchTags = isSearchFocused || searchQuery.isNotEmpty() || activeSearchFilters.isNotEmpty()
 
     Scaffold(
         modifier = modifier,
@@ -234,7 +245,16 @@ fun InboxScreen(
             } else {
                 InboxSearchHeader(
                     searchQuery = searchQuery,
+                    isSearchFocused = isSearchFocused,
+                    hasActiveFilters = activeSearchFilters.isNotEmpty(),
+                    onSearchFocusChange = { isSearchFocused = it },
                     onSearchQueryChange = onSearchQueryChange,
+                    onCloseSearch = {
+                        onSearchQueryChange("")
+                        onClearSearchFilters()
+                        focusManager.clearFocus()
+                        isSearchFocused = false
+                    },
                     onOpenOfflineTools = onOpenOfflineTools,
                     onOpenSettings = onOpenSettings
                 )
@@ -246,13 +266,20 @@ fun InboxScreen(
                     modifier = Modifier.weight(1f)
                 )
             } else {
-                // Quick Search Filter Tags (Unread, OTP, Pinned, Drafts)
-                SearchFilterTagsRow(
-                    activeFilters = activeSearchFilters,
-                    totalUnreadCount = totalUnreadCount,
-                    onToggleFilter = onToggleSearchFilter,
-                    onClearFilters = onClearSearchFilters
-                )
+                // Expandable Search Tags: ONLY Unread & Drafts, revealed cleanly when tapping Search
+                AnimatedVisibility(
+                    visible = !inSelectionMode && showSearchTags,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    SearchFilterTagsRow(
+                        activeFilters = activeSearchFilters,
+                        totalUnreadCount = totalUnreadCount,
+                        draftThreadsCount = draftThreadsCount,
+                        onToggleFilter = onToggleSearchFilter,
+                        onClearFilters = onClearSearchFilters
+                    )
+                }
 
                 // Customizable Category Quick-Access Bar
                 CategoryFilterRow(
@@ -411,12 +438,19 @@ fun InboxScreen(
 @Composable
 private fun InboxSearchHeader(
     searchQuery: String,
+    isSearchFocused: Boolean,
+    hasActiveFilters: Boolean,
+    onSearchFocusChange: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onCloseSearch: () -> Unit,
     onOpenOfflineTools: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
+    val focusRequester = remember { FocusRequester() }
+    val showClearAction = searchQuery.isNotEmpty() || isSearchFocused || hasActiveFilters
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -427,9 +461,16 @@ private fun InboxSearchHeader(
         Surface(
             modifier = Modifier
                 .weight(1f)
-                .height(50.dp),
+                .height(50.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .clickable { focusRequester.requestFocus() },
             shape = RoundedCornerShape(26.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = if (isSearchFocused || hasActiveFilters) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+            } else {
+                null
+            },
             tonalElevation = 1.dp
         ) {
             Row(
@@ -442,7 +483,8 @@ private fun InboxSearchHeader(
                 Icon(
                     imageVector = Icons.Filled.Search,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (isSearchFocused || hasActiveFilters) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(21.dp)
                 )
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -465,12 +507,20 @@ private fun InboxSearchHeader(
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .onFocusChanged { state -> onSearchFocusChange(state.isFocused) }
                             .testTag("inbox_search_input")
                     )
                 }
-                AnimatedVisibility(visible = searchQuery.isNotEmpty(), enter = fadeIn(), exit = fadeOut()) {
+                AnimatedVisibility(visible = showClearAction, enter = fadeIn(), exit = fadeOut()) {
                     IconButton(
-                        onClick = { onSearchQueryChange("") },
+                        onClick = {
+                            if (searchQuery.isNotEmpty()) {
+                                onSearchQueryChange("")
+                            } else {
+                                onCloseSearch()
+                            }
+                        },
                         modifier = Modifier
                             .size(34.dp)
                             .testTag("clear_search_button")
@@ -526,6 +576,7 @@ private fun InboxSearchHeader(
 private fun SearchFilterTagsRow(
     activeFilters: Set<InboxSearchFilter>,
     totalUnreadCount: Int,
+    draftThreadsCount: Int,
     onToggleFilter: (InboxSearchFilter) -> Unit,
     onClearFilters: () -> Unit
 ) {
@@ -535,21 +586,26 @@ private fun SearchFilterTagsRow(
     val tags = remember(fStrings) {
         listOf(
             Triple(InboxSearchFilter.UNREAD, fStrings.filterUnread, Icons.Filled.MarkChatUnread),
-            Triple(InboxSearchFilter.OTP, fStrings.filterOtp, Icons.Filled.Key),
-            Triple(InboxSearchFilter.PINNED, fStrings.filterPinned, Icons.Filled.PushPin),
             Triple(InboxSearchFilter.HAS_DRAFT, fStrings.filterDraft, Icons.Filled.Drafts)
         )
     }
 
     LazyRow(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("search_filter_tags_row"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(tags, key = { it.first.name }) { (filter, label, icon) ->
             val selected = filter in activeFilters
-            val unreadLabelSuffix = if (filter == InboxSearchFilter.UNREAD && totalUnreadCount > 0) {
-                " (${PhoneNumberUtilsExt.localizeDigits(if (totalUnreadCount > 99) "99+" else totalUnreadCount.toString(), strings.isPersian)})"
+            val count = when (filter) {
+                InboxSearchFilter.UNREAD -> totalUnreadCount
+                InboxSearchFilter.HAS_DRAFT -> draftThreadsCount
+                else -> 0
+            }
+            val countSuffix = if (count > 0) {
+                " (${PhoneNumberUtilsExt.localizeDigits(if (count > 99) "99+" else count.toString(), strings.isPersian)})"
             } else {
                 ""
             }
@@ -572,7 +628,7 @@ private fun SearchFilterTagsRow(
                 },
                 label = {
                     Text(
-                        text = "$label$unreadLabelSuffix",
+                        text = "$label$countSuffix",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )

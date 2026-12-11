@@ -1,6 +1,7 @@
 package com.example.sms
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -12,11 +13,13 @@ import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.model.CategoryAlertMode
+import com.example.util.PhoneNumberUtilsExt
 import com.example.util.SmsClassifier
 
 object SmsNotificationHelper {
@@ -31,13 +34,22 @@ object SmsNotificationHelper {
     const val ACTION_MARK_READ = "com.example.ava_sms.ACTION_MARK_READ"
     const val ACTION_DIRECT_REPLY = "com.example.ava_sms.ACTION_DIRECT_REPLY"
     const val ACTION_COPY_OTP = "com.example.ava_sms.ACTION_COPY_OTP"
+    const val ACTION_SNOOZE_REMINDER = "com.example.ava_sms.ACTION_SNOOZE_REMINDER"
+    const val ACTION_FIRE_SNOOZE_REMINDER = "com.example.ava_sms.ACTION_FIRE_SNOOZE_REMINDER"
 
     const val EXTRA_THREAD_ID = "extra_thread_id"
     const val EXTRA_ADDRESS = "extra_address"
+    const val EXTRA_SENDER_NAME = "extra_sender_name"
+    const val EXTRA_BODY = "extra_body"
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     const val EXTRA_OTP_CODE = "extra_otp_code"
     const val EXTRA_SUB_ID = "extra_sub_id"
+    const val EXTRA_ALERT_MODE = "extra_alert_mode"
+    const val EXTRA_CATEGORY_LABEL = "extra_category_label"
 
+    const val SNOOZE_DELAY_MS = 15 * 60 * 1000L
+
+    private const val BRAND_ACCENT_COLOR = 0xFF006A6A.toInt()
     private val ALARM_VIBRATION_PATTERN = longArrayOf(0L, 450L, 180L, 450L, 180L, 650L)
 
     fun ensureChannels(context: Context) {
@@ -116,9 +128,13 @@ object SmsNotificationHelper {
         threadId: Long,
         subscriptionId: Int,
         alertMode: CategoryAlertMode = CategoryAlertMode.NORMAL,
-        categoryLabel: String? = null
+        categoryLabel: String? = null,
+        isPersian: Boolean = true,
+        lockScreenPrivacy: Boolean = false,
+        isReminder: Boolean = false,
+        timestampMillis: Long = System.currentTimeMillis()
     ) {
-        if (alertMode == CategoryAlertMode.MUTE) return
+        if (alertMode == CategoryAlertMode.MUTE && !isReminder) return
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -129,7 +145,7 @@ object SmsNotificationHelper {
         }
 
         ensureChannels(context)
-        val notificationId = if (threadId > 0L) threadId.toInt() else address.hashCode()
+        val notificationId = computeNotificationId(threadId, address)
 
         val channelId = when (alertMode) {
             CategoryAlertMode.ALARM -> CHANNEL_URGENT_ALARM
@@ -150,18 +166,30 @@ object SmsNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        // Action: Mark as Read
         val markReadIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_MARK_READ
             putExtra(EXTRA_THREAD_ID, threadId)
+            putExtra(EXTRA_ADDRESS, address)
             putExtra(EXTRA_NOTIFICATION_ID, notificationId)
         }
         val markReadPendingIntent = PendingIntent.getBroadcast(
             context,
-            notificationId + 10000,
+            notificationId + 10_000,
             markReadIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val markReadLabel = if (isPersian) "خوانده شد" else "Mark read"
+        val markReadAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_view,
+            markReadLabel,
+            markReadPendingIntent
+        )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
 
+        // Action: Direct Inline Reply (RemoteInput)
         val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         } else {
@@ -176,26 +204,65 @@ object SmsNotificationHelper {
         }
         val replyPendingIntent = PendingIntent.getBroadcast(
             context,
-            notificationId + 20000,
+            notificationId + 20_000,
             replyIntent,
             replyFlags
         )
         val remoteInput = RemoteInput.Builder(KEY_DIRECT_REPLY)
-            .setLabel("Reply / پاسخ سریع")
+            .setLabel(if (isPersian) "پاسخ سریع..." else "Quick reply...")
             .build()
         val replyAction = NotificationCompat.Action.Builder(
             android.R.drawable.ic_menu_send,
-            "Reply",
+            if (isPersian) "پاسخ" else "Reply",
             replyPendingIntent
-        ).addRemoteInput(remoteInput).build()
+        )
+            .addRemoteInput(remoteInput)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
+            .build()
+
+        // Action: Smart 15-Minute Snooze Reminder
+        val snoozeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_SNOOZE_REMINDER
+            putExtra(EXTRA_THREAD_ID, threadId)
+            putExtra(EXTRA_ADDRESS, address)
+            putExtra(EXTRA_SENDER_NAME, senderName)
+            putExtra(EXTRA_BODY, body)
+            putExtra(EXTRA_SUB_ID, subscriptionId)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(EXTRA_ALERT_MODE, alertMode.name)
+            putExtra(EXTRA_CATEGORY_LABEL, categoryLabel)
+        }
+        val snoozePendingIntent = PendingIntent.getBroadcast(
+            context,
+            notificationId + 40_000,
+            snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val snoozeAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_lock_idle_alarm,
+            if (isPersian) "یادآوری ۱۵د" else "Snooze 15m",
+            snoozePendingIntent
+        )
+            .setShowsUserInterface(false)
+            .build()
 
         val titleBase = senderName.ifBlank { address }
-        val formattedTitle = if (!categoryLabel.isNullOrBlank() && alertMode == CategoryAlertMode.ALARM) {
-            "🔔 $titleBase • $categoryLabel"
-        } else if (!categoryLabel.isNullOrBlank()) {
-            "$titleBase • $categoryLabel"
+        val reminderPrefix = if (isReminder) {
+            if (isPersian) "⏰ یادآور • " else "⏰ Reminder • "
         } else {
-            titleBase
+            ""
+        }
+        val formattedTitle = buildString {
+            append(reminderPrefix)
+            if (!categoryLabel.isNullOrBlank() && alertMode == CategoryAlertMode.ALARM) {
+                append("🔔 ")
+            }
+            append(titleBase)
+            if (!categoryLabel.isNullOrBlank()) {
+                append(" • ")
+                append(categoryLabel)
+            }
         }
 
         val priority = when (alertMode) {
@@ -205,11 +272,25 @@ object SmsNotificationHelper {
             CategoryAlertMode.SILENT, CategoryAlertMode.MUTE -> NotificationCompat.PRIORITY_LOW
         }
 
+        // Rich MessagingStyle for authentic conversation-style SMS notifications
+        val mePerson = Person.Builder()
+            .setName(if (isPersian) "شما" else "You")
+            .build()
+        val senderPerson = Person.Builder()
+            .setName(formattedTitle)
+            .setKey(address)
+            .build()
+        val messagingStyle = NotificationCompat.MessagingStyle(mePerson)
+            .addMessage(body, timestampMillis, senderPerson)
+
         val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_ava_sms)
+            .setColor(BRAND_ACCENT_COLOR)
             .setContentTitle(formattedTitle)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setStyle(messagingStyle)
+            .setWhen(timestampMillis)
+            .setShowWhen(true)
             .setPriority(priority)
             .setCategory(
                 if (alertMode == CategoryAlertMode.ALARM) NotificationCompat.CATEGORY_ALARM
@@ -217,8 +298,57 @@ object SmsNotificationHelper {
             )
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
-            .addAction(replyAction)
-            .addAction(android.R.drawable.ic_menu_view, "Mark read", markReadPendingIntent)
+
+        // Lock-Screen Privacy Mode: hide sender & text on locked screen via setPublicVersion
+        if (lockScreenPrivacy) {
+            val publicNotification = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_stat_ava_sms)
+                .setColor(BRAND_ACCENT_COLOR)
+                .setContentTitle("AVA SMS")
+                .setContentText(if (isPersian) "پیامک جدید دریافت شد" else "New SMS message")
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .build()
+            builder
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicNotification)
+        } else {
+            builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        }
+
+        // Attach up to 3 most relevant actions:
+        // - OTP SMS: [Copy OTP, Mark read, Snooze 15m]
+        // - Regular SMS: [Direct Reply, Mark read, Snooze 15m]
+        val otpCode = SmsClassifier.extractOtp(body)
+        if (otpCode != null) {
+            val copyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = ACTION_COPY_OTP
+                putExtra(EXTRA_OTP_CODE, otpCode)
+                putExtra(EXTRA_THREAD_ID, threadId)
+                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val copyPendingIntent = PendingIntent.getBroadcast(
+                context,
+                notificationId + 30_000,
+                copyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val localizedOtp = PhoneNumberUtilsExt.localizeDigits(otpCode, isPersian)
+            val copyLabel = if (isPersian) "کپی $localizedOtp" else "Copy $otpCode"
+            builder.addAction(
+                NotificationCompat.Action.Builder(
+                    android.R.drawable.ic_menu_save,
+                    copyLabel,
+                    copyPendingIntent
+                ).setShowsUserInterface(false).build()
+            )
+            builder.addAction(markReadAction)
+            builder.addAction(snoozeAction)
+        } else {
+            builder.addAction(replyAction)
+            builder.addAction(markReadAction)
+            builder.addAction(snoozeAction)
+        }
 
         when (alertMode) {
             CategoryAlertMode.ALARM -> {
@@ -237,28 +367,49 @@ object SmsNotificationHelper {
             CategoryAlertMode.NORMAL, CategoryAlertMode.MUTE -> Unit
         }
 
-        val otpCode = SmsClassifier.extractOtp(body)
-        if (otpCode != null) {
-            val copyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-                action = ACTION_COPY_OTP
-                putExtra(EXTRA_OTP_CODE, otpCode)
-                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
-            }
-            val copyPendingIntent = PendingIntent.getBroadcast(
-                context,
-                notificationId + 30000,
-                copyIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder.addAction(
-                android.R.drawable.ic_menu_save,
-                "Copy $otpCode",
-                copyPendingIntent
-            )
-        }
-
         runCatching {
             NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        }
+    }
+
+    fun scheduleSnoozeReminder(
+        context: Context,
+        threadId: Long,
+        address: String,
+        senderName: String,
+        body: String,
+        subscriptionId: Int,
+        alertMode: CategoryAlertMode,
+        categoryLabel: String?,
+        delayMillis: Long = SNOOZE_DELAY_MS
+    ) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val triggerAt = System.currentTimeMillis() + delayMillis
+        val requestCode = computeNotificationId(threadId, address) + 60_000
+        val fireIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_FIRE_SNOOZE_REMINDER
+            putExtra(EXTRA_THREAD_ID, threadId)
+            putExtra(EXTRA_ADDRESS, address)
+            putExtra(EXTRA_SENDER_NAME, senderName)
+            putExtra(EXTRA_BODY, body)
+            putExtra(EXTRA_SUB_ID, subscriptionId)
+            putExtra(EXTRA_ALERT_MODE, alertMode.name)
+            putExtra(EXTRA_CATEGORY_LABEL, categoryLabel)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            fireIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        runCatching {
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+            if (canExact) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+            }
         }
     }
 
@@ -282,7 +433,8 @@ object SmsNotificationHelper {
             "AVA SMS • Scheduled failed ($recipientName)"
         }
         val notification = NotificationCompat.Builder(context, CHANNEL_SCHEDULED)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_ava_sms)
+            .setColor(BRAND_ACCENT_COLOR)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
@@ -290,16 +442,22 @@ object SmsNotificationHelper {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(
-                (System.currentTimeMillis() and 0x7FFF).toInt() + 50000,
+                (System.currentTimeMillis() and 0x7FFF).toInt() + 50_000,
                 notification
             )
         }
     }
 
-    fun cancelThreadNotification(context: Context, threadId: Long) {
-        if (threadId <= 0L) return
-        runCatching {
-            NotificationManagerCompat.from(context).cancel(threadId.toInt())
+    fun cancelThreadNotification(context: Context, threadId: Long, address: String = "") {
+        val manager = NotificationManagerCompat.from(context)
+        if (threadId > 0L) {
+            runCatching { manager.cancel(threadId.toInt()) }
+        }
+        if (address.isNotBlank()) {
+            runCatching { manager.cancel(address.hashCode()) }
         }
     }
+
+    fun computeNotificationId(threadId: Long, address: String): Int =
+        if (threadId > 0L) threadId.toInt() else address.hashCode()
 }

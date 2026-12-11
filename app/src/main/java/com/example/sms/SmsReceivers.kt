@@ -10,7 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Telephony
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
@@ -18,16 +20,26 @@ import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import com.example.data.local.AvaSmsDatabase
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.ThreadMetadataEntity
+import com.example.data.telephony.DefaultSmsHelper
 import com.example.data.telephony.TelephonySmsDataSource
+import com.example.model.CategoryAlertMode
 import com.example.model.ScheduledSmsStatus
+import com.example.model.SmsCategory
+import com.example.util.OfflineSmsAnalyzer
+import com.example.util.PhoneNumberUtilsExt
+import com.example.util.SmsClassifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * Required Default SMS App receiver for Telephony.SMS_DELIVER.
  * Combines multipart incoming SMS PDUs, stores them into Telephony.Sms.Inbox,
- * and shows a rich notification with Reply / Mark Read / Copy OTP actions.
+ * emits a live in-process event so open screens update immediately,
+ * and shows a rich notification with Reply / Mark Read / Copy OTP / Snooze & Privacy controls.
  */
 class SmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -58,44 +70,66 @@ class SmsDeliverReceiver : BroadcastReceiver() {
 
                 val dataSource = TelephonySmsDataSource(context)
                 val db = AvaSmsDatabase.getInstance(context)
+                val prefsRepo = PreferencesRepository(context)
+                val (isPersian, lockScreenPrivacy) = runCatching {
+                    prefsRepo.readNotificationConfig()
+                }.getOrDefault(true to false)
+
                 val blockedRules = db.blockedRuleDao().getAllSync().map {
-                    com.example.util.OfflineSmsAnalyzer.run { it.toDomain() }
+                    OfflineSmsAnalyzer.run { it.toDomain() }
                 }
                 val categoryRules = db.categoryRuleDao().getAllSync().map {
-                    com.example.util.OfflineSmsAnalyzer.run { it.toDomain() }
+                    OfflineSmsAnalyzer.run { it.toDomain() }
                 }.ifEmpty {
-                    com.example.util.OfflineSmsAnalyzer.defaultBuiltInRuleEntities().map {
-                        com.example.util.OfflineSmsAnalyzer.run { it.toDomain() }
+                    OfflineSmsAnalyzer.defaultBuiltInRuleEntities().map {
+                        OfflineSmsAnalyzer.run { it.toDomain() }
                     }
                 }
 
                 grouped.forEach { (sender, bodyBuilder) ->
                     val fullBody = bodyBuilder.toString()
+                    val isCurrentlyViewing = IncomingSmsEventBus.isViewingConversation(-1L, sender)
                     val (_, threadId) = dataSource.insertIncomingSmsSync(
                         address = sender,
                         body = fullBody,
                         timestampMillis = timestamp,
-                        subscriptionId = subId
+                        subscriptionId = subId,
+                        markRead = isCurrentlyViewing
                     )
+                    val isViewingThread = isCurrentlyViewing ||
+                        IncomingSmsEventBus.isViewingConversation(threadId, sender)
                     val displayName = dataSource.lookupContactNameSync(sender)
                     val hasContactMatch = displayName != sender
+                    val otpCode = SmsClassifier.extractOtp(fullBody)
 
                     // 1. Offline Spam & Blocked Sender enforcement
-                    if (com.example.util.OfflineSmsAnalyzer.isBlocked(sender, fullBody, blockedRules)) {
+                    if (OfflineSmsAnalyzer.isBlocked(sender, fullBody, blockedRules)) {
                         if (threadId > 0L) {
                             dataSource.markThreadAsRead(threadId)
                         }
+                        IncomingSmsEventBus.emitIncoming(
+                            IncomingSmsLiveEvent(
+                                threadId = threadId,
+                                address = sender,
+                                senderName = displayName,
+                                body = fullBody,
+                                timestampMillis = timestamp,
+                                subscriptionId = subId,
+                                otpCode = otpCode,
+                                isBlocked = true
+                            )
+                        )
                         return@forEach
                     }
 
                     // 2. Per-category custom rules (Alarm / Vibrate / Silent / Mute / Auto-Read / Auto-Archive)
-                    val threadKey = com.example.util.PhoneNumberUtilsExt.matchKey(sender)
+                    val threadKey = PhoneNumberUtilsExt.matchKey(sender)
                         .ifBlank { threadId.toString() }
                     val existingMeta = db.threadMetadataDao().getByKey(threadKey)
                     val manualBuiltIn = existingMeta?.manualCategory?.let { name ->
-                        runCatching { com.example.model.SmsCategory.valueOf(name) }.getOrNull()
+                        runCatching { SmsCategory.valueOf(name) }.getOrNull()
                     }
-                    val matchedRule = com.example.util.OfflineSmsAnalyzer.matchCategoryRule(
+                    val matchedRule = OfflineSmsAnalyzer.matchCategoryRule(
                         address = sender,
                         body = fullBody,
                         hasContactMatch = hasContactMatch,
@@ -104,12 +138,13 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         rules = categoryRules
                     )
 
-                    if (matchedRule?.autoMarkRead == true && threadId > 0L) {
+                    if ((matchedRule?.autoMarkRead == true || isViewingThread) && threadId > 0L) {
                         dataSource.markThreadAsRead(threadId)
                     }
-                    if (matchedRule?.autoArchive == true) {
+                    val autoArchived = matchedRule?.autoArchive == true
+                    if (autoArchived) {
                         db.threadMetadataDao().upsert(
-                            com.example.data.local.ThreadMetadataEntity(
+                            ThreadMetadataEntity(
                                 threadKey = threadKey,
                                 threadId = threadId,
                                 isPinned = false,
@@ -123,7 +158,28 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         )
                     }
 
-                    val alertMode = matchedRule?.alertMode ?: com.example.model.CategoryAlertMode.NORMAL
+                    // Emit live event immediately so the open Inbox / Conversation refreshes without delay
+                    IncomingSmsEventBus.emitIncoming(
+                        IncomingSmsLiveEvent(
+                            threadId = threadId,
+                            address = sender,
+                            senderName = displayName,
+                            body = fullBody,
+                            timestampMillis = timestamp,
+                            subscriptionId = subId,
+                            otpCode = otpCode,
+                            isBlocked = false,
+                            isAutoArchived = autoArchived
+                        )
+                    )
+
+                    // Suppress redundant system notification if user is already viewing this exact chat in foreground
+                    if (isViewingThread) {
+                        SmsNotificationHelper.cancelThreadNotification(context, threadId, sender)
+                        return@forEach
+                    }
+
+                    val alertMode = matchedRule?.alertMode ?: CategoryAlertMode.NORMAL
                     val customCategoryLabel = matchedRule?.name?.takeIf { it.isNotBlank() }
 
                     SmsNotificationHelper.showIncomingSmsNotification(
@@ -134,9 +190,78 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         threadId = threadId,
                         subscriptionId = subId,
                         alertMode = alertMode,
-                        categoryLabel = customCategoryLabel
+                        categoryLabel = customCategoryLabel,
+                        isPersian = isPersian,
+                        lockScreenPrivacy = lockScreenPrivacy,
+                        timestampMillis = timestamp
                     )
                 }
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+}
+
+/**
+ * Passive SMS_RECEIVED observer for when AVA SMS is open while NOT currently set as the
+ * system Default SMS App. Never writes duplicate rows to Telephony DB; instead emits live
+ * refresh events and in-app heads-up banners as soon as a new SMS arrives.
+ */
+class SmsReceivedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+        // When AVA SMS is already the Default SMS app, SmsDeliverReceiver handles everything.
+        if (DefaultSmsHelper.isDefaultSmsApp(context)) return
+
+        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+        if (messages.isNullOrEmpty()) return
+
+        val pendingResult = goAsync()
+        val extraSubIndex = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            intent.getIntExtra(
+                SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID
+            )
+        } else {
+            SubscriptionManager.INVALID_SUBSCRIPTION_ID
+        }
+        val subId = intent.getIntExtra("subscription", extraSubIndex)
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val grouped = LinkedHashMap<String, StringBuilder>()
+                var timestamp = System.currentTimeMillis()
+                messages.forEach { sms ->
+                    val sender = sms.displayOriginatingAddress ?: sms.originatingAddress ?: "Unknown"
+                    timestamp = sms.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    grouped.getOrPut(sender) { StringBuilder() }.append(sms.messageBody.orEmpty())
+                }
+
+                val dataSource = TelephonySmsDataSource(context)
+                grouped.forEach { (sender, bodyBuilder) ->
+                    val fullBody = bodyBuilder.toString()
+                    val displayName = dataSource.lookupContactNameSync(sender)
+                    val threadId = runCatching {
+                        Telephony.Threads.getOrCreateThreadId(context, sender)
+                    }.getOrDefault(-1L)
+
+                    IncomingSmsEventBus.emitIncoming(
+                        IncomingSmsLiveEvent(
+                            threadId = threadId,
+                            address = sender,
+                            senderName = displayName,
+                            body = fullBody,
+                            timestampMillis = timestamp,
+                            subscriptionId = subId,
+                            otpCode = SmsClassifier.extractOtp(fullBody)
+                        )
+                    )
+                }
+
+                // Follow-up sync shortly after the system default SMS app commits the row to Telephony DB
+                delay(550L)
+                IncomingSmsEventBus.notifyStoreChanged()
             } finally {
                 pendingResult.finish()
             }
@@ -203,6 +328,7 @@ class SmsStatusReceiver : BroadcastReceiver() {
                                     }
                                     runCatching { context.contentResolver.update(uri, values, null, null) }
                                 }
+                                IncomingSmsEventBus.notifyStoreChanged()
                                 SmsSender.emitStatusEvent(
                                     SmsSendStatusEvent(success = true, resultCode = code)
                                 )
@@ -216,6 +342,7 @@ class SmsStatusReceiver : BroadcastReceiver() {
                                 runCatching { context.contentResolver.update(uri, values, null, null) }
                             }
                             val reason = mapResultCodeToFailureReason(code)
+                            IncomingSmsEventBus.notifyStoreChanged()
                             SmsSender.emitStatusEvent(
                                 SmsSendStatusEvent(
                                     success = false,
@@ -240,6 +367,7 @@ class SmsStatusReceiver : BroadcastReceiver() {
                                 )
                             }
                             runCatching { context.contentResolver.update(uri, values, null, null) }
+                            IncomingSmsEventBus.notifyStoreChanged()
                         }
                     }
                 }
@@ -262,12 +390,13 @@ class SmsStatusReceiver : BroadcastReceiver() {
 }
 
 /**
- * Handles inline notification actions: Direct Reply, Mark as Read, and Copy OTP.
+ * Handles inline notification actions: Direct Reply, Mark as Read, Copy OTP, and Smart 15m Snooze.
  */
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val notificationId = intent.getIntExtra(SmsNotificationHelper.EXTRA_NOTIFICATION_ID, -1)
         val threadId = intent.getLongExtra(SmsNotificationHelper.EXTRA_THREAD_ID, -1L)
+        val address = intent.getStringExtra(SmsNotificationHelper.EXTRA_ADDRESS).orEmpty()
 
         when (intent.action) {
             SmsNotificationHelper.ACTION_COPY_OTP -> {
@@ -276,10 +405,28 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     val clipboard =
                         context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     clipboard?.setPrimaryClip(ClipData.newPlainText("OTP", otp))
-                    Toast.makeText(context, "Copied: $otp", Toast.LENGTH_SHORT).show()
                 }
                 if (notificationId != -1) {
                     NotificationManagerCompat.from(context).cancel(notificationId)
+                }
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val (isPersian, _) = runCatching {
+                            PreferencesRepository(context).readNotificationConfig()
+                        }.getOrDefault(true to false)
+                        if (threadId > 0L) {
+                            TelephonySmsDataSource(context).markThreadAsRead(threadId)
+                            IncomingSmsEventBus.notifyStoreChanged()
+                        }
+                        if (otp.isNotBlank()) {
+                            val localizedOtp = PhoneNumberUtilsExt.localizeDigits(otp, isPersian)
+                            val msg = if (isPersian) "کد $localizedOtp کپی شد" else "Copied: $otp"
+                            showMainToast(context, msg)
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
                 }
             }
 
@@ -287,10 +434,13 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
-                        TelephonySmsDataSource(context).markThreadAsRead(threadId)
+                        if (threadId > 0L) {
+                            TelephonySmsDataSource(context).markThreadAsRead(threadId)
+                        }
                         if (notificationId != -1) {
                             NotificationManagerCompat.from(context).cancel(notificationId)
                         }
+                        IncomingSmsEventBus.notifyStoreChanged()
                     } finally {
                         pendingResult.finish()
                     }
@@ -303,7 +453,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     ?.toString()
                     ?.trim()
                     .orEmpty()
-                val address = intent.getStringExtra(SmsNotificationHelper.EXTRA_ADDRESS).orEmpty()
                 val subId = intent.getIntExtra(
                     SmsNotificationHelper.EXTRA_SUB_ID,
                     SubscriptionManager.INVALID_SUBSCRIPTION_ID
@@ -313,16 +462,117 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     CoroutineScope(Dispatchers.IO).launch {
                         try {
                             SmsSender.sendSms(context, address, replyText, subId)
-                            TelephonySmsDataSource(context).markThreadAsRead(threadId)
+                            if (threadId > 0L) {
+                                TelephonySmsDataSource(context).markThreadAsRead(threadId)
+                            }
                             if (notificationId != -1) {
                                 NotificationManagerCompat.from(context).cancel(notificationId)
                             }
+                            IncomingSmsEventBus.notifyStoreChanged()
+                            val (isPersian, _) = runCatching {
+                                PreferencesRepository(context).readNotificationConfig()
+                            }.getOrDefault(true to false)
+                            showMainToast(
+                                context,
+                                if (isPersian) "پاسخ ارسال شد" else "Reply sent"
+                            )
                         } finally {
                             pendingResult.finish()
                         }
                     }
                 }
             }
+
+            SmsNotificationHelper.ACTION_SNOOZE_REMINDER -> {
+                val senderName = intent.getStringExtra(SmsNotificationHelper.EXTRA_SENDER_NAME).orEmpty()
+                val body = intent.getStringExtra(SmsNotificationHelper.EXTRA_BODY).orEmpty()
+                val subId = intent.getIntExtra(
+                    SmsNotificationHelper.EXTRA_SUB_ID,
+                    SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                )
+                val alertMode = intent.getStringExtra(SmsNotificationHelper.EXTRA_ALERT_MODE)
+                    ?.let { runCatching { CategoryAlertMode.valueOf(it) }.getOrNull() }
+                    ?: CategoryAlertMode.NORMAL
+                val categoryLabel = intent.getStringExtra(SmsNotificationHelper.EXTRA_CATEGORY_LABEL)
+
+                if (notificationId != -1) {
+                    NotificationManagerCompat.from(context).cancel(notificationId)
+                }
+                SmsNotificationHelper.scheduleSnoozeReminder(
+                    context = context,
+                    threadId = threadId,
+                    address = address,
+                    senderName = senderName,
+                    body = body,
+                    subscriptionId = subId,
+                    alertMode = alertMode,
+                    categoryLabel = categoryLabel
+                )
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val (isPersian, _) = runCatching {
+                            PreferencesRepository(context).readNotificationConfig()
+                        }.getOrDefault(true to false)
+                        showMainToast(
+                            context,
+                            if (isPersian) "۱۵ دقیقه دیگر دوباره یادآوری می‌شود"
+                            else "Reminder snoozed for 15 minutes"
+                        )
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+
+            SmsNotificationHelper.ACTION_FIRE_SNOOZE_REMINDER -> {
+                val senderName = intent.getStringExtra(SmsNotificationHelper.EXTRA_SENDER_NAME).orEmpty()
+                val body = intent.getStringExtra(SmsNotificationHelper.EXTRA_BODY).orEmpty()
+                val subId = intent.getIntExtra(
+                    SmsNotificationHelper.EXTRA_SUB_ID,
+                    SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                )
+                val alertMode = intent.getStringExtra(SmsNotificationHelper.EXTRA_ALERT_MODE)
+                    ?.let { runCatching { CategoryAlertMode.valueOf(it) }.getOrNull() }
+                    ?: CategoryAlertMode.NORMAL
+                val categoryLabel = intent.getStringExtra(SmsNotificationHelper.EXTRA_CATEGORY_LABEL)
+
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        // Only re-notify if the conversation is still unread and not currently open in foreground
+                        val stillUnread = TelephonySmsDataSource(context)
+                            .hasUnreadMessagesInThreadSync(threadId, address)
+                        val viewingNow = IncomingSmsEventBus.isViewingConversation(threadId, address)
+                        if (stillUnread && !viewingNow) {
+                            val (isPersian, lockScreenPrivacy) = runCatching {
+                                PreferencesRepository(context).readNotificationConfig()
+                            }.getOrDefault(true to false)
+                            SmsNotificationHelper.showIncomingSmsNotification(
+                                context = context,
+                                senderName = senderName,
+                                address = address,
+                                body = body,
+                                threadId = threadId,
+                                subscriptionId = subId,
+                                alertMode = alertMode,
+                                categoryLabel = categoryLabel,
+                                isPersian = isPersian,
+                                lockScreenPrivacy = lockScreenPrivacy,
+                                isReminder = true
+                            )
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showMainToast(context: Context, message: String) {
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(context.applicationContext, message, Toast.LENGTH_SHORT).show()
         }
     }
 }
@@ -351,6 +601,7 @@ class ScheduledSmsReceiver : BroadcastReceiver() {
                 )
                 if (sendResult.isSuccess) {
                     dao.updateStatus(scheduledId, ScheduledSmsStatus.SENT.name)
+                    IncomingSmsEventBus.notifyStoreChanged()
                     SmsNotificationHelper.showScheduledSmsStatusNotification(
                         context = context,
                         recipientName = item.recipientName.ifBlank { item.recipientAddress },

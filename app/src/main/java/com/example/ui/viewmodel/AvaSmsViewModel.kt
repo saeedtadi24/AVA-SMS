@@ -25,6 +25,7 @@ import com.example.model.ScheduledSmsStatus
 import com.example.model.SimInfo
 import com.example.model.SmsCategory
 import com.example.model.SmsMessage
+import com.example.model.SmsMessageType
 import com.example.model.StarredMessageItem
 import com.example.model.TtsEngineType
 import com.example.model.TtsVoiceGenderPreference
@@ -38,6 +39,9 @@ import com.example.share.ModelShareCoordinator
 import com.example.share.ModelShareUiState
 import com.example.share.ShareableModelInfo
 import com.example.share.ShareableModelKind
+import com.example.sms.IncomingSmsEventBus
+import com.example.sms.IncomingSmsLiveEvent
+import com.example.sms.SmsNotificationHelper
 import com.example.sms.SmsSendException
 import com.example.sms.SmsSendFailureReason
 import com.example.sms.SmsSender
@@ -69,6 +73,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -185,9 +190,13 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     private val _uiEvent = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val uiEvent: SharedFlow<String> = _uiEvent.asSharedFlow()
 
+    private val _incomingBanner = MutableStateFlow<IncomingSmsLiveEvent?>(null)
+    val incomingBanner: StateFlow<IncomingSmsLiveEvent?> = _incomingBanner.asStateFlow()
+
     val isInitialInboxLoading: StateFlow<Boolean> = repository.isInitialLoading
 
     private var refreshAllJob: Job? = null
+    private var incomingBannerDismissJob: Job? = null
     private var lastFullRefreshElapsedMs: Long = 0L
 
     val allConversations: StateFlow<List<ConversationThread>> = repository.conversationsFlow
@@ -348,6 +357,14 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             initialValue = emptyMap()
         )
 
+    val draftThreadsCount: StateFlow<Int> = allConversations
+        .map { threads -> threads.count { !it.isArchived && !it.isBlocked && it.draftText.isNotBlank() } }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = 0
+        )
+
     private val activeChatSession = combine(
         _activeConversationKey,
         _activeMessages,
@@ -414,6 +431,8 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     init {
         refreshSystemState()
         observeSmsStoreChanges()
+        observeLiveIncomingSms()
+        observeActiveConversationTracking()
         observeDefaultSimPreference()
         observeSmsSendStatus()
         seedOfflineQuickTemplates()
@@ -479,11 +498,117 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     private fun observeSmsStoreChanges() {
         viewModelScope.launch {
             repository.smsChangesFlow.collectLatest {
-                delay(150L)
+                delay(120L)
                 if (DefaultSmsHelper.hasReadSmsPermission(appContext)) {
                     repository.refreshThreadsOnly()
                     reloadActiveConversationMessages()
                 }
+            }
+        }
+    }
+
+    private fun observeActiveConversationTracking() {
+        viewModelScope.launch {
+            _activeConversationKey.collect { key ->
+                IncomingSmsEventBus.setActiveConversation(key?.threadId, key?.address)
+            }
+        }
+    }
+
+    private fun observeLiveIncomingSms() {
+        // Direct store-change events from receivers (Reply, Mark Read, Copy OTP, Delivered, SMS_RECEIVED follow-up)
+        viewModelScope.launch {
+            IncomingSmsEventBus.storeChangedEvents.collectLatest {
+                delay(80L)
+                if (DefaultSmsHelper.hasReadSmsPermission(appContext)) {
+                    repository.refreshThreadsOnly()
+                    reloadActiveConversationMessages()
+                }
+            }
+        }
+
+        // Immediate live incoming SMS events while app is open
+        viewModelScope.launch {
+            IncomingSmsEventBus.incomingEvents.collect { event ->
+                val isSameOpenChat = IncomingSmsEventBus.isViewingConversation(
+                    threadId = event.threadId,
+                    address = event.address
+                )
+
+                if (isSameOpenChat) {
+                    // Optimistically append so the user sees the incoming SMS instantly even if DB commit lags
+                    val existing = _activeMessages.value
+                    val alreadyPresent = existing.any {
+                        it.isIncoming &&
+                            it.body == event.body &&
+                            kotlin.math.abs(it.dateMillis - event.timestampMillis) <= 10_000L
+                    }
+                    if (!alreadyPresent) {
+                        val synthetic = SmsMessage(
+                            id = -System.nanoTime(),
+                            threadId = event.threadId,
+                            address = event.address,
+                            body = event.body,
+                            dateMillis = event.timestampMillis,
+                            isRead = true,
+                            type = SmsMessageType.INBOX,
+                            subscriptionId = event.subscriptionId,
+                            otpCode = event.otpCode
+                        )
+                        _activeMessages.value = existing + synthetic
+                    }
+                    SmsNotificationHelper.cancelThreadNotification(appContext, event.threadId, event.address)
+                } else if (!event.isBlocked && !event.isAutoArchived && IncomingSmsEventBus.isAppInForeground.value) {
+                    showIncomingBanner(event)
+                }
+
+                // Reconcile immediately + follow-up sync for OEMs / non-default SMS delay
+                if (DefaultSmsHelper.hasReadSmsPermission(appContext)) {
+                    repository.refreshThreadsOnly()
+                    reloadActiveConversationMessages()
+                    if (isSameOpenChat && event.threadId > 0L) {
+                        repository.markThreadAsRead(event.threadId)
+                    }
+                    launch {
+                        delay(500L)
+                        repository.refreshThreadsOnly()
+                        reloadActiveConversationMessages()
+                        if (isSameOpenChat && event.threadId > 0L) {
+                            repository.markThreadAsRead(event.threadId)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showIncomingBanner(event: IncomingSmsLiveEvent) {
+        _incomingBanner.value = event
+        incomingBannerDismissJob?.cancel()
+        incomingBannerDismissJob = viewModelScope.launch {
+            delay(4_500L)
+            if (_incomingBanner.value == event) {
+                _incomingBanner.value = null
+            }
+        }
+    }
+
+    fun dismissIncomingBanner() {
+        incomingBannerDismissJob?.cancel()
+        _incomingBanner.value = null
+    }
+
+    fun openConversationFromBanner(event: IncomingSmsLiveEvent) {
+        dismissIncomingBanner()
+        SmsNotificationHelper.cancelThreadNotification(appContext, event.threadId, event.address)
+        openConversationFromNotification(event.threadId, event.address)
+    }
+
+    fun markThreadReadById(threadId: Long, address: String = "") {
+        SmsNotificationHelper.cancelThreadNotification(appContext, threadId, address)
+        if (threadId > 0L) {
+            viewModelScope.launch {
+                repository.markThreadAsRead(threadId)
             }
         }
     }
@@ -1111,6 +1236,10 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setMessageTextScale(scale: Float) {
         viewModelScope.launch { preferencesRepository.setMessageTextScale(scale) }
+    }
+
+    fun setNotificationLockScreenPrivacy(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setNotificationLockScreenPrivacy(enabled) }
     }
 
     fun downloadTtsModel(spec: TtsModelSpec, installedToast: String) {

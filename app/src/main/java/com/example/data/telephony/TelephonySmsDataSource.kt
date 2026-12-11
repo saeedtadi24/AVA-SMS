@@ -42,7 +42,7 @@ class TelephonySmsDataSource(private val context: Context) {
                 trySend(Unit)
             }
         }
-        val registered = runCatching {
+        val registeredSms = runCatching {
             context.contentResolver.registerContentObserver(
                 Telephony.Sms.CONTENT_URI,
                 true,
@@ -50,9 +50,17 @@ class TelephonySmsDataSource(private val context: Context) {
             )
             true
         }.getOrDefault(false)
+        val registeredMmsSms = runCatching {
+            context.contentResolver.registerContentObserver(
+                Telephony.MmsSms.CONTENT_URI,
+                true,
+                observer
+            )
+            true
+        }.getOrDefault(false)
 
         awaitClose {
-            if (registered) {
+            if (registeredSms || registeredMmsSms) {
                 runCatching { context.contentResolver.unregisterContentObserver(observer) }
             }
         }
@@ -425,15 +433,16 @@ class TelephonySmsDataSource(private val context: Context) {
         address: String,
         body: String,
         timestampMillis: Long,
-        subscriptionId: Int
+        subscriptionId: Int,
+        markRead: Boolean = false
     ): Pair<Uri?, Long> {
         val values = ContentValues().apply {
             put(Telephony.Sms.ADDRESS, address)
             put(Telephony.Sms.BODY, body)
             put(Telephony.Sms.DATE, timestampMillis)
             put(Telephony.Sms.DATE_SENT, timestampMillis)
-            put(Telephony.Sms.READ, 0)
-            put(Telephony.Sms.SEEN, 0)
+            put(Telephony.Sms.READ, if (markRead) 1 else 0)
+            put(Telephony.Sms.SEEN, if (markRead) 1 else 0)
             put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
             if (subscriptionId > 0) {
                 put(Telephony.Sms.SUBSCRIPTION_ID, subscriptionId)
@@ -459,7 +468,40 @@ class TelephonySmsDataSource(private val context: Context) {
                 }
             }
         }
+        if (threadId <= 0L && address.isNotBlank()) {
+            threadId = runCatching {
+                Telephony.Threads.getOrCreateThreadId(context, address)
+            }.getOrDefault(-1L)
+        }
+        runCatching {
+            context.contentResolver.notifyChange(Telephony.Sms.CONTENT_URI, null)
+            context.contentResolver.notifyChange(Telephony.MmsSms.CONTENT_URI, null)
+        }
         return uri to threadId
+    }
+
+    fun hasUnreadMessagesInThreadSync(threadId: Long, address: String): Boolean {
+        if (!DefaultSmsHelper.hasReadSmsPermission(context)) return true
+        val selection: String
+        val args: Array<String>
+        if (threadId > 0L) {
+            selection = "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0 AND ${Telephony.Sms.TYPE} = ?"
+            args = arrayOf(threadId.toString(), Telephony.Sms.MESSAGE_TYPE_INBOX.toString())
+        } else if (address.isNotBlank()) {
+            selection = "${Telephony.Sms.ADDRESS} = ? AND ${Telephony.Sms.READ} = 0 AND ${Telephony.Sms.TYPE} = ?"
+            args = arrayOf(address, Telephony.Sms.MESSAGE_TYPE_INBOX.toString())
+        } else {
+            return false
+        }
+        return runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                arrayOf(Telephony.Sms._ID),
+                selection,
+                args,
+                null
+            )?.use { cursor -> cursor.count > 0 } ?: false
+        }.getOrDefault(false)
     }
 
     fun lookupContactNameSync(address: String): String {

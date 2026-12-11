@@ -147,7 +147,8 @@ data class UserPreferences(
     val ttsVoiceGender: TtsVoiceGenderPreference = TtsVoiceGenderPreference.AUTO,
     val ttsVoicePersona: TtsVoicePersona = TtsVoicePersona.CONVERSATIONAL,
     val ttsConversationalMode: Boolean = true,
-    val messageTextScale: Float = 1.0f
+    val messageTextScale: Float = 1.0f,
+    val notificationLockScreenPrivacy: Boolean = false
 )
 
 enum class ScheduledSmsStatus {

@@ -91,7 +91,15 @@ data class SmartFeatureStrings(
     val bankWithdrawalLabel: String,
     val bankTomanUnit: String,
     val bankNoDataTitle: String,
-    val bankNoDataSubtitle: String
+    val bankNoDataSubtitle: String,
+    // Notifications & Live Incoming Banner
+    val notificationPrivacySectionTitle: String,
+    val lockScreenPrivacyTitle: String,
+    val lockScreenPrivacySubtitle: String,
+    val notificationFeaturesBadge: String,
+    val incomingBannerNewSms: String,
+    val incomingBannerCopyOtpFormat: String,
+    val incomingBannerDismiss: String
 )
 
 private val FaSmartFeatureStrings = SmartFeatureStrings(
@@ -175,7 +183,14 @@ private val FaSmartFeatureStrings = SmartFeatureStrings(
     bankWithdrawalLabel = "برداشت",
     bankTomanUnit = "تومان",
     bankNoDataTitle = "تراکنش بانکی در این بازه پیدا نشد",
-    bankNoDataSubtitle = "پیامک‌های واریز و برداشت بانک‌های ایرانی به‌صورت خودکار و آفلاین تحلیل می‌شوند."
+    bankNoDataSubtitle = "پیامک‌های واریز و برداشت بانک‌های ایرانی به‌صورت خودکار و آفلاین تحلیل می‌شوند.",
+    notificationPrivacySectionTitle = "اعلان‌ها و حریم خصوصی",
+    lockScreenPrivacyTitle = "مخفی‌سازی متن پیامک روی صفحه قفل",
+    lockScreenPrivacySubtitle = "در حالت قفل فقط عبارت «پیامک جدید» نمایش داده شود تا متن پیام و کدهای تایید محفوظ بماند",
+    notificationFeaturesBadge = "پاسخ سریع • کپی فوری کد تایید • یادآور ۱۵ دقیقه‌ای",
+    incomingBannerNewSms = "پیامک جدید",
+    incomingBannerCopyOtpFormat = "کپی %s",
+    incomingBannerDismiss = "بستن"
 )
 
 private val EnSmartFeatureStrings = SmartFeatureStrings(
@@ -259,7 +274,14 @@ private val EnSmartFeatureStrings = SmartFeatureStrings(
     bankWithdrawalLabel = "Expense",
     bankTomanUnit = "Toman",
     bankNoDataTitle = "No bank transactions found",
-    bankNoDataSubtitle = "Bank deposit and withdrawal SMS messages are parsed locally offline."
+    bankNoDataSubtitle = "Bank deposit and withdrawal SMS messages are parsed locally offline.",
+    notificationPrivacySectionTitle = "Notifications & Privacy",
+    lockScreenPrivacyTitle = "Hide SMS content on lock screen",
+    lockScreenPrivacySubtitle = "Show only 'New SMS message' while locked to keep messages and OTP codes private",
+    notificationFeaturesBadge = "Direct reply • Instant OTP copy • 15-min snooze",
+    incomingBannerNewSms = "New SMS",
+    incomingBannerCopyOtpFormat = "Copy %s",
+    incomingBannerDismiss = "Dismiss"
 )
 
 fun smartFeatureStrings(isPersian: Boolean): SmartFeatureStrings =

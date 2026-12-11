@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
@@ -319,9 +320,11 @@ fun SettingsScreen(
     onShareTtsModel: (TtsModelSpec) -> Unit,
     onOpenReceiveModel: () -> Unit,
     onSetDefaultSmsClick: () -> Unit,
+    onNotificationLockScreenPrivacyChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { com.example.util.smartFeatureStrings(strings.isPersian) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -387,6 +390,51 @@ fun SettingsScreen(
                             Text(strings.setAsDefault)
                         }
                     }
+                }
+            }
+
+            // Notifications & Lock-Screen Privacy Section
+            SettingsSectionCard(
+                title = fStrings.notificationPrivacySectionTitle,
+                icon = Icons.Filled.NotificationsActive
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = fStrings.lockScreenPrivacyTitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = fStrings.lockScreenPrivacySubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = preferences.notificationLockScreenPrivacy,
+                        onCheckedChange = onNotificationLockScreenPrivacyChange,
+                        modifier = Modifier.testTag("settings_lock_screen_privacy_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                ) {
+                    Text(
+                        text = fStrings.notificationFeaturesBadge,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
                 }
             }
 

@@ -20,7 +20,9 @@ import com.example.model.VoiceEngineType
 import com.example.tts.TtsModelCatalog
 import com.example.voice.VoiceModelCatalog
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.util.Locale
 
 private val Context.avaSmsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "ava_sms_preferences"
@@ -46,6 +48,7 @@ class PreferencesRepository(private val context: Context) {
         val TTS_VOICE_PERSONA = stringPreferencesKey("tts_voice_persona")
         val TTS_CONVERSATIONAL_MODE = booleanPreferencesKey("tts_conversational_mode")
         val MESSAGE_TEXT_SCALE = floatPreferencesKey("message_text_scale")
+        val NOTIFICATION_LOCK_SCREEN_PRIVACY = booleanPreferencesKey("notification_lock_screen_privacy")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.avaSmsDataStore.data.map { prefs ->
@@ -98,7 +101,8 @@ class PreferencesRepository(private val context: Context) {
             ttsVoiceGender = ttsVoiceGender,
             ttsVoicePersona = ttsVoicePersona,
             ttsConversationalMode = prefs[Keys.TTS_CONVERSATIONAL_MODE] ?: true,
-            messageTextScale = (prefs[Keys.MESSAGE_TEXT_SCALE] ?: 1.0f).coerceIn(0.75f, 2.0f)
+            messageTextScale = (prefs[Keys.MESSAGE_TEXT_SCALE] ?: 1.0f).coerceIn(0.75f, 2.0f),
+            notificationLockScreenPrivacy = prefs[Keys.NOTIFICATION_LOCK_SCREEN_PRIVACY] ?: false
         )
     }
 
@@ -168,5 +172,22 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setMessageTextScale(scale: Float) {
         context.avaSmsDataStore.edit { it[Keys.MESSAGE_TEXT_SCALE] = scale.coerceIn(0.75f, 2.0f) }
+    }
+
+    suspend fun setNotificationLockScreenPrivacy(enabled: Boolean) {
+        context.avaSmsDataStore.edit { it[Keys.NOTIFICATION_LOCK_SCREEN_PRIVACY] = enabled }
+    }
+
+    suspend fun readNotificationConfig(): Pair<Boolean, Boolean> {
+        val prefs = preferencesFlow.first()
+        val isPersian = when (prefs.language) {
+            AppLanguage.PERSIAN -> true
+            AppLanguage.ENGLISH -> false
+            AppLanguage.SYSTEM -> {
+                val lang = Locale.getDefault().language.lowercase(Locale.US)
+                lang == "fa" || lang == "per" || lang == "fas"
+            }
+        }
+        return isPersian to prefs.notificationLockScreenPrivacy
     }
 }
