@@ -130,6 +130,14 @@ enum class TtsVoicePersona {
     ENERGETIC
 }
 
+enum class SwipeRowAction {
+    ARCHIVE,
+    DELETE,
+    PIN,
+    MARK_READ,
+    NONE
+}
+
 data class UserPreferences(
     val language: AppLanguage = AppLanguage.PERSIAN,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -148,7 +156,9 @@ data class UserPreferences(
     val ttsVoicePersona: TtsVoicePersona = TtsVoicePersona.CONVERSATIONAL,
     val ttsConversationalMode: Boolean = true,
     val messageTextScale: Float = 1.0f,
-    val notificationLockScreenPrivacy: Boolean = false
+    val notificationLockScreenPrivacy: Boolean = false,
+    val swipeStartToEndAction: SwipeRowAction = SwipeRowAction.ARCHIVE,
+    val swipeEndToStartAction: SwipeRowAction = SwipeRowAction.DELETE
 )
 
 enum class ScheduledSmsStatus {

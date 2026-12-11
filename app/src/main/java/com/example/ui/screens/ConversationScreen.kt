@@ -22,6 +22,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Call
@@ -53,14 +56,17 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -77,6 +83,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -124,8 +131,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.example.model.DeliveryStatus
@@ -160,11 +169,17 @@ import com.example.ui.components.buildHighlightedMessageText
 import com.example.ui.theme.Sim1Accent
 import com.example.ui.theme.Sim2Accent
 import com.example.ui.viewmodel.ActiveConversationUiState
+import com.example.util.ContactIntentHelper
 import com.example.util.JalaliCalendar
 import com.example.util.LocalAppStrings
+import com.example.util.OfflineBackupExporter
 import com.example.util.OfflineVoiceInputController
+import com.example.util.OpenContactResult
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.ReactionKind
+import com.example.util.SmartEntityExtractor
+import com.example.util.SmartEntityType
+import com.example.util.SmartSmsEntity
 import com.example.util.SmsClassifier
 import com.example.util.SmsReactionParser
 import com.example.util.SmsTtsController
@@ -291,6 +306,32 @@ fun ConversationScreen(
     val latestOnSaveDraft by rememberUpdatedState(onSaveDraft)
     val latestMessageInput by rememberUpdatedState(messageInput)
     val latestUserModifiedDraft by rememberUpdatedState(userModifiedDraft)
+
+    val exportChatLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val transcript = OfflineBackupExporter.buildConversationTranscript(
+                    displayName = state.displayName,
+                    address = state.address,
+                    messages = state.messages,
+                    isPersian = latestStrings.isPersian
+                )
+                val success = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(transcript.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } != null
+                    }.getOrDefault(false)
+                }
+                latestOnFeedback(
+                    if (success) fStrings.exportConversationSuccess else fStrings.exportConversationError
+                )
+            }
+        }
+    }
 
     // Hydrate persisted Room draft once when opening a conversation
     LaunchedEffect(state.address, state.savedDraftText) {
@@ -645,7 +686,33 @@ fun ConversationScreen(
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .minimumInteractiveComponentSize()
+                            .clickable(
+                                onClickLabel = fStrings.openContactContentDesc,
+                                onClick = {
+                                    when (
+                                        ContactIntentHelper.openOrAddContact(
+                                            context = context,
+                                            address = state.address,
+                                            displayName = state.displayName
+                                        )
+                                    ) {
+                                        OpenContactResult.NonDialableSender -> {
+                                            onFeedback(fStrings.nonDialableSenderContactHint)
+                                        }
+                                        OpenContactResult.Failed -> {
+                                            onFeedback(fStrings.openContactFailedToast)
+                                        }
+                                        OpenContactResult.OpenedExisting,
+                                        OpenContactResult.OpenedAddContact -> Unit
+                                    }
+                                }
+                            )
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("conversation_contact_avatar_button")
                     ) {
                         ContactAvatar(
                             displayName = state.displayName,
@@ -770,6 +837,26 @@ fun ConversationScreen(
                                     showOverflowMenu = false
                                     showCategoryDialog = true
                                 }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(fStrings.exportConversationMenu) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Download,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val fileName = OfflineBackupExporter.buildSuggestedChatFileName(
+                                        displayName = state.displayName,
+                                        address = state.address
+                                    )
+                                    runCatching { exportChatLauncher.launch(fileName) }
+                                        .onFailure { onFeedback(fStrings.exportConversationError) }
+                                },
+                                modifier = Modifier.testTag("conversation_export_chat_menu_item")
                             )
                             DropdownMenuItem(
                                 text = {
@@ -948,6 +1035,27 @@ fun ConversationScreen(
                             onCopyOtp = { otp ->
                                 clipboard.setText(AnnotatedString(otp))
                                 onFeedback("${strings.codeCopied}: $otp")
+                            },
+                            onCopySmartEntity = { entity ->
+                                clipboard.setText(AnnotatedString(entity.cleanValue))
+                                val toast = when (entity.type) {
+                                    SmartEntityType.BANK_CARD -> "${fStrings.copiedCardToast}: ${entity.displayLabel}"
+                                    SmartEntityType.SHEBA -> "${fStrings.copiedShebaToast}: ${entity.displayLabel}"
+                                    SmartEntityType.PHONE_NUMBER -> "${fStrings.copiedPhoneToast}: ${entity.cleanValue}"
+                                    SmartEntityType.URL -> "${strings.messageCopied}: ${entity.displayLabel}"
+                                }
+                                onFeedback(toast)
+                            },
+                            onDialSmartPhone = { phone ->
+                                val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))
+                                runCatching { context.startActivity(dialIntent) }
+                            },
+                            onOpenSmartUrl = { url ->
+                                val lower = url.lowercase()
+                                if (lower.startsWith("https://") || lower.startsWith("http://")) {
+                                    val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    runCatching { context.startActivity(viewIntent) }
+                                }
                             },
                             onDoubleClick = { quickReactionTargetMessage = message },
                             onReactionBadgeClick = { quickReactionTargetMessage = message },
@@ -1465,7 +1573,7 @@ private fun UnreadMessagesDivider(unreadCount: Int) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubbleRow(
     message: SmsMessage,
@@ -1479,11 +1587,18 @@ private fun MessageBubbleRow(
     isSearchFocused: Boolean = false,
     onToggleSpeak: () -> Unit = {},
     onCopyOtp: (String) -> Unit,
+    onCopySmartEntity: (SmartSmsEntity) -> Unit = {},
+    onDialSmartPhone: (String) -> Unit = {},
+    onOpenSmartUrl: (String) -> Unit = {},
     onDoubleClick: () -> Unit = {},
     onReactionBadgeClick: () -> Unit = {},
     onLongClick: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
+    val smartEntities = remember(message.body, message.otpCode) {
+        SmartEntityExtractor.extract(body = message.body, otpCode = message.otpCode)
+    }
     val isIncoming = message.isIncoming
     val highlightUnread = isIncoming && isUnreadHighlight
     val baseBodyStyle = MaterialTheme.typography.bodyLarge
@@ -1607,6 +1722,166 @@ private fun MessageBubbleRow(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+
+                if (smartEntities.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val chipBg = if (isIncoming) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f)
+                    }
+                    val chipFg = if (isIncoming) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onPrimary
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        smartEntities.forEachIndexed { idx, entity ->
+                            when (entity.type) {
+                                SmartEntityType.BANK_CARD,
+                                SmartEntityType.SHEBA -> {
+                                    val icon = if (entity.type == SmartEntityType.BANK_CARD) {
+                                        Icons.Filled.CreditCard
+                                    } else {
+                                        Icons.Filled.AccountBalance
+                                    }
+                                    val prefix = if (entity.type == SmartEntityType.BANK_CARD) {
+                                        fStrings.copyCardChipPrefix
+                                    } else {
+                                        fStrings.copyShebaChipPrefix
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = chipBg,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onCopySmartEntity(entity) }
+                                            .testTag("smart_entity_chip_${message.id}_$idx")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = prefix,
+                                                tint = chipFg,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "$prefix: ${entity.displayLabel}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = chipFg,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentCopy,
+                                                contentDescription = null,
+                                                tint = chipFg.copy(alpha = 0.8f),
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                SmartEntityType.PHONE_NUMBER -> {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = chipBg,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { onCopySmartEntity(entity) }
+                                                .testTag("smart_phone_copy_${message.id}_$idx")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.ContentCopy,
+                                                    contentDescription = fStrings.copyPhoneChipPrefix,
+                                                    tint = chipFg,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Text(
+                                                    text = PhoneNumberUtilsExt.localizeDigits(
+                                                        entity.displayLabel,
+                                                        strings.isPersian
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = chipFg,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = chipBg,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { onDialSmartPhone(entity.cleanValue) }
+                                                .testTag("smart_phone_dial_${message.id}_$idx")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Call,
+                                                    contentDescription = fStrings.dialPhoneAction,
+                                                    tint = chipFg,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                SmartEntityType.URL -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = chipBg,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onOpenSmartUrl(entity.cleanValue) }
+                                            .testTag("smart_url_chip_${message.id}_$idx")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.OpenInNew,
+                                                contentDescription = fStrings.openLinkChipLabel,
+                                                tint = chipFg,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = entity.displayLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = chipFg,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

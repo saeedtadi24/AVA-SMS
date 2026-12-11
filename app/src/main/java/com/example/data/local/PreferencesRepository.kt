@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
+import com.example.model.SwipeRowAction
 import com.example.model.TtsEngineType
 import com.example.model.TtsVoiceGenderPreference
 import com.example.model.TtsVoicePersona
@@ -49,6 +50,8 @@ class PreferencesRepository(private val context: Context) {
         val TTS_CONVERSATIONAL_MODE = booleanPreferencesKey("tts_conversational_mode")
         val MESSAGE_TEXT_SCALE = floatPreferencesKey("message_text_scale")
         val NOTIFICATION_LOCK_SCREEN_PRIVACY = booleanPreferencesKey("notification_lock_screen_privacy")
+        val SWIPE_START_TO_END_ACTION = stringPreferencesKey("swipe_start_to_end_action")
+        val SWIPE_END_TO_START_ACTION = stringPreferencesKey("swipe_end_to_start_action")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.avaSmsDataStore.data.map { prefs ->
@@ -80,6 +83,14 @@ class PreferencesRepository(private val context: Context) {
             runCatching { TtsVoicePersona.valueOf(name) }.getOrDefault(TtsVoicePersona.CONVERSATIONAL)
         } ?: TtsVoicePersona.CONVERSATIONAL
 
+        val swipeStartToEnd = prefs[Keys.SWIPE_START_TO_END_ACTION]?.let { name ->
+            runCatching { SwipeRowAction.valueOf(name) }.getOrDefault(SwipeRowAction.ARCHIVE)
+        } ?: SwipeRowAction.ARCHIVE
+
+        val swipeEndToStart = prefs[Keys.SWIPE_END_TO_START_ACTION]?.let { name ->
+            runCatching { SwipeRowAction.valueOf(name) }.getOrDefault(SwipeRowAction.DELETE)
+        } ?: SwipeRowAction.DELETE
+
         UserPreferences(
             language = language,
             themeMode = themeMode,
@@ -102,7 +113,9 @@ class PreferencesRepository(private val context: Context) {
             ttsVoicePersona = ttsVoicePersona,
             ttsConversationalMode = prefs[Keys.TTS_CONVERSATIONAL_MODE] ?: true,
             messageTextScale = (prefs[Keys.MESSAGE_TEXT_SCALE] ?: 1.0f).coerceIn(0.75f, 2.0f),
-            notificationLockScreenPrivacy = prefs[Keys.NOTIFICATION_LOCK_SCREEN_PRIVACY] ?: false
+            notificationLockScreenPrivacy = prefs[Keys.NOTIFICATION_LOCK_SCREEN_PRIVACY] ?: false,
+            swipeStartToEndAction = swipeStartToEnd,
+            swipeEndToStartAction = swipeEndToStart
         )
     }
 
@@ -176,6 +189,14 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setNotificationLockScreenPrivacy(enabled: Boolean) {
         context.avaSmsDataStore.edit { it[Keys.NOTIFICATION_LOCK_SCREEN_PRIVACY] = enabled }
+    }
+
+    suspend fun setSwipeStartToEndAction(action: SwipeRowAction) {
+        context.avaSmsDataStore.edit { it[Keys.SWIPE_START_TO_END_ACTION] = action.name }
+    }
+
+    suspend fun setSwipeEndToStartAction(action: SwipeRowAction) {
+        context.avaSmsDataStore.edit { it[Keys.SWIPE_END_TO_START_ACTION] = action.name }
     }
 
     suspend fun readNotificationConfig(): Pair<Boolean, Boolean> {

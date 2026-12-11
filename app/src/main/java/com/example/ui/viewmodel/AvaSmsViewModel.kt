@@ -30,7 +30,9 @@ import com.example.model.StarredMessageItem
 import com.example.model.TtsEngineType
 import com.example.model.TtsVoiceGenderPreference
 import com.example.model.TtsVoicePersona
+import com.example.model.SwipeRowAction
 import com.example.model.UserPreferences
+import com.example.util.OfflineBackupExporter
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
 import com.example.share.BluetoothPeerDevice
@@ -1087,6 +1089,33 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun toggleReadStatus(
+        thread: ConversationThread,
+        markedReadToast: String,
+        markedUnreadToast: String,
+        defaultSmsRequiredMsg: String
+    ) {
+        viewModelScope.launch {
+            if (thread.unreadCount > 0) {
+                repository.markThreadAsRead(thread.threadId)
+                _uiEvent.tryEmit(markedReadToast)
+            } else {
+                val ok = repository.markThreadAsUnread(thread.threadId)
+                _uiEvent.tryEmit(if (ok) markedUnreadToast else defaultSmsRequiredMsg)
+            }
+        }
+    }
+
+    fun buildOfflineBackupJson(): Pair<String, Int> {
+        val threads = allConversations.value
+        val rules = categoryRules.value
+        val json = OfflineBackupExporter.buildAllConversationsBackupJson(
+            threads = threads,
+            customCategories = rules
+        )
+        return json to threads.size
+    }
+
     fun setManualCategory(thread: ConversationThread, category: SmsCategory?) {
         viewModelScope.launch {
             repository.setManualCategory(thread, category)
@@ -1240,6 +1269,14 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setNotificationLockScreenPrivacy(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setNotificationLockScreenPrivacy(enabled) }
+    }
+
+    fun setSwipeStartToEndAction(action: SwipeRowAction) {
+        viewModelScope.launch { preferencesRepository.setSwipeStartToEndAction(action) }
+    }
+
+    fun setSwipeEndToStartAction(action: SwipeRowAction) {
+        viewModelScope.launch { preferencesRepository.setSwipeEndToStartAction(action) }
     }
 
     fun downloadTtsModel(spec: TtsModelSpec, installedToast: String) {

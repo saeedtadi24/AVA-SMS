@@ -256,6 +256,14 @@ class SmsRepository(private val context: Context) {
         refreshThreadsOnly()
     }
 
+    suspend fun markThreadAsUnread(threadId: Long): Boolean {
+        val updated = telephonyDataSource.markThreadAsUnread(threadId)
+        if (updated) {
+            refreshThreadsOnly()
+        }
+        return updated
+    }
+
     suspend fun togglePin(thread: ConversationThread) {
         val key = threadKey(thread.address, thread.threadId)
         val existing = metadataDao.getByKey(key)

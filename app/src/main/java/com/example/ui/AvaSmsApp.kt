@@ -79,9 +79,12 @@ import com.example.ui.screens.ScheduledScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.viewmodel.AvaSmsViewModel
 import com.example.util.LocalAppStrings
+import com.example.util.OfflineBackupExporter
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.smartFeatureStrings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class MainDestination {
     INBOX,
@@ -167,6 +170,45 @@ fun AvaSmsApp(
             )
             if (result == SnackbarResult.ActionPerformed) {
                 viewModel.setArchived(thread, false)
+            }
+        }
+    }
+
+    val swipePinWithFeedback: (ConversationThread) -> Unit = { thread ->
+        val wasPinned = thread.isPinned
+        viewModel.togglePin(thread)
+        viewModel.emitFeedback(if (wasPinned) fStrings.swipeUnpinnedToast else fStrings.swipePinnedToast)
+    }
+
+    val swipeToggleReadWithFeedback: (ConversationThread) -> Unit = { thread ->
+        viewModel.toggleReadStatus(
+            thread = thread,
+            markedReadToast = fStrings.swipeMarkedReadToast,
+            markedUnreadToast = fStrings.swipeMarkedUnreadToast,
+            defaultSmsRequiredMsg = strings.defaultSmsRequiredAction
+        )
+    }
+
+    val offlineBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val (json, count) = viewModel.buildOfflineBackupJson()
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } != null
+                    }.getOrDefault(false)
+                }
+                if (ok) {
+                    val localizedCount = PhoneNumberUtilsExt.localizeDigits(count.toString(), strings.isPersian)
+                    viewModel.emitFeedback(String.format(fStrings.offlineBackupSuccessFormat, localizedCount))
+                } else {
+                    viewModel.emitFeedback(fStrings.offlineBackupError)
+                }
             }
         }
     }
@@ -307,8 +349,12 @@ fun AvaSmsApp(
                                     }
                                 },
                                 onThreadLongClick = { viewModel.toggleThreadSelection(it.threadId) },
+                                swipeRightAction = preferences.swipeStartToEndAction,
+                                swipeLeftAction = preferences.swipeEndToStartAction,
                                 onSwipeArchive = archiveThreadWithUndo,
                                 onSwipeDelete = { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) },
+                                onSwipePin = swipePinWithFeedback,
+                                onSwipeToggleRead = swipeToggleReadWithFeedback,
                                 onNewMessageClick = { showNewMessage = true },
                                 onSetDefaultSmsClick = requestDefaultSms,
                                 onGrantPermissionsClick = requestPermissions,
@@ -380,7 +426,9 @@ fun AvaSmsApp(
                                 onShareTtsModel = viewModel::shareTtsModel,
                                 onOpenReceiveModel = viewModel::openReceiveModelSheet,
                                 onSetDefaultSmsClick = requestDefaultSms,
-                                onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy
+                                onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy,
+                                onSwipeStartToEndActionChange = viewModel::setSwipeStartToEndAction,
+                                onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction
                             )
                         }
                     }
@@ -525,8 +573,12 @@ fun AvaSmsApp(
                                 }
                             },
                             onThreadLongClick = { viewModel.toggleThreadSelection(it.threadId) },
+                            swipeRightAction = preferences.swipeStartToEndAction,
+                            swipeLeftAction = preferences.swipeEndToStartAction,
                             onSwipeArchive = archiveThreadWithUndo,
                             onSwipeDelete = { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) },
+                            onSwipePin = swipePinWithFeedback,
+                            onSwipeToggleRead = swipeToggleReadWithFeedback,
                             onNewMessageClick = { showNewMessage = true },
                             onSetDefaultSmsClick = requestDefaultSms,
                             onGrantPermissionsClick = requestPermissions,
@@ -598,7 +650,9 @@ fun AvaSmsApp(
                             onShareTtsModel = viewModel::shareTtsModel,
                             onOpenReceiveModel = viewModel::openReceiveModelSheet,
                             onSetDefaultSmsClick = requestDefaultSms,
-                            onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy
+                            onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy,
+                            onSwipeStartToEndActionChange = viewModel::setSwipeStartToEndAction,
+                            onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction
                         )
                     }
                 }
@@ -650,6 +704,12 @@ fun AvaSmsApp(
             onOpenStarred = {
                 showOfflineToolsHub = false
                 showStarredVault = true
+            },
+            onExportOfflineBackup = {
+                showOfflineToolsHub = false
+                val fileName = OfflineBackupExporter.buildSuggestedBackupFileName()
+                runCatching { offlineBackupLauncher.launch(fileName) }
+                    .onFailure { viewModel.emitFeedback(fStrings.offlineBackupError) }
             },
             onDismiss = { showOfflineToolsHub = false }
         )

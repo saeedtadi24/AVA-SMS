@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
@@ -86,6 +87,7 @@ fun OfflineToolsHubSheet(
     onOpenOtpCleaner: () -> Unit,
     onOpenSpamBlocker: () -> Unit,
     onOpenStarred: () -> Unit,
+    onExportOfflineBackup: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val appStrings = LocalAppStrings.current
@@ -161,6 +163,14 @@ fun OfflineToolsHubSheet(
                 isPersian = appStrings.isPersian,
                 onClick = onOpenStarred,
                 testTag = "tool_hub_starred"
+            )
+            ToolHubActionCard(
+                title = fStrings.offlineBackupTitle,
+                subtitle = fStrings.offlineBackupSubtitle,
+                icon = Icons.Filled.Download,
+                tint = MaterialTheme.colorScheme.primary,
+                onClick = onExportOfflineBackup,
+                testTag = "tool_hub_offline_backup"
             )
         }
     }

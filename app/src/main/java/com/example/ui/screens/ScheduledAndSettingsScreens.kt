@@ -21,14 +21,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MarkChatRead
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SimCard
+import androidx.compose.material.icons.filled.Swipe
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
@@ -61,6 +66,7 @@ import com.example.model.AppThemeMode
 import com.example.model.ScheduledSmsItem
 import com.example.model.ScheduledSmsStatus
 import com.example.model.SimInfo
+import com.example.model.SwipeRowAction
 import com.example.model.TtsEngineType
 import com.example.model.TtsVoiceGenderPreference
 import com.example.model.TtsVoicePersona
@@ -321,6 +327,8 @@ fun SettingsScreen(
     onOpenReceiveModel: () -> Unit,
     onSetDefaultSmsClick: () -> Unit,
     onNotificationLockScreenPrivacyChange: (Boolean) -> Unit = {},
+    onSwipeStartToEndActionChange: (SwipeRowAction) -> Unit = {},
+    onSwipeEndToStartActionChange: (SwipeRowAction) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -436,6 +444,46 @@ fun SettingsScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
+            }
+
+            // Customizable Inbox Swipe Gestures Section
+            SettingsSectionCard(
+                title = fStrings.swipeSectionTitle,
+                icon = Icons.Filled.Swipe
+            ) {
+                Text(
+                    text = fStrings.swipeSectionSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = fStrings.swipeStartToEndTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                SwipeActionSelectorRow(
+                    selected = preferences.swipeStartToEndAction,
+                    onSelect = onSwipeStartToEndActionChange,
+                    testTagPrefix = "swipe_right"
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = fStrings.swipeEndToStartTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                SwipeActionSelectorRow(
+                    selected = preferences.swipeEndToStartAction,
+                    onSelect = onSwipeEndToStartActionChange,
+                    testTagPrefix = "swipe_left"
+                )
             }
 
             // Offline Voice Typing & Free Multi-Model Manager Section
@@ -652,6 +700,48 @@ private fun SettingsSectionCard(
             }
             Spacer(modifier = Modifier.height(12.dp))
             content()
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SwipeActionSelectorRow(
+    selected: SwipeRowAction,
+    onSelect: (SwipeRowAction) -> Unit,
+    testTagPrefix: String
+) {
+    val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { com.example.util.smartFeatureStrings(strings.isPersian) }
+    val options = remember(fStrings) {
+        listOf(
+            Triple(SwipeRowAction.ARCHIVE, fStrings.swipeArchiveLabel, Icons.Filled.Archive),
+            Triple(SwipeRowAction.DELETE, fStrings.swipeDeleteLabel, Icons.Filled.Delete),
+            Triple(SwipeRowAction.PIN, fStrings.swipePinLabel, Icons.Filled.PushPin),
+            Triple(SwipeRowAction.MARK_READ, fStrings.swipeMarkReadLabel, Icons.Filled.MarkChatRead),
+            Triple(SwipeRowAction.NONE, fStrings.swipeNoneLabel, Icons.Filled.Block)
+        )
+    }
+
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        options.forEach { (action, label, icon) ->
+            FilterChip(
+                selected = selected == action,
+                onClick = { onSelect(action) },
+                label = { Text(label) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                modifier = Modifier.testTag("settings_${testTagPrefix}_${action.name.lowercase()}")
+            )
         }
     }
 }

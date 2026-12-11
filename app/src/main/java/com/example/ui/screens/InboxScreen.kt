@@ -1,6 +1,12 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +16,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,28 +69,31 @@ import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -91,6 +102,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.model.CategoryAlertMode
 import com.example.model.ConversationThread
@@ -98,6 +110,10 @@ import com.example.model.CustomCategoryRule
 import com.example.model.InboxSearchFilter
 import com.example.model.SimInfo
 import com.example.model.SmsCategory
+import com.example.model.SwipeRowAction
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.DefaultSmsPromptBanner
@@ -143,8 +159,12 @@ fun InboxScreen(
     onClearSearchFilters: () -> Unit = {},
     onThreadClick: (ConversationThread) -> Unit,
     onThreadLongClick: (ConversationThread) -> Unit,
+    swipeRightAction: SwipeRowAction = SwipeRowAction.ARCHIVE,
+    swipeLeftAction: SwipeRowAction = SwipeRowAction.DELETE,
     onSwipeArchive: (ConversationThread) -> Unit,
     onSwipeDelete: (ConversationThread) -> Unit = {},
+    onSwipePin: (ConversationThread) -> Unit = {},
+    onSwipeToggleRead: (ConversationThread) -> Unit = {},
     onNewMessageClick: () -> Unit,
     onSetDefaultSmsClick: () -> Unit,
     onGrantPermissionsClick: () -> Unit,
@@ -354,10 +374,20 @@ fun InboxScreen(
                                     customRule = thread.customCategoryId?.let { rulesById[it] },
                                     isSelected = thread.threadId in selectedThreadIds,
                                     isActivePane = thread.threadId == activeThreadId,
+                                    swipeEnabled = !inSelectionMode,
+                                    swipeRightAction = swipeRightAction,
+                                    swipeLeftAction = swipeLeftAction,
                                     onClick = { onThreadClick(thread) },
                                     onLongClick = { onThreadLongClick(thread) },
-                                    onSwipeArchive = { onSwipeArchive(thread) },
-                                    onSwipeDelete = { pendingSwipeDeleteThread = thread }
+                                    onExecuteSwipeAction = { action ->
+                                        when (action) {
+                                            SwipeRowAction.ARCHIVE -> onSwipeArchive(thread)
+                                            SwipeRowAction.DELETE -> pendingSwipeDeleteThread = thread
+                                            SwipeRowAction.PIN -> onSwipePin(thread)
+                                            SwipeRowAction.MARK_READ -> onSwipeToggleRead(thread)
+                                            SwipeRowAction.NONE -> Unit
+                                        }
+                                    }
                                 )
                             }
                             if (regular.isNotEmpty()) {
@@ -374,10 +404,20 @@ fun InboxScreen(
                                 customRule = thread.customCategoryId?.let { rulesById[it] },
                                 isSelected = thread.threadId in selectedThreadIds,
                                 isActivePane = thread.threadId == activeThreadId,
+                                swipeEnabled = !inSelectionMode,
+                                swipeRightAction = swipeRightAction,
+                                swipeLeftAction = swipeLeftAction,
                                 onClick = { onThreadClick(thread) },
                                 onLongClick = { onThreadLongClick(thread) },
-                                onSwipeArchive = { onSwipeArchive(thread) },
-                                onSwipeDelete = { pendingSwipeDeleteThread = thread }
+                                onExecuteSwipeAction = { action ->
+                                    when (action) {
+                                        SwipeRowAction.ARCHIVE -> onSwipeArchive(thread)
+                                        SwipeRowAction.DELETE -> pendingSwipeDeleteThread = thread
+                                        SwipeRowAction.PIN -> onSwipePin(thread)
+                                        SwipeRowAction.MARK_READ -> onSwipeToggleRead(thread)
+                                        SwipeRowAction.NONE -> Unit
+                                    }
+                                }
                             )
                         }
                     }
@@ -848,7 +888,6 @@ private fun SectionLabel(text: String) {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeableConversationRow(
     thread: ConversationThread,
@@ -856,111 +895,279 @@ private fun SwipeableConversationRow(
     customRule: CustomCategoryRule?,
     isSelected: Boolean,
     isActivePane: Boolean,
+    swipeEnabled: Boolean,
+    swipeRightAction: SwipeRowAction,
+    swipeLeftAction: SwipeRowAction,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onSwipeArchive: () -> Unit,
-    onSwipeDelete: () -> Unit
+    onExecuteSwipeAction: (SwipeRowAction) -> Unit
 ) {
     val strings = LocalAppStrings.current
     val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
     val haptics = LocalHapticFeedback.current
-    val latestArchive by rememberUpdatedState(onSwipeArchive)
-    val latestDelete by rememberUpdatedState(onSwipeDelete)
+    val scope = rememberCoroutineScope()
 
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            when (value) {
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    latestArchive()
-                    false
-                }
-                SwipeToDismissBoxValue.EndToStart -> {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    latestDelete()
-                    false
-                }
-                SwipeToDismissBoxValue.Settled -> false
-            }
-        }
-    )
+    val latestRightAction by rememberUpdatedState(swipeRightAction)
+    val latestLeftAction by rememberUpdatedState(swipeLeftAction)
+    val latestExecute by rememberUpdatedState(onExecuteSwipeAction)
+    val latestSwipeEnabled by rememberUpdatedState(swipeEnabled)
 
-    LaunchedEffect(thread.threadId, thread.isArchived) {
-        if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
-            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+    val offsetX = remember(thread.threadId) { Animatable(0f) }
+    var rowWidthPx by remember { mutableFloatStateOf(0f) }
+    var hasCrossedThreshold by remember { mutableStateOf(false) }
+
+    LaunchedEffect(thread.threadId, thread.isArchived, swipeEnabled) {
+        if (offsetX.value != 0f) {
+            offsetX.snapTo(0f)
         }
+        hasCrossedThreshold = false
     }
 
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = true,
-        enableDismissFromEndToStart = true,
-        backgroundContent = {
-            val direction = dismissState.dismissDirection
-            val isArchive = direction == SwipeToDismissBoxValue.StartToEnd
-            val bg = when (direction) {
-                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.tertiaryContainer
-                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
-                SwipeToDismissBoxValue.Settled -> MaterialTheme.colorScheme.surface
-            }
-            val fg = when (direction) {
-                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.onTertiaryContainer
-                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.onErrorContainer
-                SwipeToDismissBoxValue.Settled -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 3.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(bg)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = if (isArchive) Alignment.CenterStart else Alignment.CenterEnd
-            ) {
-                if (direction != SwipeToDismissBoxValue.Settled) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (isArchive) {
-                            Icon(
-                                imageVector = Icons.Filled.Archive,
-                                contentDescription = fStrings.swipeArchiveLabel,
-                                tint = fg
-                            )
-                            Text(
-                                text = fStrings.swipeArchiveLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fg
-                            )
+    val currentOffset = offsetX.value
+    val activeAction = when {
+        currentOffset > 4f -> swipeRightAction
+        currentOffset < -4f -> swipeLeftAction
+        else -> SwipeRowAction.NONE
+    }
+    val triggerThresholdPx = (rowWidthPx * 0.48f).coerceAtLeast(160f)
+    val progress = if (triggerThresholdPx > 0f) {
+        (abs(currentOffset) / triggerThresholdPx).coerceIn(0f, 1f)
+    } else 0f
+    val isArmed = activeAction != SwipeRowAction.NONE && abs(currentOffset) >= triggerThresholdPx
+
+    val baseContainerColor = when (activeAction) {
+        SwipeRowAction.ARCHIVE -> MaterialTheme.colorScheme.tertiaryContainer
+        SwipeRowAction.DELETE -> MaterialTheme.colorScheme.errorContainer
+        SwipeRowAction.PIN -> MaterialTheme.colorScheme.primaryContainer
+        SwipeRowAction.MARK_READ -> MaterialTheme.colorScheme.secondaryContainer
+        SwipeRowAction.NONE -> MaterialTheme.colorScheme.surface
+    }
+    val armedContainerColor = when (activeAction) {
+        SwipeRowAction.ARCHIVE -> MaterialTheme.colorScheme.tertiary
+        SwipeRowAction.DELETE -> MaterialTheme.colorScheme.error
+        SwipeRowAction.PIN -> MaterialTheme.colorScheme.primary
+        SwipeRowAction.MARK_READ -> MaterialTheme.colorScheme.secondary
+        SwipeRowAction.NONE -> MaterialTheme.colorScheme.surface
+    }
+    val baseContentColor = when (activeAction) {
+        SwipeRowAction.ARCHIVE -> MaterialTheme.colorScheme.onTertiaryContainer
+        SwipeRowAction.DELETE -> MaterialTheme.colorScheme.onErrorContainer
+        SwipeRowAction.PIN -> MaterialTheme.colorScheme.onPrimaryContainer
+        SwipeRowAction.MARK_READ -> MaterialTheme.colorScheme.onSecondaryContainer
+        SwipeRowAction.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val armedContentColor = when (activeAction) {
+        SwipeRowAction.ARCHIVE -> MaterialTheme.colorScheme.onTertiary
+        SwipeRowAction.DELETE -> MaterialTheme.colorScheme.onError
+        SwipeRowAction.PIN -> MaterialTheme.colorScheme.onPrimary
+        SwipeRowAction.MARK_READ -> MaterialTheme.colorScheme.onSecondary
+        SwipeRowAction.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    val animatedBg by animateColorAsState(
+        targetValue = if (isArmed) armedContainerColor else baseContainerColor,
+        animationSpec = tween(durationMillis = 150),
+        label = "swipe_bg_color"
+    )
+    val animatedFg by animateColorAsState(
+        targetValue = if (isArmed) armedContentColor else baseContentColor,
+        animationSpec = tween(durationMillis = 150),
+        label = "swipe_fg_color"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (isArmed) 1.18f else 0.92f + (progress * 0.12f),
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "swipe_icon_scale"
+    )
+
+    val actionIcon = when (activeAction) {
+        SwipeRowAction.ARCHIVE -> Icons.Filled.Archive
+        SwipeRowAction.DELETE -> Icons.Filled.Delete
+        SwipeRowAction.PIN -> if (thread.isPinned) Icons.Outlined.PushPin else Icons.Filled.PushPin
+        SwipeRowAction.MARK_READ -> if (thread.unreadCount > 0) Icons.Filled.MarkChatRead else Icons.Filled.MarkChatUnread
+        SwipeRowAction.NONE -> null
+    }
+    val actionLabel = when (activeAction) {
+        SwipeRowAction.ARCHIVE -> fStrings.swipeArchiveLabel
+        SwipeRowAction.DELETE -> fStrings.swipeDeleteLabel
+        SwipeRowAction.PIN -> if (thread.isPinned) fStrings.swipeUnpinLabel else fStrings.swipePinLabel
+        SwipeRowAction.MARK_READ -> if (thread.unreadCount > 0) fStrings.swipeMarkReadLabel else fStrings.swipeMarkUnreadLabel
+        SwipeRowAction.NONE -> ""
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { rowWidthPx = it.width.toFloat() }
+            .pointerInput(thread.threadId) {
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        hasCrossedThreshold = false
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (!latestSwipeEnabled) return@detectHorizontalDragGestures
+                        val canSwipeRight = latestRightAction != SwipeRowAction.NONE
+                        val canSwipeLeft = latestLeftAction != SwipeRowAction.NONE
+                        if (!canSwipeRight && !canSwipeLeft) return@detectHorizontalDragGestures
+
+                        val width = if (rowWidthPx > 0f) rowWidthPx else size.width.toFloat()
+                        val threshold = (width * 0.48f).coerceAtLeast(160f)
+                        val maxExtent = (width * 0.68f).coerceAtLeast(threshold + 48f)
+
+                        val rawNext = offsetX.value + dragAmount
+                        val minBound = if (canSwipeLeft) -maxExtent else 0f
+                        val maxBound = if (canSwipeRight) maxExtent else 0f
+                        val clamped = rawNext.coerceIn(minBound, maxBound)
+
+                        // Add gentle tactile resistance past the halfway trigger point
+                        val damped = if (abs(clamped) > threshold) {
+                            val sign = if (clamped >= 0f) 1f else -1f
+                            val extra = (abs(clamped) - threshold) * 0.45f
+                            sign * (threshold + extra).coerceAtMost(maxExtent)
                         } else {
-                            Text(
-                                text = fStrings.swipeDeleteLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fg
+                            clamped
+                        }
+
+                        if (clamped != 0f || offsetX.value != 0f) {
+                            change.consume()
+                            val nowCrossed = abs(damped) >= threshold
+                            if (nowCrossed && !hasCrossedThreshold) {
+                                hasCrossedThreshold = true
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            } else if (!nowCrossed && hasCrossedThreshold) {
+                                hasCrossedThreshold = false
+                            }
+                            scope.launch {
+                                offsetX.snapTo(damped)
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val finalOffset = offsetX.value
+                        val width = if (rowWidthPx > 0f) rowWidthPx else size.width.toFloat()
+                        val threshold = (width * 0.48f).coerceAtLeast(160f)
+                        val committedAction = when {
+                            finalOffset >= threshold && latestRightAction != SwipeRowAction.NONE -> latestRightAction
+                            finalOffset <= -threshold && latestLeftAction != SwipeRowAction.NONE -> latestLeftAction
+                            else -> SwipeRowAction.NONE
+                        }
+                        hasCrossedThreshold = false
+                        scope.launch {
+                            offsetX.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
                             )
-                            Icon(
-                                imageVector = Icons.Filled.Delete,
-                                contentDescription = fStrings.swipeDeleteLabel,
-                                tint = fg
+                        }
+                        if (committedAction != SwipeRowAction.NONE) {
+                            latestExecute(committedAction)
+                        }
+                    },
+                    onDragCancel = {
+                        hasCrossedThreshold = false
+                        scope.launch {
+                            offsetX.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
                             )
                         }
                     }
+                )
+            }
+    ) {
+        // Revealed backdrop with clear icon + bold action label directly underneath
+        if (activeAction != SwipeRowAction.NONE && abs(currentOffset) > 6f) {
+            val isRevealingLeft = currentOffset > 0f
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(horizontal = 12.dp, vertical = 3.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(animatedBg)
+                    .padding(horizontal = 18.dp)
+                    .testTag("swipe_backdrop_${thread.threadId}"),
+                contentAlignment = if (isRevealingLeft) {
+                    AbsoluteAlignment.CenterLeft
+                } else {
+                    AbsoluteAlignment.CenterRight
+                }
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                ) {
+                    if (actionIcon != null) {
+                        Icon(
+                            imageVector = actionIcon,
+                            contentDescription = actionLabel,
+                            tint = animatedFg,
+                            modifier = Modifier
+                                .size(24.dp)
+                                .scale(iconScale)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = animatedFg,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = if (isArmed) fStrings.swipeReleaseHint else fStrings.swipeContinueHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = animatedFg.copy(alpha = if (isArmed) 0.95f else 0.72f),
+                        maxLines = 1
+                    )
+                }
+
+                // Bottom progress indicator toward the 48% trigger threshold
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(animatedFg.copy(alpha = 0.16f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(if (isRevealingLeft) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight)
+                            .fillMaxWidth(progress)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(animatedFg.copy(alpha = if (isArmed) 0.95f else 0.65f))
+                    )
                 }
             }
         }
-    ) {
-        ConversationRowItem(
-            thread = thread,
-            simInfo = simInfo,
-            customRule = customRule,
-            isSelected = isSelected,
-            isActivePane = isActivePane,
-            onClick = onClick,
-            onLongClick = onLongClick
-        )
+
+        // Foreground conversation row sliding smoothly with horizontal drag
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+        ) {
+            ConversationRowItem(
+                thread = thread,
+                simInfo = simInfo,
+                customRule = customRule,
+                isSelected = isSelected,
+                isActivePane = isActivePane,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+        }
     }
 }
 

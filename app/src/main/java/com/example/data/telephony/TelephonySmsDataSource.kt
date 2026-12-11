@@ -329,6 +329,35 @@ class TelephonySmsDataSource(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    suspend fun markThreadAsUnread(threadId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (threadId <= 0L) return@withContext false
+        runCatching {
+            var latestId = -1L
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms._ID),
+                "${Telephony.Sms.THREAD_ID} = ?",
+                arrayOf(threadId.toString()),
+                "${Telephony.Sms.DATE} DESC"
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    latestId = cursor.getLong(0)
+                }
+            }
+            if (latestId <= 0L) return@withContext false
+            val values = ContentValues().apply {
+                put(Telephony.Sms.READ, 0)
+            }
+            val updated = context.contentResolver.update(
+                Telephony.Sms.CONTENT_URI,
+                values,
+                "${Telephony.Sms._ID} = ?",
+                arrayOf(latestId.toString())
+            )
+            updated > 0
+        }.getOrDefault(false)
+    }
+
     suspend fun deleteThread(threadId: Long): Boolean = withContext(Dispatchers.IO) {
         if (threadId <= 0L || !DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext false
         runCatching {
