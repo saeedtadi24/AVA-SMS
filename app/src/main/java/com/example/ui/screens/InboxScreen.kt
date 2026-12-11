@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -929,7 +929,7 @@ private fun SwipeableConversationRow(
         currentOffset < -4f -> swipeLeftAction
         else -> SwipeRowAction.NONE
     }
-    val triggerThresholdPx = (rowWidthPx * 0.48f).coerceAtLeast(160f)
+    val triggerThresholdPx = (rowWidthPx * 0.33f).coerceAtLeast(110f)
     val progress = if (triggerThresholdPx > 0f) {
         (abs(currentOffset) / triggerThresholdPx).coerceIn(0f, 1f)
     } else 0f
@@ -1014,26 +1014,19 @@ private fun SwipeableConversationRow(
                         if (!canSwipeRight && !canSwipeLeft) return@detectHorizontalDragGestures
 
                         val width = if (rowWidthPx > 0f) rowWidthPx else size.width.toFloat()
-                        val threshold = (width * 0.48f).coerceAtLeast(160f)
-                        val maxExtent = (width * 0.68f).coerceAtLeast(threshold + 48f)
+                        val threshold = (width * 0.33f).coerceAtLeast(110f)
+                        val maxExtent = (width * 0.50f).coerceAtLeast(threshold + 44f)
 
-                        val rawNext = offsetX.value + dragAmount
                         val minBound = if (canSwipeLeft) -maxExtent else 0f
                         val maxBound = if (canSwipeRight) maxExtent else 0f
-                        val clamped = rawNext.coerceIn(minBound, maxBound)
+                        val isPullingBeyondThreshold =
+                            abs(offsetX.value) >= threshold && (offsetX.value * dragAmount) > 0f
+                        val dampedDelta = if (isPullingBeyondThreshold) dragAmount * 0.4f else dragAmount
+                        val nextOffset = (offsetX.value + dampedDelta).coerceIn(minBound, maxBound)
 
-                        // Add gentle tactile resistance past the halfway trigger point
-                        val damped = if (abs(clamped) > threshold) {
-                            val sign = if (clamped >= 0f) 1f else -1f
-                            val extra = (abs(clamped) - threshold) * 0.45f
-                            sign * (threshold + extra).coerceAtMost(maxExtent)
-                        } else {
-                            clamped
-                        }
-
-                        if (clamped != 0f || offsetX.value != 0f) {
+                        if (nextOffset != 0f || offsetX.value != 0f) {
                             change.consume()
-                            val nowCrossed = abs(damped) >= threshold
+                            val nowCrossed = abs(nextOffset) >= threshold
                             if (nowCrossed && !hasCrossedThreshold) {
                                 hasCrossedThreshold = true
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1041,14 +1034,14 @@ private fun SwipeableConversationRow(
                                 hasCrossedThreshold = false
                             }
                             scope.launch {
-                                offsetX.snapTo(damped)
+                                offsetX.snapTo(nextOffset)
                             }
                         }
                     },
                     onDragEnd = {
                         val finalOffset = offsetX.value
                         val width = if (rowWidthPx > 0f) rowWidthPx else size.width.toFloat()
-                        val threshold = (width * 0.48f).coerceAtLeast(160f)
+                        val threshold = (width * 0.33f).coerceAtLeast(110f)
                         val committedAction = when {
                             finalOffset >= threshold && latestRightAction != SwipeRowAction.NONE -> latestRightAction
                             finalOffset <= -threshold && latestLeftAction != SwipeRowAction.NONE -> latestLeftAction
@@ -1152,11 +1145,11 @@ private fun SwipeableConversationRow(
             }
         }
 
-        // Foreground conversation row sliding smoothly with horizontal drag
+        // Foreground conversation row sliding in physical coordinates matching finger direction (LTR & RTL)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .absoluteOffset { IntOffset(offsetX.value.roundToInt(), 0) }
         ) {
             ConversationRowItem(
                 thread = thread,
