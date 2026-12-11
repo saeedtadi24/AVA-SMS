@@ -285,20 +285,23 @@ class SmsRepository(private val context: Context) {
 
     suspend fun setArchived(thread: ConversationThread, archived: Boolean) {
         val key = threadKey(thread.address, thread.threadId)
-        val existing = metadataDao.getByKey(key)
-        metadataDao.upsert(
-            ThreadMetadataEntity(
-                threadKey = key,
-                threadId = thread.threadId,
-                isPinned = if (archived) false else (existing?.isPinned ?: thread.isPinned),
-                pinnedAtMillis = if (archived) 0L else (existing?.pinnedAtMillis ?: 0L),
-                isArchived = archived,
-                manualCategory = existing?.manualCategory,
-                draftText = existing?.draftText ?: thread.draftText,
-                draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L,
-                manualCustomCategoryId = existing?.manualCustomCategoryId
-            )
+        val fallbackKey = thread.threadId.toString()
+        val existing = metadataDao.getByKey(key) ?: metadataDao.getByKey(fallbackKey)
+        val updatedEntity = ThreadMetadataEntity(
+            threadKey = key,
+            threadId = thread.threadId,
+            isPinned = if (archived) false else (existing?.isPinned ?: thread.isPinned),
+            pinnedAtMillis = if (archived) 0L else (existing?.pinnedAtMillis ?: 0L),
+            isArchived = archived,
+            manualCategory = existing?.manualCategory,
+            draftText = existing?.draftText ?: thread.draftText,
+            draftUpdatedAtMillis = existing?.draftUpdatedAtMillis ?: 0L,
+            manualCustomCategoryId = existing?.manualCustomCategoryId
         )
+        metadataDao.upsert(updatedEntity)
+        if (fallbackKey != key && metadataDao.getByKey(fallbackKey) != null) {
+            metadataDao.upsert(updatedEntity.copy(threadKey = fallbackKey))
+        }
     }
 
     suspend fun setManualCategory(thread: ConversationThread, category: SmsCategory?) {

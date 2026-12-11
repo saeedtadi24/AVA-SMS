@@ -136,7 +136,24 @@ data class SmartFeatureStrings(
     val offlineBackupTitle: String,
     val offlineBackupSubtitle: String,
     val offlineBackupSuccessFormat: String,
-    val offlineBackupError: String
+    val offlineBackupError: String,
+    // Tabbed Settings UI/UX
+    val settingsTabGeneral: String,
+    val settingsTabAlertsGestures: String,
+    val settingsTabVoiceTyping: String,
+    val settingsTabReadAloud: String,
+    val settingsQuickDarkToggle: String,
+    val settingsQuickPrivacyToggle: String,
+    val settingsSwipePreviewHint: String,
+    // Archive & Unarchive Visibility + Floating Banner
+    val archivedBannerMovedFormat: String,
+    val unarchivedBannerRestoredFormat: String,
+    val archivedBatchMovedFormat: String,
+    val viewActionLabel: String,
+    val restoreActionLabel: String,
+    val inboxArchivedRowTitle: String,
+    val inboxArchivedRowSubtitleFormat: String,
+    val swipeUnarchiveLabel: String
 )
 
 private val FaSmartFeatureStrings = SmartFeatureStrings(
@@ -260,7 +277,22 @@ private val FaSmartFeatureStrings = SmartFeatureStrings(
     offlineBackupTitle = "پشتیبان‌گیری آفلاین گفتگوها",
     offlineBackupSubtitle = "ذخیره فایل JSON از فهرست گفتگوها و دسته‌بندی‌ها بدون نیاز به اینترنت",
     offlineBackupSuccessFormat = "پشتیبان %s گفتگو با موفقیت ذخیره شد",
-    offlineBackupError = "ایجاد فایل پشتیبان انجام نشد"
+    offlineBackupError = "ایجاد فایل پشتیبان انجام نشد",
+    settingsTabGeneral = "عمومی",
+    settingsTabAlertsGestures = "اعلان و ژست‌ها",
+    settingsTabVoiceTyping = "تایپ صوتی",
+    settingsTabReadAloud = "خواندن صوتی",
+    settingsQuickDarkToggle = "حالت شب",
+    settingsQuickPrivacyToggle = "مخفی روی قفل",
+    settingsSwipePreviewHint = "پیش‌نمایش عملکرد کشیدن پیامک:",
+    archivedBannerMovedFormat = "«%s» به بایگانی منتقل شد",
+    unarchivedBannerRestoredFormat = "«%s» به صندوق اصلی بازگردانده شد",
+    archivedBatchMovedFormat = "%s گفتگو به بایگانی منتقل شد",
+    viewActionLabel = "مشاهده",
+    restoreActionLabel = "بازگردانی",
+    inboxArchivedRowTitle = "پیامک‌های بایگانی‌شده",
+    inboxArchivedRowSubtitleFormat = "آخرین: %s",
+    swipeUnarchiveLabel = "بازگردانی"
 )
 
 private val EnSmartFeatureStrings = SmartFeatureStrings(
@@ -384,7 +416,22 @@ private val EnSmartFeatureStrings = SmartFeatureStrings(
     offlineBackupTitle = "Offline Conversations Backup",
     offlineBackupSubtitle = "Save a local JSON backup of conversations and custom categories",
     offlineBackupSuccessFormat = "Backed up %s conversations successfully",
-    offlineBackupError = "Failed to save backup file"
+    offlineBackupError = "Failed to save backup file",
+    settingsTabGeneral = "General",
+    settingsTabAlertsGestures = "Alerts & Gestures",
+    settingsTabVoiceTyping = "Voice Typing",
+    settingsTabReadAloud = "Read Aloud",
+    settingsQuickDarkToggle = "Dark mode",
+    settingsQuickPrivacyToggle = "Lock privacy",
+    settingsSwipePreviewHint = "Swipe gesture preview:",
+    archivedBannerMovedFormat = "\"%s\" moved to Archive",
+    unarchivedBannerRestoredFormat = "\"%s\" restored to Inbox",
+    archivedBatchMovedFormat = "%s conversations archived",
+    viewActionLabel = "View",
+    restoreActionLabel = "Restore",
+    inboxArchivedRowTitle = "Archived messages",
+    inboxArchivedRowSubtitleFormat = "Latest: %s",
+    swipeUnarchiveLabel = "Restore"
 )
 
 fun smartFeatureStrings(isPersian: Boolean): SmartFeatureStrings =

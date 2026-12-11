@@ -33,10 +33,8 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -62,6 +60,8 @@ import com.example.model.ScheduledSmsStatus
 import com.example.model.SmsCategory
 import com.example.model.TtsEngineType
 import com.example.model.VoiceEngineType
+import com.example.ui.components.ArchiveFeedbackBanner
+import com.example.ui.components.ArchiveFeedbackBannerState
 import com.example.ui.components.BankInsightsSheet
 import com.example.ui.components.CustomCategoryManagerSheet
 import com.example.ui.components.EmptyStateView
@@ -77,12 +77,14 @@ import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.NewMessageScreen
 import com.example.ui.screens.ScheduledScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SettingsTab
 import com.example.ui.viewmodel.AvaSmsViewModel
 import com.example.util.LocalAppStrings
 import com.example.util.OfflineBackupExporter
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.smartFeatureStrings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -152,6 +154,18 @@ fun AvaSmsApp(
     var showOtpCleaner by rememberSaveable { mutableStateOf(false) }
     var showBankInsights by rememberSaveable { mutableStateOf(false) }
 
+    var archiveBannerState by remember { mutableStateOf<ArchiveFeedbackBannerState?>(null) }
+    var highlightedInboxThreadId by remember { mutableStateOf<Long?>(null) }
+    var requestedSettingsTab by remember { mutableStateOf(SettingsTab.GENERAL) }
+    var requestedSettingsTabTrigger by remember { mutableStateOf(0) }
+
+    LaunchedEffect(highlightedInboxThreadId) {
+        if (highlightedInboxThreadId != null) {
+            delay(2600L)
+            highlightedInboxThreadId = null
+        }
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         viewModel.uiEvent.collect { msg ->
@@ -159,19 +173,40 @@ fun AvaSmsApp(
         }
     }
 
-    val archiveThreadWithUndo: (ConversationThread) -> Unit = { thread ->
+    val archiveThreadWithBanner: (ConversationThread) -> Unit = { thread ->
         viewModel.setArchived(thread, true)
-        coroutineScope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            val result = snackbarHostState.showSnackbar(
-                message = fStrings.threadArchivedUndoMsg,
-                actionLabel = fStrings.undoAction,
-                duration = SnackbarDuration.Short
+        archiveBannerState = ArchiveFeedbackBannerState(
+            threads = listOf(thread),
+            movedToArchive = true
+        )
+    }
+
+    val unarchiveThreadWithBanner: (ConversationThread) -> Unit = { thread ->
+        viewModel.setArchived(thread, false)
+        archiveBannerState = ArchiveFeedbackBannerState(
+            threads = listOf(thread),
+            movedToArchive = false
+        )
+    }
+
+    val batchArchiveWithBanner: () -> Unit = {
+        val selected = inboxThreads.filter { it.threadId in selectedThreadIds }
+        viewModel.performBatchArchive()
+        if (selected.isNotEmpty()) {
+            archiveBannerState = ArchiveFeedbackBannerState(
+                threads = selected,
+                movedToArchive = true
             )
-            if (result == SnackbarResult.ActionPerformed) {
-                viewModel.setArchived(thread, false)
-            }
         }
+    }
+
+    val openVoiceSettingsTab: (Boolean) -> Unit = { shouldCloseConversation ->
+        if (shouldCloseConversation) {
+            viewModel.closeConversation()
+        }
+        requestedSettingsTab = SettingsTab.VOICE_TYPING
+        requestedSettingsTabTrigger += 1
+        currentDestination = MainDestination.SETTINGS
     }
 
     val swipePinWithFeedback: (ConversationThread) -> Unit = { thread ->
@@ -283,7 +318,8 @@ fun AvaSmsApp(
                                         destination = dest,
                                         selected = selected,
                                         totalUnread = totalUnread,
-                                        pendingScheduled = pendingScheduledCount
+                                        pendingScheduled = pendingScheduledCount,
+                                        archivedCount = archivedThreads.size
                                     )
                                 },
                                 label = { Text(destinationLabel(dest, strings)) },
@@ -351,7 +387,7 @@ fun AvaSmsApp(
                                 onThreadLongClick = { viewModel.toggleThreadSelection(it.threadId) },
                                 swipeRightAction = preferences.swipeStartToEndAction,
                                 swipeLeftAction = preferences.swipeEndToStartAction,
-                                onSwipeArchive = archiveThreadWithUndo,
+                                onSwipeArchive = archiveThreadWithBanner,
                                 onSwipeDelete = { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) },
                                 onSwipePin = swipePinWithFeedback,
                                 onSwipeToggleRead = swipeToggleReadWithFeedback,
@@ -360,19 +396,23 @@ fun AvaSmsApp(
                                 onGrantPermissionsClick = requestPermissions,
                                 onClearSelection = viewModel::clearSelection,
                                 onBatchPin = viewModel::performBatchPin,
-                                onBatchArchive = viewModel::performBatchArchive,
+                                onBatchArchive = batchArchiveWithBanner,
                                 onBatchMarkRead = viewModel::performBatchMarkRead,
                                 onBatchDelete = { viewModel.performBatchDelete(strings.defaultSmsRequiredAction) },
                                 onOpenStarred = { showStarredVault = true },
                                 onOpenOfflineTools = { showOfflineToolsHub = true },
                                 onOpenCategoryManager = { showCategoryManager = true },
-                                onOpenSettings = { currentDestination = MainDestination.SETTINGS }
+                                onOpenSettings = { currentDestination = MainDestination.SETTINGS },
+                                archivedCount = archivedThreads.size,
+                                latestArchivedSender = archivedThreads.firstOrNull()?.displayName.orEmpty(),
+                                highlightedThreadId = highlightedInboxThreadId,
+                                onOpenArchived = { currentDestination = MainDestination.ARCHIVED }
                             )
                             currentDestination == MainDestination.ARCHIVED -> ArchivedScreen(
                                 archivedThreads = archivedThreads,
                                 activeSims = activeSims,
                                 onThreadClick = { viewModel.openConversation(it) },
-                                onUnarchive = { viewModel.setArchived(it, false) }
+                                onUnarchive = unarchiveThreadWithBanner
                             )
                             currentDestination == MainDestination.SCHEDULED -> ScheduledScreen(
                                 scheduledItems = scheduledMessages,
@@ -428,7 +468,9 @@ fun AvaSmsApp(
                                 onSetDefaultSmsClick = requestDefaultSms,
                                 onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy,
                                 onSwipeStartToEndActionChange = viewModel::setSwipeStartToEndAction,
-                                onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction
+                                onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction,
+                                initialTab = requestedSettingsTab,
+                                initialTabTrigger = requestedSettingsTabTrigger
                             )
                         }
                     }
@@ -456,8 +498,15 @@ fun AvaSmsApp(
                                     activeSims = activeSims,
                                     selectedSimId = selectedSimId,
                                     showBackButton = false,
+                                    onToggleArchiveThread = { thread ->
+                                        if (thread.isArchived) {
+                                            unarchiveThreadWithBanner(thread)
+                                        } else {
+                                            archiveThreadWithBanner(thread)
+                                        }
+                                    },
                                     onOpenVoiceSettings = {
-                                        currentDestination = MainDestination.SETTINGS
+                                        openVoiceSettingsTab(false)
                                     }
                                 )
                             } else {
@@ -500,7 +549,8 @@ fun AvaSmsApp(
                                             destination = dest,
                                             selected = selected,
                                             totalUnread = totalUnread,
-                                            pendingScheduled = pendingScheduledCount
+                                            pendingScheduled = pendingScheduledCount,
+                                            archivedCount = archivedThreads.size
                                         )
                                     },
                                     label = { Text(destinationLabel(dest, strings)) },
@@ -530,9 +580,15 @@ fun AvaSmsApp(
                             activeSims = activeSims,
                             selectedSimId = selectedSimId,
                             showBackButton = true,
+                            onToggleArchiveThread = { thread ->
+                                if (thread.isArchived) {
+                                    unarchiveThreadWithBanner(thread)
+                                } else {
+                                    archiveThreadWithBanner(thread)
+                                }
+                            },
                             onOpenVoiceSettings = {
-                                viewModel.closeConversation()
-                                currentDestination = MainDestination.SETTINGS
+                                openVoiceSettingsTab(true)
                             }
                         )
                         showNewMessage -> NewMessageScreen(
@@ -575,7 +631,7 @@ fun AvaSmsApp(
                             onThreadLongClick = { viewModel.toggleThreadSelection(it.threadId) },
                             swipeRightAction = preferences.swipeStartToEndAction,
                             swipeLeftAction = preferences.swipeEndToStartAction,
-                            onSwipeArchive = archiveThreadWithUndo,
+                            onSwipeArchive = archiveThreadWithBanner,
                             onSwipeDelete = { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) },
                             onSwipePin = swipePinWithFeedback,
                             onSwipeToggleRead = swipeToggleReadWithFeedback,
@@ -584,13 +640,17 @@ fun AvaSmsApp(
                             onGrantPermissionsClick = requestPermissions,
                             onClearSelection = viewModel::clearSelection,
                             onBatchPin = viewModel::performBatchPin,
-                            onBatchArchive = viewModel::performBatchArchive,
+                            onBatchArchive = batchArchiveWithBanner,
                             onBatchMarkRead = viewModel::performBatchMarkRead,
                             onBatchDelete = { viewModel.performBatchDelete(strings.defaultSmsRequiredAction) },
                             onOpenStarred = { showStarredVault = true },
                             onOpenOfflineTools = { showOfflineToolsHub = true },
                             onOpenCategoryManager = { showCategoryManager = true },
-                            onOpenSettings = { currentDestination = MainDestination.SETTINGS }
+                            onOpenSettings = { currentDestination = MainDestination.SETTINGS },
+                            archivedCount = archivedThreads.size,
+                            latestArchivedSender = archivedThreads.firstOrNull()?.displayName.orEmpty(),
+                            highlightedThreadId = highlightedInboxThreadId,
+                            onOpenArchived = { currentDestination = MainDestination.ARCHIVED }
                         )
                         currentDestination == MainDestination.SCHEDULED -> ScheduledScreen(
                             scheduledItems = scheduledMessages,
@@ -602,7 +662,7 @@ fun AvaSmsApp(
                             archivedThreads = archivedThreads,
                             activeSims = activeSims,
                             onThreadClick = { viewModel.openConversation(it) },
-                            onUnarchive = { viewModel.setArchived(it, false) }
+                            onUnarchive = unarchiveThreadWithBanner
                         )
                         currentDestination == MainDestination.SETTINGS -> SettingsScreen(
                             preferences = preferences,
@@ -652,7 +712,9 @@ fun AvaSmsApp(
                             onSetDefaultSmsClick = requestDefaultSms,
                             onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy,
                             onSwipeStartToEndActionChange = viewModel::setSwipeStartToEndAction,
-                            onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction
+                            onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction,
+                            initialTab = requestedSettingsTab,
+                            initialTabTrigger = requestedSettingsTabTrigger
                         )
                     }
                 }
@@ -677,6 +739,33 @@ fun AvaSmsApp(
                 )
             },
             onDismiss = viewModel::dismissIncomingBanner,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
+        // High-contrast floating confirmation banner for Archive & Unarchive (never covered by FAB/bottom bar)
+        ArchiveFeedbackBanner(
+            state = if (incomingBanner == null) archiveBannerState else null,
+            onUndo = { banner ->
+                banner.threads.forEach { thread ->
+                    viewModel.setArchived(thread, !banner.movedToArchive)
+                }
+                if (banner.movedToArchive) {
+                    highlightedInboxThreadId = banner.primaryThread?.threadId
+                }
+                archiveBannerState = null
+            },
+            onViewDestination = { banner ->
+                viewModel.closeConversation()
+                showNewMessage = false
+                if (banner.movedToArchive) {
+                    currentDestination = MainDestination.ARCHIVED
+                } else {
+                    currentDestination = MainDestination.INBOX
+                    highlightedInboxThreadId = banner.primaryThread?.threadId
+                }
+                archiveBannerState = null
+            },
+            onDismiss = { archiveBannerState = null },
             modifier = Modifier.align(Alignment.TopCenter)
         )
     }
@@ -824,6 +913,7 @@ private fun ConversationPaneHost(
     activeSims: List<com.example.model.SimInfo>,
     selectedSimId: Int,
     showBackButton: Boolean,
+    onToggleArchiveThread: (ConversationThread) -> Unit,
     onOpenVoiceSettings: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -874,7 +964,7 @@ private fun ConversationPaneHost(
             matchingThread?.let { viewModel.togglePin(it) }
         },
         onToggleArchive = {
-            matchingThread?.let { viewModel.setArchived(it, !it.isArchived) }
+            matchingThread?.let(onToggleArchiveThread)
         },
         onSetCategory = { category ->
             matchingThread?.let { viewModel.setManualCategory(it, category) }
@@ -939,7 +1029,8 @@ private fun DestinationIcon(
     destination: MainDestination,
     selected: Boolean,
     totalUnread: Int,
-    pendingScheduled: Int
+    pendingScheduled: Int,
+    archivedCount: Int
 ) {
     val strings = LocalAppStrings.current
     val icon = when (destination) {
@@ -951,6 +1042,7 @@ private fun DestinationIcon(
     val badgeCount = when (destination) {
         MainDestination.INBOX -> totalUnread
         MainDestination.SCHEDULED -> pendingScheduled
+        MainDestination.ARCHIVED -> archivedCount
         else -> 0
     }
 

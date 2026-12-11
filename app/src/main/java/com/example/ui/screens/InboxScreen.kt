@@ -177,6 +177,10 @@ fun InboxScreen(
     onOpenOfflineTools: () -> Unit = onOpenStarred,
     onOpenCategoryManager: () -> Unit = {},
     onOpenSettings: () -> Unit,
+    archivedCount: Int = 0,
+    latestArchivedSender: String = "",
+    highlightedThreadId: Long? = null,
+    onOpenArchived: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -190,6 +194,27 @@ fun InboxScreen(
     val rulesById = remember(categoryRules) { categoryRules.associateBy { it.id } }
     val totalUnreadCount = unreadCountsByKey[SmsCategory.ALL.name] ?: unreadCounts[SmsCategory.ALL] ?: 0
     val showSearchTags = isSearchFocused || searchQuery.isNotEmpty() || activeSearchFilters.isNotEmpty()
+    val showArchivedFolderRow = archivedCount > 0 &&
+        searchQuery.isBlank() &&
+        activeSearchFilters.isEmpty() &&
+        selectedCategoryKey == SmsCategory.ALL.name
+
+    LaunchedEffect(highlightedThreadId, threads) {
+        val targetId = highlightedThreadId ?: return@LaunchedEffect
+        val pinned = threads.filter { it.isPinned }
+        val regular = threads.filter { !it.isPinned }
+        val pinIdx = pinned.indexOfFirst { it.threadId == targetId }
+        val regIdx = regular.indexOfFirst { it.threadId == targetId }
+        val headerOffset = (if (!isDefaultSmsApp) 1 else 0) + (if (showArchivedFolderRow) 1 else 0)
+        val itemIndex = when {
+            pinIdx >= 0 -> headerOffset + 1 + pinIdx
+            regIdx >= 0 -> headerOffset + (if (pinned.isNotEmpty()) pinned.size + 2 else 0) + regIdx
+            else -> -1
+        }
+        if (itemIndex >= 0) {
+            runCatching { listState.animateScrollToItem(itemIndex) }
+        }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -327,6 +352,17 @@ fun InboxScreen(
                         }
                     }
 
+                    if (showArchivedFolderRow) {
+                        item(key = "archived_folder_row") {
+                            ArchivedFolderBannerRow(
+                                archivedCount = archivedCount,
+                                latestSender = latestArchivedSender,
+                                onClick = onOpenArchived,
+                                modifier = Modifier.animateItem()
+                            )
+                        }
+                    }
+
                     if (threads.isEmpty()) {
                         if (isInitialLoading &&
                             searchQuery.isBlank() &&
@@ -374,6 +410,7 @@ fun InboxScreen(
                                     customRule = thread.customCategoryId?.let { rulesById[it] },
                                     isSelected = thread.threadId in selectedThreadIds,
                                     isActivePane = thread.threadId == activeThreadId,
+                                    isHighlighted = thread.threadId == highlightedThreadId,
                                     swipeEnabled = !inSelectionMode,
                                     swipeRightAction = swipeRightAction,
                                     swipeLeftAction = swipeLeftAction,
@@ -387,7 +424,8 @@ fun InboxScreen(
                                             SwipeRowAction.MARK_READ -> onSwipeToggleRead(thread)
                                             SwipeRowAction.NONE -> Unit
                                         }
-                                    }
+                                    },
+                                    modifier = Modifier.animateItem()
                                 )
                             }
                             if (regular.isNotEmpty()) {
@@ -404,6 +442,7 @@ fun InboxScreen(
                                 customRule = thread.customCategoryId?.let { rulesById[it] },
                                 isSelected = thread.threadId in selectedThreadIds,
                                 isActivePane = thread.threadId == activeThreadId,
+                                isHighlighted = thread.threadId == highlightedThreadId,
                                 swipeEnabled = !inSelectionMode,
                                 swipeRightAction = swipeRightAction,
                                 swipeLeftAction = swipeLeftAction,
@@ -417,7 +456,8 @@ fun InboxScreen(
                                         SwipeRowAction.MARK_READ -> onSwipeToggleRead(thread)
                                         SwipeRowAction.NONE -> Unit
                                     }
-                                }
+                                },
+                                modifier = Modifier.animateItem()
                             )
                         }
                     }
@@ -889,18 +929,96 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
+private fun ArchivedFolderBannerRow(
+    archivedCount: Int,
+    latestSender: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
+    val countText = PhoneNumberUtilsExt.localizeDigits(archivedCount.toString(), strings.isPersian)
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.48f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.25f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("inbox_archived_folder_row")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.tertiaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Archive,
+                    contentDescription = fStrings.inboxArchivedRowTitle,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = fStrings.inboxArchivedRowTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (latestSender.isNotBlank()) {
+                    Text(
+                        text = String.format(fStrings.inboxArchivedRowSubtitleFormat, latestSender),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.tertiary
+            ) {
+                Text(
+                    text = countText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onTertiary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SwipeableConversationRow(
     thread: ConversationThread,
     simInfo: SimInfo?,
     customRule: CustomCategoryRule?,
     isSelected: Boolean,
     isActivePane: Boolean,
+    isHighlighted: Boolean = false,
     swipeEnabled: Boolean,
     swipeRightAction: SwipeRowAction,
     swipeLeftAction: SwipeRowAction,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onExecuteSwipeAction: (SwipeRowAction) -> Unit
+    onExecuteSwipeAction: (SwipeRowAction) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
@@ -999,7 +1117,7 @@ private fun SwipeableConversationRow(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .onSizeChanged { rowWidthPx = it.width.toFloat() }
             .pointerInput(thread.threadId) {
@@ -1157,6 +1275,7 @@ private fun SwipeableConversationRow(
                 customRule = customRule,
                 isSelected = isSelected,
                 isActivePane = isActivePane,
+                isHighlighted = isHighlighted,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
@@ -1171,22 +1290,29 @@ fun ConversationRowItem(
     simInfo: SimInfo?,
     isSelected: Boolean,
     isActivePane: Boolean = false,
+    isHighlighted: Boolean = false,
     customRule: CustomCategoryRule? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val hasUnread = thread.unreadCount > 0
-    val containerColor = when {
+    val targetContainerColor = when {
+        isHighlighted -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
         isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         isActivePane -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
         hasUnread -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
         else -> MaterialTheme.colorScheme.surface
     }
-    val rowBorder = if (hasUnread && !isSelected && !isActivePane) {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f))
-    } else {
-        null
+    val containerColor by animateColorAsState(
+        targetValue = targetContainerColor,
+        animationSpec = tween(durationMillis = 300),
+        label = "row_container_color"
+    )
+    val rowBorder = when {
+        isHighlighted -> BorderStroke(1.8.dp, MaterialTheme.colorScheme.tertiary)
+        hasUnread && !isSelected && !isActivePane -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f))
+        else -> null
     }
 
     Surface(

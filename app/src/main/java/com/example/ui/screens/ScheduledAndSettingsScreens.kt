@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
 import android.os.Build
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,22 +18,30 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkChatRead
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
@@ -34,6 +49,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Swipe
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
@@ -53,9 +69,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -290,6 +313,13 @@ private fun ScheduledSmsCard(
     }
 }
 
+enum class SettingsTab {
+    GENERAL,
+    ALERTS_GESTURES,
+    VOICE_TYPING,
+    TTS_PLAYBACK
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -329,343 +359,754 @@ fun SettingsScreen(
     onNotificationLockScreenPrivacyChange: (Boolean) -> Unit = {},
     onSwipeStartToEndActionChange: (SwipeRowAction) -> Unit = {},
     onSwipeEndToStartActionChange: (SwipeRowAction) -> Unit = {},
+    initialTab: SettingsTab = SettingsTab.GENERAL,
+    initialTabTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     val fStrings = remember(strings.isPersian) { com.example.util.smartFeatureStrings(strings.isPersian) }
+    var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
+
+    LaunchedEffect(initialTabTrigger) {
+        if (initialTabTrigger > 0) {
+            selectedTab = initialTab
+        }
+    }
+
+    val isDarkSelected = preferences.themeMode == AppThemeMode.DARK
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                title = {
-                    Text(
-                        text = strings.settings,
-                        style = MaterialTheme.typography.headlineSmall
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+            ) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    title = {
+                        Text(
+                            text = strings.settings,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    actions = {
+                        if (isDefaultSmsApp) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(end = 12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = strings.defaultSmsActive,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onSetDefaultSmsClick,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .padding(end = 10.dp)
+                                    .testTag("settings_set_default_sms_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = strings.setAsDefault,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                )
+
+                // Quick 1-tap toggle bar (Dark Mode + Lock-Screen Privacy)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SettingsQuickTogglePill(
+                        label = fStrings.settingsQuickDarkToggle,
+                        icon = if (isDarkSelected) Icons.Filled.DarkMode else Icons.Filled.LightMode,
+                        active = isDarkSelected,
+                        onClick = {
+                            onThemeModeChange(
+                                if (isDarkSelected) AppThemeMode.LIGHT else AppThemeMode.DARK
+                            )
+                        },
+                        testTag = "settings_quick_dark_toggle",
+                        modifier = Modifier.weight(1f)
+                    )
+                    SettingsQuickTogglePill(
+                        label = fStrings.settingsQuickPrivacyToggle,
+                        icon = Icons.Filled.Lock,
+                        active = preferences.notificationLockScreenPrivacy,
+                        onClick = {
+                            onNotificationLockScreenPrivacyChange(!preferences.notificationLockScreenPrivacy)
+                        },
+                        testTag = "settings_quick_privacy_toggle",
+                        modifier = Modifier.weight(1f)
                     )
                 }
-            )
+
+                // Clean 4-Section Top Tab Bar
+                SettingsTopTabBar(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it }
+                )
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+            }
         }
     ) { innerPadding ->
-        Column(
+        Crossfade(
+            targetState = selectedTab,
+            animationSpec = tween(durationMillis = 180),
+            label = "settings_tab_crossfade",
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            // Default SMS App Status Section
-            SettingsSectionCard(
-                title = strings.settingsDefaultSmsStatus,
-                icon = Icons.Filled.Shield
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+        ) { tab ->
+            when (tab) {
+                SettingsTab.GENERAL -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        if (isDefaultSmsApp) {
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                        if (!isDefaultSmsApp) {
+                            SettingsSectionCard(
+                                title = strings.settingsDefaultSmsStatus,
+                                icon = Icons.Filled.Shield
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = strings.defaultSmsBannerSubtitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Button(
+                                        onClick = onSetDefaultSmsClick,
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(strings.setAsDefault)
+                                    }
+                                }
+                            }
                         }
-                        Text(
-                            text = if (isDefaultSmsApp) strings.defaultSmsActive
-                            else strings.defaultSmsBannerSubtitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    if (!isDefaultSmsApp) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = onSetDefaultSmsClick,
-                            modifier = Modifier.testTag("settings_set_default_sms_button"),
-                            shape = RoundedCornerShape(12.dp)
+
+                        // Language & Calendar Section
+                        SettingsSectionCard(
+                            title = strings.settingsLanguage,
+                            icon = Icons.Filled.Language
                         ) {
-                            Text(strings.setAsDefault)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = preferences.language == AppLanguage.SYSTEM,
+                                    onClick = { onLanguageChange(AppLanguage.SYSTEM) },
+                                    label = { Text(strings.settingsLanguageSystem) },
+                                    modifier = Modifier.testTag("lang_chip_system")
+                                )
+                                FilterChip(
+                                    selected = preferences.language == AppLanguage.PERSIAN,
+                                    onClick = { onLanguageChange(AppLanguage.PERSIAN) },
+                                    label = { Text(strings.settingsLanguagePersian) },
+                                    modifier = Modifier.testTag("lang_chip_persian")
+                                )
+                                FilterChip(
+                                    selected = preferences.language == AppLanguage.ENGLISH,
+                                    onClick = { onLanguageChange(AppLanguage.ENGLISH) },
+                                    label = { Text(strings.settingsLanguageEnglish) },
+                                    modifier = Modifier.testTag("lang_chip_english")
+                                )
+                            }
                         }
-                    }
-                }
-            }
 
-            // Notifications & Lock-Screen Privacy Section
-            SettingsSectionCard(
-                title = fStrings.notificationPrivacySectionTitle,
-                icon = Icons.Filled.NotificationsActive
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = fStrings.lockScreenPrivacyTitle,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = fStrings.lockScreenPrivacySubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Switch(
-                        checked = preferences.notificationLockScreenPrivacy,
-                        onCheckedChange = onNotificationLockScreenPrivacyChange,
-                        modifier = Modifier.testTag("settings_lock_screen_privacy_switch")
-                    )
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                ) {
-                    Text(
-                        text = fStrings.notificationFeaturesBadge,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            // Customizable Inbox Swipe Gestures Section
-            SettingsSectionCard(
-                title = fStrings.swipeSectionTitle,
-                icon = Icons.Filled.Swipe
-            ) {
-                Text(
-                    text = fStrings.swipeSectionSubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = fStrings.swipeStartToEndTitle,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                SwipeActionSelectorRow(
-                    selected = preferences.swipeStartToEndAction,
-                    onSelect = onSwipeStartToEndActionChange,
-                    testTagPrefix = "swipe_right"
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = fStrings.swipeEndToStartTitle,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                SwipeActionSelectorRow(
-                    selected = preferences.swipeEndToStartAction,
-                    onSelect = onSwipeEndToStartActionChange,
-                    testTagPrefix = "swipe_left"
-                )
-            }
-
-            // Offline Voice Typing & Free Multi-Model Manager Section
-            VoiceModelSettingsSection(
-                preferences = preferences,
-                modelStates = voiceModelStates,
-                totalStorageBytes = voiceModelsStorageBytes,
-                onEngineChange = onVoiceEngineChange,
-                onDefaultVoiceLocaleChange = onDefaultVoiceLocaleChange,
-                onDownloadModel = onDownloadVoiceModel,
-                onPauseDownload = onPauseVoiceModelDownload,
-                onCancelDownload = onCancelVoiceModelDownload,
-                onActivateModel = onActivateVoiceModel,
-                onDeleteModel = onDeleteVoiceModel,
-                onShareModel = onShareVoiceModel,
-                onOpenReceiveModel = onOpenReceiveModel
-            )
-
-            // Offline Voice Playback (TTS) Engine Selector, Gender, Personality, Speed/Pitch & Free Neural Voice Models
-            TtsSettingsSection(
-                preferences = preferences,
-                ttsModelStates = ttsModelStates,
-                ttsModelsStorageBytes = ttsModelsStorageBytes,
-                onTtsEngineChange = onTtsEngineChange,
-                onSpeechRateChange = onTtsSpeechRateChange,
-                onSpeechPitchChange = onTtsSpeechPitchChange,
-                onVoiceGenderChange = onTtsVoiceGenderChange,
-                onVoicePersonaChange = onTtsVoicePersonaChange,
-                onConversationalModeChange = onTtsConversationalModeChange,
-                onDownloadTtsModel = onDownloadTtsModel,
-                onPauseTtsModelDownload = onPauseTtsModelDownload,
-                onCancelTtsModelDownload = onCancelTtsModelDownload,
-                onActivateTtsModel = onActivateTtsModel,
-                onDeleteTtsModel = onDeleteTtsModel,
-                onShareTtsModel = onShareTtsModel,
-                onOpenReceiveModel = onOpenReceiveModel
-            )
-
-            // Language & Calendar Section
-            SettingsSectionCard(
-                title = strings.settingsLanguage,
-                icon = Icons.Filled.Language
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = preferences.language == AppLanguage.SYSTEM,
-                        onClick = { onLanguageChange(AppLanguage.SYSTEM) },
-                        label = { Text(strings.settingsLanguageSystem) },
-                        modifier = Modifier.testTag("lang_chip_system")
-                    )
-                    FilterChip(
-                        selected = preferences.language == AppLanguage.PERSIAN,
-                        onClick = { onLanguageChange(AppLanguage.PERSIAN) },
-                        label = { Text(strings.settingsLanguagePersian) },
-                        modifier = Modifier.testTag("lang_chip_persian")
-                    )
-                    FilterChip(
-                        selected = preferences.language == AppLanguage.ENGLISH,
-                        onClick = { onLanguageChange(AppLanguage.ENGLISH) },
-                        label = { Text(strings.settingsLanguageEnglish) },
-                        modifier = Modifier.testTag("lang_chip_english")
-                    )
-                }
-            }
-
-            // Appearance & Material You Section
-            SettingsSectionCard(
-                title = strings.settingsAppearance,
-                icon = Icons.Filled.Palette
-            ) {
-                Text(
-                    text = strings.settingsTheme,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = preferences.themeMode == AppThemeMode.SYSTEM,
-                        onClick = { onThemeModeChange(AppThemeMode.SYSTEM) },
-                        label = { Text(strings.settingsThemeSystem) },
-                        modifier = Modifier.testTag("theme_chip_system")
-                    )
-                    FilterChip(
-                        selected = preferences.themeMode == AppThemeMode.LIGHT,
-                        onClick = { onThemeModeChange(AppThemeMode.LIGHT) },
-                        label = { Text(strings.settingsThemeLight) },
-                        modifier = Modifier.testTag("theme_chip_light")
-                    )
-                    FilterChip(
-                        selected = preferences.themeMode == AppThemeMode.DARK,
-                        onClick = { onThemeModeChange(AppThemeMode.DARK) },
-                        label = { Text(strings.settingsThemeDark) },
-                        modifier = Modifier.testTag("theme_chip_dark")
-                    )
-                }
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    Spacer(modifier = Modifier.height(14.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        // Appearance & Material You Section
+                        SettingsSectionCard(
+                            title = strings.settingsAppearance,
+                            icon = Icons.Filled.Palette
+                        ) {
                             Text(
-                                text = strings.settingsDynamicColor,
-                                style = MaterialTheme.typography.titleSmall
+                                text = strings.settingsTheme,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = preferences.themeMode == AppThemeMode.SYSTEM,
+                                    onClick = { onThemeModeChange(AppThemeMode.SYSTEM) },
+                                    label = { Text(strings.settingsThemeSystem) },
+                                    modifier = Modifier.testTag("theme_chip_system")
+                                )
+                                FilterChip(
+                                    selected = preferences.themeMode == AppThemeMode.LIGHT,
+                                    onClick = { onThemeModeChange(AppThemeMode.LIGHT) },
+                                    label = { Text(strings.settingsThemeLight) },
+                                    modifier = Modifier.testTag("theme_chip_light")
+                                )
+                                FilterChip(
+                                    selected = preferences.themeMode == AppThemeMode.DARK,
+                                    onClick = { onThemeModeChange(AppThemeMode.DARK) },
+                                    label = { Text(strings.settingsThemeDark) },
+                                    modifier = Modifier.testTag("theme_chip_dark")
+                                )
+                            }
+
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = strings.settingsDynamicColor,
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = strings.settingsDynamicColorDesc,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = preferences.dynamicColor,
+                                        onCheckedChange = onDynamicColorChange,
+                                        modifier = Modifier.testTag("dynamic_color_switch")
+                                    )
+                                }
+                            }
+                        }
+
+                        // Dual-SIM Section
+                        SettingsSectionCard(
+                            title = strings.settingsMessaging,
+                            icon = Icons.Filled.SimCard
+                        ) {
                             Text(
-                                text = strings.settingsDynamicColorDesc,
-                                style = MaterialTheme.typography.bodySmall,
+                                text = strings.settingsDefaultSim,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = preferences.defaultSimSubscriptionId <= 0,
+                                    onClick = { onDefaultSimChange(-1) },
+                                    label = { Text(strings.settingsDefaultSimAsk) },
+                                    modifier = Modifier.testTag("default_sim_chip_ask")
+                                )
+                                activeSims.forEach { sim ->
+                                    val slotStr = PhoneNumberUtilsExt.localizeDigits(
+                                        "${sim.slotIndex + 1}",
+                                        strings.isPersian
+                                    )
+                                    val label = "${if (strings.isPersian) "سیم $slotStr" else "SIM $slotStr"} • ${sim.carrierName}"
+                                    FilterChip(
+                                        selected = preferences.defaultSimSubscriptionId == sim.subscriptionId,
+                                        onClick = { onDefaultSimChange(sim.subscriptionId) },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("default_sim_chip_${sim.slotIndex}")
+                                    )
+                                }
+                            }
+                        }
+
+                        // About Section
+                        SettingsSectionCard(
+                            title = strings.settingsAbout,
+                            icon = Icons.Outlined.Info
+                        ) {
+                            Text(
+                                text = strings.settingsAboutDesc,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(
-                            checked = preferences.dynamicColor,
-                            onCheckedChange = onDynamicColorChange,
-                            modifier = Modifier.testTag("dynamic_color_switch")
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+
+                SettingsTab.ALERTS_GESTURES -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // Notifications & Lock-Screen Privacy Section
+                        SettingsSectionCard(
+                            title = fStrings.notificationPrivacySectionTitle,
+                            icon = Icons.Filled.NotificationsActive
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = fStrings.lockScreenPrivacyTitle,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = fStrings.lockScreenPrivacySubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Switch(
+                                    checked = preferences.notificationLockScreenPrivacy,
+                                    onCheckedChange = onNotificationLockScreenPrivacyChange,
+                                    modifier = Modifier.testTag("settings_lock_screen_privacy_switch")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                            ) {
+                                Text(
+                                    text = fStrings.notificationFeaturesBadge,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
+                        // Customizable Inbox Swipe Gestures Section with Live Preview
+                        SettingsSectionCard(
+                            title = fStrings.swipeSectionTitle,
+                            icon = Icons.Filled.Swipe
+                        ) {
+                            Text(
+                                text = fStrings.swipeSectionSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            // Interactive visual mini-preview of configured swipe directions
+                            SwipeGestureVisualPreview(
+                                rightAction = preferences.swipeStartToEndAction,
+                                leftAction = preferences.swipeEndToStartAction
+                            )
+
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = fStrings.swipeStartToEndTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            SwipeActionSelectorRow(
+                                selected = preferences.swipeStartToEndAction,
+                                onSelect = onSwipeStartToEndActionChange,
+                                testTagPrefix = "swipe_right"
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = fStrings.swipeEndToStartTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            SwipeActionSelectorRow(
+                                selected = preferences.swipeEndToStartAction,
+                                onSelect = onSwipeEndToStartActionChange,
+                                testTagPrefix = "swipe_left"
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+
+                SettingsTab.VOICE_TYPING -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        VoiceModelSettingsSection(
+                            preferences = preferences,
+                            modelStates = voiceModelStates,
+                            totalStorageBytes = voiceModelsStorageBytes,
+                            onEngineChange = onVoiceEngineChange,
+                            onDefaultVoiceLocaleChange = onDefaultVoiceLocaleChange,
+                            onDownloadModel = onDownloadVoiceModel,
+                            onPauseDownload = onPauseVoiceModelDownload,
+                            onCancelDownload = onCancelVoiceModelDownload,
+                            onActivateModel = onActivateVoiceModel,
+                            onDeleteModel = onDeleteVoiceModel,
+                            onShareModel = onShareVoiceModel,
+                            onOpenReceiveModel = onOpenReceiveModel
                         )
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+
+                SettingsTab.TTS_PLAYBACK -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        TtsSettingsSection(
+                            preferences = preferences,
+                            ttsModelStates = ttsModelStates,
+                            ttsModelsStorageBytes = ttsModelsStorageBytes,
+                            onTtsEngineChange = onTtsEngineChange,
+                            onSpeechRateChange = onTtsSpeechRateChange,
+                            onSpeechPitchChange = onTtsSpeechPitchChange,
+                            onVoiceGenderChange = onTtsVoiceGenderChange,
+                            onVoicePersonaChange = onTtsVoicePersonaChange,
+                            onConversationalModeChange = onTtsConversationalModeChange,
+                            onDownloadTtsModel = onDownloadTtsModel,
+                            onPauseTtsModelDownload = onPauseTtsModelDownload,
+                            onCancelTtsModelDownload = onCancelTtsModelDownload,
+                            onActivateTtsModel = onActivateTtsModel,
+                            onDeleteTtsModel = onDeleteTtsModel,
+                            onShareTtsModel = onShareTtsModel,
+                            onOpenReceiveModel = onOpenReceiveModel
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
             }
+        }
+    }
+}
 
-            // Dual-SIM Section
-            SettingsSectionCard(
-                title = strings.settingsMessaging,
-                icon = Icons.Filled.SimCard
+@Composable
+private fun SettingsQuickTogglePill(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val bg by animateColorAsState(
+        targetValue = if (active) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = tween(160),
+        label = "quick_pill_bg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (active) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(160),
+        label = "quick_pill_fg"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        border = if (active) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) else null,
+        modifier = modifier
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsTopTabBar(
+    selectedTab: SettingsTab,
+    onSelectTab: (SettingsTab) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { com.example.util.smartFeatureStrings(strings.isPersian) }
+    val tabs = remember(fStrings) {
+        listOf(
+            Triple(SettingsTab.GENERAL, fStrings.settingsTabGeneral, Icons.Filled.Tune),
+            Triple(SettingsTab.ALERTS_GESTURES, fStrings.settingsTabAlertsGestures, Icons.Filled.NotificationsActive),
+            Triple(SettingsTab.VOICE_TYPING, fStrings.settingsTabVoiceTyping, Icons.Filled.Mic),
+            Triple(SettingsTab.TTS_PLAYBACK, fStrings.settingsTabReadAloud, Icons.AutoMirrored.Filled.VolumeUp)
+        )
+    }
+
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_top_tab_bar")
+    ) {
+        items(tabs, key = { it.first.name }) { (tab, label, icon) ->
+            val selected = tab == selectedTab
+            val bg by animateColorAsState(
+                targetValue = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                animationSpec = tween(160),
+                label = "settings_tab_bg"
+            )
+            val fg by animateColorAsState(
+                targetValue = if (selected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                animationSpec = tween(160),
+                label = "settings_tab_fg"
+            )
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = bg,
+                border = if (!selected) {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                } else null,
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onSelectTab(tab) }
+                    .testTag("settings_tab_${tab.name.lowercase()}")
             ) {
-                Text(
-                    text = strings.settingsDefaultSim,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    FilterChip(
-                        selected = preferences.defaultSimSubscriptionId <= 0,
-                        onClick = { onDefaultSimChange(-1) },
-                        label = { Text(strings.settingsDefaultSimAsk) },
-                        modifier = Modifier.testTag("default_sim_chip_ask")
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(18.dp)
                     )
-                    activeSims.forEach { sim ->
-                        val slotStr = PhoneNumberUtilsExt.localizeDigits(
-                            "${sim.slotIndex + 1}",
-                            strings.isPersian
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = fg,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwipeGestureVisualPreview(
+    rightAction: SwipeRowAction,
+    leftAction: SwipeRowAction
+) {
+    val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { com.example.util.smartFeatureStrings(strings.isPersian) }
+
+    @Composable
+    fun actionMeta(action: SwipeRowAction): Triple<String, ImageVector, Pair<Color, Color>> = when (action) {
+        SwipeRowAction.ARCHIVE -> Triple(
+            fStrings.swipeArchiveLabel,
+            Icons.Filled.Archive,
+            MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        )
+        SwipeRowAction.DELETE -> Triple(
+            fStrings.swipeDeleteLabel,
+            Icons.Filled.Delete,
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        )
+        SwipeRowAction.PIN -> Triple(
+            fStrings.swipePinLabel,
+            Icons.Filled.PushPin,
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        SwipeRowAction.MARK_READ -> Triple(
+            fStrings.swipeMarkReadLabel,
+            Icons.Filled.MarkChatRead,
+            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        )
+        SwipeRowAction.NONE -> Triple(
+            fStrings.swipeNoneLabel,
+            Icons.Filled.Block,
+            MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    val (rightLabel, rightIcon, rightColors) = actionMeta(rightAction)
+    val (leftLabel, leftIcon, leftColors) = actionMeta(leftAction)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = fStrings.settingsSwipePreviewHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = rightColors.first,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = rightIcon,
+                            contentDescription = null,
+                            tint = rightColors.second,
+                            modifier = Modifier.size(16.dp)
                         )
-                        val label = "${if (strings.isPersian) "سیم $slotStr" else "SIM $slotStr"} • ${sim.carrierName}"
-                        FilterChip(
-                            selected = preferences.defaultSimSubscriptionId == sim.subscriptionId,
-                            onClick = { onDefaultSimChange(sim.subscriptionId) },
-                            label = { Text(label) },
-                            modifier = Modifier.testTag("default_sim_chip_${sim.slotIndex}")
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "${fStrings.swipeStartToEndTitle}: $rightLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = rightColors.second,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = leftColors.first,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = leftIcon,
+                            contentDescription = null,
+                            tint = leftColors.second,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "${fStrings.swipeEndToStartTitle}: $leftLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = leftColors.second,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
-
-            // About Section
-            SettingsSectionCard(
-                title = strings.settingsAbout,
-                icon = Icons.Outlined.Info
-            ) {
-                Text(
-                    text = strings.settingsAboutDesc,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
@@ -686,12 +1127,20 @@ private fun SettingsSectionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
