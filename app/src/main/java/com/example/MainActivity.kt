@@ -101,32 +101,111 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Case 2: Opened a shared .avamodel bundle (e.g. received via Bluetooth OPP or Quick Share)
         val action = intent.action
         val dataUri = intent.data
+        val scheme = dataUri?.scheme?.lowercase(Locale.US)
+
+        // Case 2: Opened a shared .avamodel bundle (e.g. received via Bluetooth OPP or Quick Share)
         if (action == Intent.ACTION_VIEW && dataUri != null &&
-            (dataUri.scheme == "content" || dataUri.scheme == "file")
+            (scheme == "content" || scheme == "file")
         ) {
             viewModel.importModelFromUri(dataUri)
             return
         }
 
-        // Case 3: Opened via system sms:/smsto:/mms:/mmsto: or ACTION_SEND/ACTION_SENDTO
+        // Case 3: System Share Sheet (ACTION_SEND / ACTION_SEND_MULTIPLE for text and/or images)
+        val isMessagingUriScheme = scheme in setOf("sms", "smsto", "mms", "mmsto")
+        if ((action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) && !isMessagingUriScheme) {
+            val sharedText = extractSharedText(intent)
+            val sharedImages = extractSharedImageUris(intent)
+            if (sharedText.isNotBlank() || sharedImages.isNotEmpty()) {
+                // Clear handled action so configuration changes do not re-trigger the share picker
+                intent.action = Intent.ACTION_MAIN
+                intent.removeExtra(Intent.EXTRA_TEXT)
+                intent.removeExtra(Intent.EXTRA_SUBJECT)
+                intent.removeExtra(Intent.EXTRA_STREAM)
+                intent.clipData = null
+                viewModel.receiveExternalShare(
+                    text = sharedText,
+                    rawImageUris = sharedImages
+                )
+                return
+            }
+        }
+
+        // Case 4: Opened via system sms:/smsto:/mms:/mmsto: compose links
         if (action == Intent.ACTION_SENDTO || action == Intent.ACTION_SEND || action == Intent.ACTION_VIEW) {
-            val recipient = intent.data?.schemeSpecificPart
+            val recipient = dataUri?.schemeSpecificPart
                 ?.substringBefore('?')
                 ?.trim()
                 .orEmpty()
             val body = intent.getStringExtra("sms_body")
                 ?: intent.getStringExtra(Intent.EXTRA_TEXT)
                 ?: ""
+            val attachedImages = extractSharedImageUris(intent)
             if (recipient.isNotBlank()) {
                 viewModel.openConversationByAddress(
                     address = recipient,
                     displayName = null,
-                    draftBody = body
+                    draftBody = body,
+                    rawImageUris = attachedImages
+                )
+            } else if (body.isNotBlank() || attachedImages.isNotEmpty()) {
+                viewModel.receiveExternalShare(
+                    text = body,
+                    rawImageUris = attachedImages
                 )
             }
         }
+    }
+
+    private fun extractSharedText(intent: Intent): String {
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+        val extraText = (intent.getStringExtra(Intent.EXTRA_TEXT)
+            ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            ?: intent.getStringExtra("sms_body"))
+            ?.trim()
+            .orEmpty()
+
+        val combined = when {
+            subject.isNotBlank() && extraText.isNotBlank() && !extraText.contains(subject) ->
+                "$subject\n$extraText"
+            extraText.isNotBlank() -> extraText
+            subject.isNotBlank() -> subject
+            else -> ""
+        }
+        if (combined.isNotBlank()) return combined
+
+        val clip = intent.clipData ?: return ""
+        val clipTexts = buildList {
+            for (i in 0 until clip.itemCount) {
+                val item = clip.getItemAt(i)
+                val text = item.text?.toString()?.trim()
+                if (!text.isNullOrEmpty()) add(text)
+            }
+        }
+        return clipTexts.joinToString("\n")
+    }
+
+    private fun extractSharedImageUris(intent: Intent): List<android.net.Uri> {
+        val result = LinkedHashSet<android.net.Uri>()
+        if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            androidx.core.content.IntentCompat
+                .getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                ?.forEach { uri -> result.add(uri) }
+        } else {
+            androidx.core.content.IntentCompat
+                .getParcelableExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                ?.let { uri -> result.add(uri) }
+        }
+        if (result.isEmpty()) {
+            val clip = intent.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i).uri?.let { uri -> result.add(uri) }
+                }
+            }
+        }
+        return result.toList()
     }
 }

@@ -86,6 +86,14 @@ data class ActiveConversationKey(
     val photoUri: String? = null
 )
 
+data class PendingSharedContent(
+    val text: String = "",
+    val imageUris: List<String> = emptyList(),
+    val eventId: Long = System.nanoTime()
+) {
+    val isEmpty: Boolean get() = text.isBlank() && imageUris.isEmpty()
+}
+
 data class ActiveConversationUiState(
     val threadId: Long,
     val address: String,
@@ -194,6 +202,12 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _incomingBanner = MutableStateFlow<IncomingSmsLiveEvent?>(null)
     val incomingBanner: StateFlow<IncomingSmsLiveEvent?> = _incomingBanner.asStateFlow()
+
+    private val _pendingExternalShare = MutableStateFlow<PendingSharedContent?>(null)
+    val pendingExternalShare: StateFlow<PendingSharedContent?> = _pendingExternalShare.asStateFlow()
+
+    private val _activeAttachments = MutableStateFlow<List<String>>(emptyList())
+    val activeAttachments: StateFlow<List<String>> = _activeAttachments.asStateFlow()
 
     val isInitialInboxLoading: StateFlow<Boolean> = repository.isInitialLoading
 
@@ -830,7 +844,9 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         address: String,
         displayName: String? = null,
         draftBody: String = "",
-        jumpToMessageId: Long? = null
+        jumpToMessageId: Long? = null,
+        rawImageUris: List<Uri> = emptyList(),
+        stagedImageUris: List<String> = emptyList()
     ) {
         val cleanAddr = address.trim()
         if (cleanAddr.isEmpty()) return
@@ -846,6 +862,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         _jumpToMessageId.value = jumpToMessageId
         _sessionUnreadIds.value = emptySet()
         _activeMessages.value = emptyList()
+        _activeAttachments.value = stagedImageUris
         val targetThreadId = existing?.threadId ?: -1L
         val targetAddress = existing?.address ?: cleanAddr
         _activeConversationKey.value = ActiveConversationKey(
@@ -855,6 +872,12 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             photoUri = existing?.photoUri ?: matchedContact?.photoUri
         )
         viewModelScope.launch {
+            if (rawImageUris.isNotEmpty()) {
+                val staged = repository.stageSharedImages(rawImageUris)
+                if (staged.isNotEmpty() && _activeConversationKey.value?.address == targetAddress) {
+                    _activeAttachments.value = (stagedImageUris + staged).distinct()
+                }
+            }
             if (draftBody.isBlank() && _loadedConversationDraft.value.isEmpty()) {
                 val storedDraft = repository.getDraft(targetAddress, targetThreadId)
                 if (storedDraft.isNotEmpty() && _activeConversationKey.value?.address == targetAddress) {
@@ -869,6 +892,49 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
                 repository.markThreadAsRead(existing.threadId)
             }
         }
+    }
+
+    fun receiveExternalShare(text: String, rawImageUris: List<Uri>) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty() && rawImageUris.isEmpty()) return
+        // Close any open conversation so the recipient picker opens cleanly on top
+        closeConversation()
+        viewModelScope.launch {
+            val stagedImages = if (rawImageUris.isNotEmpty()) {
+                repository.stageSharedImages(rawImageUris)
+            } else {
+                emptyList()
+            }
+            if (cleanText.isNotEmpty() || stagedImages.isNotEmpty()) {
+                _pendingExternalShare.value = PendingSharedContent(
+                    text = cleanText,
+                    imageUris = stagedImages
+                )
+            }
+        }
+    }
+
+    fun applySharedContentToRecipient(address: String, displayName: String?) {
+        val pending = _pendingExternalShare.value
+        _pendingExternalShare.value = null
+        openConversationByAddress(
+            address = address,
+            displayName = displayName,
+            draftBody = pending?.text.orEmpty(),
+            stagedImageUris = pending?.imageUris.orEmpty()
+        )
+    }
+
+    fun cancelPendingExternalShare() {
+        _pendingExternalShare.value = null
+    }
+
+    fun removeActiveAttachment(uriString: String) {
+        _activeAttachments.value = _activeAttachments.value.filterNot { it == uriString }
+    }
+
+    fun clearActiveAttachments() {
+        _activeAttachments.value = emptyList()
     }
 
     fun openConversationFromStarred(item: StarredMessageItem) {
@@ -929,6 +995,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         _pendingDraftText.value = ""
         _loadedConversationDraft.value = ""
         _jumpToMessageId.value = null
+        _activeAttachments.value = emptyList()
     }
 
     fun consumeInitialDraft() {
@@ -1022,6 +1089,45 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
                     localizeSendFailure(ex.reason)
                 } else {
                     ex?.localizedMessage ?: errorFallbackMessage
+                }
+                _uiEvent.tryEmit(msg)
+            }
+        }
+    }
+
+    fun sendMmsWithAttachments(
+        address: String,
+        body: String,
+        imageUris: List<String>,
+        sendingToast: String,
+        sentToast: String,
+        failedToast: String
+    ) {
+        val cleanAddr = address.trim()
+        val cleanBody = body.trim()
+        if (cleanAddr.isEmpty() || (cleanBody.isEmpty() && imageUris.isEmpty())) return
+        if (imageUris.isEmpty()) {
+            sendSms(cleanAddr, cleanBody, failedToast, clearDraft = true)
+            return
+        }
+        val subId = _selectedSimId.value
+        val activeThreadId = _activeConversationKey.value?.threadId ?: -1L
+        saveConversationDraft(cleanAddr, activeThreadId, "")
+        _activeAttachments.value = emptyList()
+        _uiEvent.tryEmit(sendingToast)
+
+        viewModelScope.launch {
+            val result = repository.sendMms(cleanAddr, cleanBody, imageUris, subId)
+            if (result.isSuccess) {
+                _uiEvent.tryEmit(sentToast)
+                repository.refreshThreadsOnly()
+                reloadActiveConversationMessages()
+            } else {
+                val ex = result.exceptionOrNull()
+                val msg = if (ex is SmsSendException) {
+                    localizeSendFailure(ex.reason)
+                } else {
+                    failedToast
                 }
                 _uiEvent.tryEmit(msg)
             }

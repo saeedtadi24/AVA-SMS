@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -68,12 +71,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.model.ConversationThread
 import com.example.model.DeviceContact
 import com.example.model.SimInfo
 import com.example.model.SmsCategory
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.EmptyStateView
+import com.example.ui.viewmodel.PendingSharedContent
 import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.smartFeatureStrings
@@ -87,12 +92,27 @@ fun NewMessageScreen(
     contacts: List<DeviceContact>,
     onBack: () -> Unit,
     onSelectRecipient: (address: String, displayName: String?) -> Unit,
+    sharedContent: PendingSharedContent? = null,
+    recentThreads: List<ConversationThread> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
     BackHandler(onBack = onBack)
 
     var query by rememberSaveable { mutableStateOf("") }
+    val filteredRecent = remember(recentThreads, query) {
+        val trimmed = query.trim()
+        val sendable = recentThreads.filter { PhoneNumberUtilsExt.isSendableSmsAddress(it.address) }
+        if (trimmed.isEmpty()) {
+            sendable.take(8)
+        } else {
+            sendable.filter {
+                it.displayName.contains(trimmed, ignoreCase = true) ||
+                    it.address.contains(trimmed, ignoreCase = true)
+            }.take(8)
+        }
+    }
     val filteredContacts = remember(contacts, query) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
@@ -128,7 +148,12 @@ fun NewMessageScreen(
                         )
                     }
                 },
-                title = { Text(strings.newMessage) }
+                title = {
+                    Text(
+                        text = if (sharedContent != null) fStrings.shareToTitle else strings.newMessage,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             )
         }
     ) { innerPadding ->
@@ -137,6 +162,89 @@ fun NewMessageScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            if (sharedContent != null && !sharedContent.isEmpty) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 10.dp)
+                        .testTag("shared_content_preview_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = fStrings.shareContentPreviewTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (sharedContent.imageUris.isNotEmpty()) {
+                                val countLabel = PhoneNumberUtilsExt.localizeDigits(
+                                    sharedContent.imageUris.size.toString(),
+                                    strings.isPersian
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primary
+                                ) {
+                                    Text(
+                                        text = String.format(fStrings.shareImagesCountFormat, countLabel),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (sharedContent.imageUris.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(sharedContent.imageUris, key = { it }) { uriStr ->
+                                    AsyncImage(
+                                        model = uriStr,
+                                        contentDescription = fStrings.shareContentPreviewTitle,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (sharedContent.text.isNotBlank()) {
+                            Text(
+                                text = sharedContent.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -190,6 +298,53 @@ fun NewMessageScreen(
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if (sharedContent != null && filteredRecent.isNotEmpty()) {
+                    item(key = "recent_chats_header") {
+                        Text(
+                            text = fStrings.shareRecentChatsHeader,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    items(filteredRecent, key = { "recent_${it.threadId}_${it.address}" }) { thread ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectRecipient(thread.address, thread.displayName) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .testTag("share_recent_thread_${thread.threadId}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ContactAvatar(
+                                displayName = thread.displayName,
+                                address = thread.address,
+                                photoUri = thread.photoUri,
+                                category = thread.effectiveCategory,
+                                size = 46.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = thread.displayName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = PhoneNumberUtilsExt.localizeDigits(thread.address, strings.isPersian),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }

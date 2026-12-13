@@ -140,6 +140,7 @@ fun AvaSmsApp(
     val modelShareState by viewModel.modelShareState.collectAsStateWithLifecycle()
     val isInitialInboxLoading by viewModel.isInitialInboxLoading.collectAsStateWithLifecycle()
     val incomingBanner by viewModel.incomingBanner.collectAsStateWithLifecycle()
+    val pendingExternalShare by viewModel.pendingExternalShare.collectAsStateWithLifecycle()
     val draftThreadsCount by viewModel.draftThreadsCount.collectAsStateWithLifecycle()
 
     // Hoisted LazyListState so returning from any conversation preserves exact scroll position
@@ -147,6 +148,13 @@ fun AvaSmsApp(
 
     var currentDestination by rememberSaveable { mutableStateOf(MainDestination.INBOX) }
     var showNewMessage by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(pendingExternalShare?.eventId) {
+        if (pendingExternalShare != null) {
+            currentDestination = MainDestination.INBOX
+            showNewMessage = false
+        }
+    }
     var showStarredVault by rememberSaveable { mutableStateOf(false) }
     var showOfflineToolsHub by rememberSaveable { mutableStateOf(false) }
     var showCategoryManager by rememberSaveable { mutableStateOf(false) }
@@ -346,12 +354,21 @@ fun AvaSmsApp(
                         }
                     ) {
                         when {
-                            showNewMessage -> NewMessageScreen(
+                            showNewMessage || pendingExternalShare != null -> NewMessageScreen(
                                 contacts = contacts,
-                                onBack = { showNewMessage = false },
+                                sharedContent = pendingExternalShare,
+                                recentThreads = inboxThreads,
+                                onBack = {
+                                    showNewMessage = false
+                                    viewModel.cancelPendingExternalShare()
+                                },
                                 onSelectRecipient = { addr, name ->
                                     showNewMessage = false
-                                    viewModel.openConversationByAddress(addr, name)
+                                    if (pendingExternalShare != null) {
+                                        viewModel.applySharedContentToRecipient(addr, name)
+                                    } else {
+                                        viewModel.openConversationByAddress(addr, name)
+                                    }
                                 }
                             )
                             currentDestination == MainDestination.INBOX -> InboxScreen(
@@ -535,7 +552,7 @@ fun AvaSmsApp(
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
-                    if (active == null && !showNewMessage) {
+                    if (active == null && !showNewMessage && pendingExternalShare == null) {
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
@@ -591,12 +608,21 @@ fun AvaSmsApp(
                                 openVoiceSettingsTab(true)
                             }
                         )
-                        showNewMessage -> NewMessageScreen(
+                        showNewMessage || pendingExternalShare != null -> NewMessageScreen(
                             contacts = contacts,
-                            onBack = { showNewMessage = false },
+                            sharedContent = pendingExternalShare,
+                            recentThreads = inboxThreads,
+                            onBack = {
+                                showNewMessage = false
+                                viewModel.cancelPendingExternalShare()
+                            },
                             onSelectRecipient = { addr, name ->
                                 showNewMessage = false
-                                viewModel.openConversationByAddress(addr, name)
+                                if (pendingExternalShare != null) {
+                                    viewModel.applySharedContentToRecipient(addr, name)
+                                } else {
+                                    viewModel.openConversationByAddress(addr, name)
+                                }
                             }
                         )
                         currentDestination == MainDestination.INBOX -> InboxScreen(
@@ -919,6 +945,7 @@ private fun ConversationPaneHost(
     val strings = LocalAppStrings.current
     val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
     val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
+    val activeAttachments by viewModel.activeAttachments.collectAsStateWithLifecycle()
     val matchingThread = remember(allConversations, active.threadId, active.address) {
         allConversations.firstOrNull { it.threadId == active.threadId }
     }
@@ -1020,7 +1047,19 @@ private fun ConversationPaneHost(
         onRemoveStarredMessage = viewModel::removeStarredMessage,
         onJumpToMessageConsumed = viewModel::consumeJumpToMessage,
         onDraftConsumed = viewModel::consumeInitialDraft,
-        onFeedback = viewModel::emitFeedback
+        onFeedback = viewModel::emitFeedback,
+        attachedImageUris = activeAttachments,
+        onRemoveAttachment = viewModel::removeActiveAttachment,
+        onSendMmsMessage = { body, imageUris ->
+            viewModel.sendMmsWithAttachments(
+                address = active.address,
+                body = body,
+                imageUris = imageUris,
+                sendingToast = fStrings.mmsSendingToast,
+                sentToast = fStrings.mmsSentToast,
+                failedToast = fStrings.mmsFailedToast
+            )
+        }
     )
 }
 

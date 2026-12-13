@@ -153,7 +153,17 @@ data class SmartFeatureStrings(
     val restoreActionLabel: String,
     val inboxArchivedRowTitle: String,
     val inboxArchivedRowSubtitleFormat: String,
-    val swipeUnarchiveLabel: String
+    val swipeUnarchiveLabel: String,
+    // External Share Target & MMS Attachments
+    val shareToTitle: String,
+    val shareContentPreviewTitle: String,
+    val shareImagesCountFormat: String,
+    val shareRecentChatsHeader: String,
+    val mmsAttachmentBadge: String,
+    val mmsSendingToast: String,
+    val mmsSentToast: String,
+    val mmsFailedToast: String,
+    val removeAttachmentDesc: String
 )
 
 private val FaSmartFeatureStrings = SmartFeatureStrings(
@@ -292,7 +302,16 @@ private val FaSmartFeatureStrings = SmartFeatureStrings(
     restoreActionLabel = "بازگردانی",
     inboxArchivedRowTitle = "پیامک‌های بایگانی‌شده",
     inboxArchivedRowSubtitleFormat = "آخرین: %s",
-    swipeUnarchiveLabel = "بازگردانی"
+    swipeUnarchiveLabel = "بازگردانی",
+    shareToTitle = "ارسال به...",
+    shareContentPreviewTitle = "محتوای اشتراک‌گذاری‌شده",
+    shareImagesCountFormat = "%s تصویر پیوست‌شده",
+    shareRecentChatsHeader = "گفتگوهای اخیر",
+    mmsAttachmentBadge = "MMS",
+    mmsSendingToast = "در حال ارسال پیام چندرسانه‌ای (MMS)...",
+    mmsSentToast = "پیام تصویری برای ارسال به شبکه تحویل داده شد",
+    mmsFailedToast = "ارسال پیام تصویری (MMS) ناموفق بود؛ تنظیمات MMS سیم‌کارت را بررسی کنید",
+    removeAttachmentDesc = "حذف تصویر پیوست"
 )
 
 private val EnSmartFeatureStrings = SmartFeatureStrings(
@@ -431,7 +450,16 @@ private val EnSmartFeatureStrings = SmartFeatureStrings(
     restoreActionLabel = "Restore",
     inboxArchivedRowTitle = "Archived messages",
     inboxArchivedRowSubtitleFormat = "Latest: %s",
-    swipeUnarchiveLabel = "Restore"
+    swipeUnarchiveLabel = "Restore",
+    shareToTitle = "Share to...",
+    shareContentPreviewTitle = "Shared content",
+    shareImagesCountFormat = "%s image(s) attached",
+    shareRecentChatsHeader = "Recent conversations",
+    mmsAttachmentBadge = "MMS",
+    mmsSendingToast = "Sending multimedia message (MMS)...",
+    mmsSentToast = "Image message handed off for MMS delivery",
+    mmsFailedToast = "MMS delivery failed. Please check SIM MMS settings.",
+    removeAttachmentDesc = "Remove attached image"
 )
 
 fun smartFeatureStrings(isPersian: Boolean): SmartFeatureStrings =

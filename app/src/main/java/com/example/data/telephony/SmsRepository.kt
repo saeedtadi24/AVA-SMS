@@ -250,6 +250,20 @@ class SmsRepository(private val context: Context) {
             SmsSender.sendSms(context, address, body, subscriptionId).map { Unit }
         }
 
+    suspend fun stageSharedImages(rawUris: List<android.net.Uri>): List<String> =
+        withContext(Dispatchers.IO) {
+            com.example.sms.MmsSender.stageSharedImages(context, rawUris)
+        }
+
+    suspend fun sendMms(
+        address: String,
+        body: String,
+        imageUris: List<String>,
+        subscriptionId: Int
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        com.example.sms.MmsSender.sendMms(context, address, body, imageUris, subscriptionId)
+    }
+
     suspend fun markThreadAsRead(threadId: Long) {
         telephonyDataSource.markThreadAsRead(threadId)
         SmsNotificationHelper.cancelThreadNotification(context, threadId)

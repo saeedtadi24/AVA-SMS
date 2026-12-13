@@ -3,4 +3,10 @@
     <cache-path
         name="shared_models"
         path="shared_models/" />
+    <cache-path
+        name="mms_pdu"
+        path="mms_pdu/" />
+    <cache-path
+        name="shared_media"
+        path="shared_media/" />
 </paths>

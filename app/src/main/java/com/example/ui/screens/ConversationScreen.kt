@@ -39,11 +39,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -240,6 +244,9 @@ fun ConversationScreen(
     onJumpToMessageConsumed: () -> Unit,
     onDraftConsumed: () -> Unit,
     onFeedback: (String) -> Unit,
+    attachedImageUris: List<String> = emptyList(),
+    onRemoveAttachment: (String) -> Unit = {},
+    onSendMmsMessage: (String, List<String>) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -297,10 +304,12 @@ fun ConversationScreen(
         )
     }
     var pendingSendBody by remember { mutableStateOf<String?>(null) }
+    var pendingSendAttachments by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val latestStrings by rememberUpdatedState(strings)
     val latestOnFeedback by rememberUpdatedState(onFeedback)
     val latestOnSendMessage by rememberUpdatedState(onSendMessage)
+    val latestOnSendMmsMessage by rememberUpdatedState(onSendMmsMessage)
     val latestOnSendReactionMessage by rememberUpdatedState(onSendReactionMessage)
     val latestOnMessageTextScaleChange by rememberUpdatedState(onMessageTextScaleChange)
     val latestOnSaveDraft by rememberUpdatedState(onSaveDraft)
@@ -389,14 +398,21 @@ fun ConversationScreen(
     ) { granted ->
         hasSendSmsPermission = granted
         val queued = pendingSendBody
+        val queuedImages = pendingSendAttachments
         pendingSendBody = null
-        if (granted && !queued.isNullOrBlank()) {
-            if (messageInput.trim() == queued) {
+        pendingSendAttachments = emptyList()
+        if (granted && (!queued.isNullOrBlank() || queuedImages.isNotEmpty())) {
+            if (queuedImages.isNotEmpty()) {
+                latestOnSendMmsMessage(queued.orEmpty(), queuedImages)
+                messageInput = ""
+                userModifiedDraft = true
+                latestOnSaveDraft("")
+            } else if (messageInput.trim() == queued) {
                 latestOnSendMessage(queued)
                 messageInput = ""
                 userModifiedDraft = true
                 latestOnSaveDraft("")
-            } else {
+            } else if (!queued.isNullOrBlank()) {
                 latestOnSendReactionMessage(queued)
             }
         } else if (!granted) {
@@ -487,8 +503,14 @@ fun ConversationScreen(
     }
 
     LaunchedEffect(state.initialDraftText) {
-        if (state.initialDraftText.isNotBlank() && messageInput.isBlank()) {
-            messageInput = state.initialDraftText
+        if (state.initialDraftText.isNotBlank()) {
+            messageInput = if (messageInput.isBlank()) {
+                state.initialDraftText
+            } else if (messageInput.contains(state.initialDraftText)) {
+                messageInput
+            } else {
+                "${messageInput.trimEnd()}\n${state.initialDraftText}"
+            }
             draftHydrated = true
             userModifiedDraft = true
             onDraftConsumed()
@@ -1164,9 +1186,92 @@ fun ConversationScreen(
 
             val isSpeakingDraft = ttsState.isSpeaking && ttsState.activeSource is TtsPlaybackSource.Draft
 
+            // Attached Shared Image Strip (for MMS sending)
+            if (attachedImageUris.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("composer_attachments_strip")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer
+                            ) {
+                                Text(
+                                    text = fStrings.mmsAttachmentBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                            val countStr = PhoneNumberUtilsExt.localizeDigits(
+                                attachedImageUris.size.toString(),
+                                strings.isPersian
+                            )
+                            Text(
+                                text = String.format(fStrings.shareImagesCountFormat, countStr),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(attachedImageUris, key = { it }) { uriStr ->
+                                Box(modifier = Modifier.size(68.dp)) {
+                                    AsyncImage(
+                                        model = uriStr,
+                                        contentDescription = fStrings.shareContentPreviewTitle,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(3.dp)
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .clickable { onRemoveAttachment(uriStr) }
+                                            .testTag("remove_attachment_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = fStrings.removeAttachmentDesc,
+                                                tint = MaterialTheme.colorScheme.surface,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Full-width Minimal Icon Composer with Synchronized Text Scaling + Offline Quick Templates
             MessageComposerBar(
                 text = messageInput,
+                hasAttachments = attachedImageUris.isNotEmpty(),
                 textScale = localTextScale,
                 onTextChange = { updated ->
                     if (ttsState.activeSource is TtsPlaybackSource.Draft && ttsState.isSpeaking) {
@@ -1217,7 +1322,8 @@ fun ConversationScreen(
                 },
                 onSendClick = {
                     val body = messageInput.trim()
-                    if (body.isNotEmpty()) {
+                    val currentImages = attachedImageUris
+                    if (body.isNotEmpty() || currentImages.isNotEmpty()) {
                         voiceController.cancelListening()
                         ttsController.stop()
                         val grantedNow = ContextCompat.checkSelfPermission(
@@ -1226,12 +1332,17 @@ fun ConversationScreen(
                         ) == PackageManager.PERMISSION_GRANTED
                         hasSendSmsPermission = grantedNow
                         if (grantedNow) {
-                            onSendMessage(body)
+                            if (currentImages.isNotEmpty()) {
+                                onSendMmsMessage(body, currentImages)
+                            } else {
+                                onSendMessage(body)
+                            }
                             messageInput = ""
                             userModifiedDraft = true
                             latestOnSaveDraft("")
                         } else {
                             pendingSendBody = body
+                            pendingSendAttachments = currentImages
                             sendSmsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
                         }
                     }
@@ -2143,6 +2254,7 @@ private fun InChatSearchBar(
 @Composable
 private fun MessageComposerBar(
     text: String,
+    hasAttachments: Boolean = false,
     textScale: Float,
     onTextChange: (String) -> Unit,
     activeSims: List<SimInfo>,
@@ -2403,7 +2515,7 @@ private fun MessageComposerBar(
 
                     FilledIconButton(
                         onClick = onSendClick,
-                        enabled = text.isNotBlank(),
+                        enabled = text.isNotBlank() || hasAttachments,
                         shape = CircleShape,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.primary,

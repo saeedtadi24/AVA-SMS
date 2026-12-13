@@ -370,6 +370,27 @@ class SmsStatusReceiver : BroadcastReceiver() {
                             IncomingSmsEventBus.notifyStoreChanged()
                         }
                     }
+
+                    MmsSender.ACTION_MMS_SENT -> {
+                        intent.getStringExtra(MmsSender.EXTRA_PDU_FILE_PATH)?.let { path ->
+                            runCatching { java.io.File(path).delete() }
+                        }
+                        IncomingSmsEventBus.notifyStoreChanged()
+                        if (code == Activity.RESULT_OK) {
+                            SmsSender.emitStatusEvent(
+                                SmsSendStatusEvent(success = true, resultCode = code)
+                            )
+                        } else {
+                            SmsSender.emitStatusEvent(
+                                SmsSendStatusEvent(
+                                    success = false,
+                                    failureReason = mapResultCodeToFailureReason(code),
+                                    resultCode = code,
+                                    errorCode = errorCode
+                                )
+                            )
+                        }
+                    }
                 }
             } finally {
                 pendingResult.finish()
