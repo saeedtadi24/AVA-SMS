@@ -128,7 +128,7 @@ object MmsSender {
             if (mediaParts.isEmpty()) {
                 if (cleanBody.isNotEmpty()) {
                     SmsSender.sendSms(context, dialAddress, cleanBody, subscriptionId).getOrThrow()
-                    return@runCatching
+                    return@runCatching Unit
                 }
                 throw SmsSendException(
                     SmsSendFailureReason.GENERIC_FAILURE,

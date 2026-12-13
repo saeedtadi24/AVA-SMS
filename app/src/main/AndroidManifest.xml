@@ -65,8 +65,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Required for Default SMS App: handle sms/smsto/mms/mmsto send & compose intents -->
+            <!-- Required for Default SMS Role: direct launch as the system messaging app -->
             <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.APP_MESSAGING" />
+            </intent-filter>
+
+            <!-- Required for Default SMS App: handle sms/smsto/mms/mmsto view, send & sendto intents -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SENDTO" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -75,6 +83,14 @@
                 <data android:scheme="smsto" />
                 <data android:scheme="mms" />
                 <data android:scheme="mmsto" />
+            </intent-filter>
+
+            <!-- Handle vnd.android-dir/mms-sms direct SMS compose intents used by banking & system apps -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="vnd.android-dir/mms-sms" />
             </intent-filter>
 
             <!-- System Share Sheet target: receive shared text or single image from other apps -->

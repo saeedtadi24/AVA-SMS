@@ -115,16 +115,14 @@ class MainActivity : ComponentActivity() {
 
         // Case 3: System Share Sheet (ACTION_SEND / ACTION_SEND_MULTIPLE for text and/or images)
         val isMessagingUriScheme = scheme in setOf("sms", "smsto", "mms", "mmsto")
-        if ((action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) && !isMessagingUriScheme) {
+        val isMmsSmsDirType = intent.type.equals("vnd.android-dir/mms-sms", ignoreCase = true)
+        if ((action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) &&
+            !isMessagingUriScheme && !isMmsSmsDirType
+        ) {
             val sharedText = extractSharedText(intent)
             val sharedImages = extractSharedImageUris(intent)
             if (sharedText.isNotBlank() || sharedImages.isNotEmpty()) {
-                // Clear handled action so configuration changes do not re-trigger the share picker
-                intent.action = Intent.ACTION_MAIN
-                intent.removeExtra(Intent.EXTRA_TEXT)
-                intent.removeExtra(Intent.EXTRA_SUBJECT)
-                intent.removeExtra(Intent.EXTRA_STREAM)
-                intent.clipData = null
+                clearHandledIntent(intent)
                 viewModel.receiveExternalShare(
                     text = sharedText,
                     rawImageUris = sharedImages
@@ -133,16 +131,16 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Case 4: Opened via system sms:/smsto:/mms:/mmsto: compose links
-        if (action == Intent.ACTION_SENDTO || action == Intent.ACTION_SEND || action == Intent.ACTION_VIEW) {
-            val recipient = dataUri?.schemeSpecificPart
-                ?.substringBefore('?')
-                ?.trim()
-                .orEmpty()
-            val body = intent.getStringExtra("sms_body")
-                ?: intent.getStringExtra(Intent.EXTRA_TEXT)
-                ?: ""
+        // Case 4: Direct Default SMS App intents (sms:/smsto:/mms:/mmsto: or vnd.android-dir/mms-sms)
+        val isDirectSmsAction = action == Intent.ACTION_SENDTO ||
+            action == Intent.ACTION_SEND ||
+            action == Intent.ACTION_VIEW ||
+            (action == Intent.ACTION_MAIN && isMmsSmsDirType)
+        if (isDirectSmsAction && (isMessagingUriScheme || isMmsSmsDirType)) {
+            val recipient = extractSmsRecipient(intent, dataUri)
+            val body = extractSmsBody(intent, dataUri)
             val attachedImages = extractSharedImageUris(intent)
+            clearHandledIntent(intent)
             if (recipient.isNotBlank()) {
                 viewModel.openConversationByAddress(
                     address = recipient,
@@ -157,6 +155,60 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    private fun clearHandledIntent(intent: Intent) {
+        intent.action = Intent.ACTION_MAIN
+        intent.data = null
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_SUBJECT)
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        intent.removeExtra("sms_body")
+        intent.removeExtra("address")
+        intent.clipData = null
+    }
+
+    private fun extractSmsRecipient(intent: Intent, dataUri: android.net.Uri?): String {
+        val fromUri = dataUri?.schemeSpecificPart
+            ?.substringBefore('?')
+            ?.removePrefix("//")
+            ?.let { runCatching { android.net.Uri.decode(it) }.getOrDefault(it) }
+            ?.split(',', ';')
+            ?.firstOrNull { it.isNotBlank() }
+            ?.trim()
+            .orEmpty()
+        if (fromUri.isNotBlank()) return fromUri
+
+        return intent.getStringExtra("address")
+            ?.split(',', ';')
+            ?.firstOrNull { it.isNotBlank() }
+            ?.trim()
+            .orEmpty()
+    }
+
+    private fun extractSmsBody(intent: Intent, dataUri: android.net.Uri?): String {
+        val fromExtra = (intent.getStringExtra("sms_body")
+            ?: intent.getStringExtra(Intent.EXTRA_TEXT)
+            ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+            ?.trim()
+            .orEmpty()
+        if (fromExtra.isNotBlank()) return fromExtra
+
+        val ssp = dataUri?.schemeSpecificPart ?: return ""
+        val queryIdx = ssp.indexOf('?')
+        if (queryIdx < 0 || queryIdx >= ssp.lastIndex) return ""
+        val rawQuery = ssp.substring(queryIdx + 1)
+        for (pair in rawQuery.split('&')) {
+            val eqIdx = pair.indexOf('=')
+            if (eqIdx > 0) {
+                val key = pair.substring(0, eqIdx).lowercase(Locale.US)
+                if (key == "body" || key == "sms_body") {
+                    val rawVal = pair.substring(eqIdx + 1)
+                    return runCatching { android.net.Uri.decode(rawVal) }.getOrDefault(rawVal).trim()
+                }
+            }
+        }
+        return ""
     }
 
     private fun extractSharedText(intent: Intent): String {
