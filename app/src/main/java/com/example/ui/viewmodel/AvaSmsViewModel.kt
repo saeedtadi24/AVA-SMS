@@ -12,6 +12,7 @@ import com.example.data.telephony.DefaultSmsHelper
 import com.example.data.telephony.SmsRepository
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
+import com.example.model.BankCurrencyUnit
 import com.example.model.BankFinanceSummary
 import com.example.model.BlockedRuleItem
 import com.example.model.ConversationThread
@@ -54,6 +55,7 @@ import com.example.tts.TtsModelSpec
 import com.example.tts.TtsVoiceGender
 import com.example.util.EnStrings
 import com.example.util.FaStrings
+import com.example.util.OfflineSmsAnalyzer
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.VoiceLocale
 import com.example.voice.ModelInstallState
@@ -74,6 +76,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -582,15 +585,15 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
                 if (DefaultSmsHelper.hasReadSmsPermission(appContext)) {
                     repository.refreshThreadsOnly()
                     reloadActiveConversationMessages()
-                    if (isSameOpenChat && event.threadId > 0L) {
-                        repository.markThreadAsRead(event.threadId)
+                    if (isSameOpenChat) {
+                        repository.markConversationAsRead(event.threadId, event.address)
                     }
                     launch {
                         delay(500L)
                         repository.refreshThreadsOnly()
                         reloadActiveConversationMessages()
-                        if (isSameOpenChat && event.threadId > 0L) {
-                            repository.markThreadAsRead(event.threadId)
+                        if (isSameOpenChat) {
+                            repository.markConversationAsRead(event.threadId, event.address)
                         }
                     }
                 }
@@ -622,9 +625,9 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun markThreadReadById(threadId: Long, address: String = "") {
         SmsNotificationHelper.cancelThreadNotification(appContext, threadId, address)
-        if (threadId > 0L) {
+        if (threadId > 0L || address.isNotBlank()) {
             viewModelScope.launch {
-                repository.markThreadAsRead(threadId)
+                repository.markConversationAsRead(threadId, address)
             }
         }
     }
@@ -778,14 +781,65 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun loadBankFinanceSummary(daysBack: Int) {
+    private var lastBankSummaryDaysBack: Int = 30
+
+    fun loadBankFinanceSummary(daysBack: Int = lastBankSummaryDaysBack) {
+        lastBankSummaryDaysBack = daysBack
         viewModelScope.launch {
             _isLoadingBankSummary.value = true
             try {
-                _bankFinanceSummary.value = repository.loadBankFinanceSummary(daysBack)
+                val prefs = preferencesRepository.preferencesFlow.first()
+                _bankFinanceSummary.value = repository.loadBankFinanceSummary(
+                    daysBack = daysBack,
+                    ignoredMessageIds = prefs.ignoredBankMessageIds,
+                    ignoredSenderKeys = prefs.ignoredBankSenders
+                )
             } finally {
                 _isLoadingBankSummary.value = false
             }
+        }
+    }
+
+    fun setBankCurrencyUnit(unit: BankCurrencyUnit) {
+        viewModelScope.launch {
+            preferencesRepository.setBankCurrencyUnit(unit)
+        }
+    }
+
+    fun ignoreBankMessage(messageId: Long) {
+        viewModelScope.launch {
+            preferencesRepository.addIgnoredBankMessage(messageId)
+            loadBankFinanceSummary(lastBankSummaryDaysBack)
+        }
+    }
+
+    fun restoreBankMessage(messageId: Long) {
+        viewModelScope.launch {
+            preferencesRepository.removeIgnoredBankMessage(messageId)
+            loadBankFinanceSummary(lastBankSummaryDaysBack)
+        }
+    }
+
+    fun ignoreBankSender(address: String) {
+        val senderKey = OfflineSmsAnalyzer.computeBankSenderKey(address)
+        if (senderKey.isBlank()) return
+        viewModelScope.launch {
+            preferencesRepository.addIgnoredBankSender(senderKey)
+            loadBankFinanceSummary(lastBankSummaryDaysBack)
+        }
+    }
+
+    fun restoreBankSender(senderKey: String) {
+        viewModelScope.launch {
+            preferencesRepository.removeIgnoredBankSender(senderKey)
+            loadBankFinanceSummary(lastBankSummaryDaysBack)
+        }
+    }
+
+    fun clearAllIgnoredBankItems() {
+        viewModelScope.launch {
+            preferencesRepository.clearAllIgnoredBankItems()
+            loadBankFinanceSummary(lastBankSummaryDaysBack)
         }
     }
 
@@ -805,7 +859,11 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         _selectedThreadIds.value = emptySet()
     }
 
-    fun openConversation(thread: ConversationThread, jumpToMessageId: Long? = null) {
+    fun openConversation(
+        thread: ConversationThread,
+        jumpToMessageId: Long? = null,
+        forceMarkRead: Boolean = false
+    ) {
         _pendingDraftText.value = ""
         _loadedConversationDraft.value = thread.draftText
         _jumpToMessageId.value = jumpToMessageId
@@ -834,8 +892,12 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             val unreadIds = computeUnreadMessageIds(loadedMessages, thread.unreadCount)
             _sessionUnreadIds.value = unreadIds
             _activeMessages.value = loadedMessages
-            if (thread.unreadCount > 0 || unreadIds.isNotEmpty()) {
-                repository.markThreadAsRead(thread.threadId)
+            if (forceMarkRead || thread.unreadCount > 0 || unreadIds.isNotEmpty()) {
+                repository.markConversationAsRead(thread.threadId, thread.address)
+                if (forceMarkRead) {
+                    delay(350L)
+                    repository.markConversationAsRead(thread.threadId, thread.address)
+                }
             }
         }
     }
@@ -846,16 +908,21 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         draftBody: String = "",
         jumpToMessageId: Long? = null,
         rawImageUris: List<Uri> = emptyList(),
-        stagedImageUris: List<String> = emptyList()
+        stagedImageUris: List<String> = emptyList(),
+        preferredThreadId: Long = -1L,
+        forceMarkRead: Boolean = false
     ) {
         val cleanAddr = address.trim()
-        if (cleanAddr.isEmpty()) return
-        val matchKey = PhoneNumberUtilsExt.matchKey(cleanAddr)
+        if (cleanAddr.isEmpty() && preferredThreadId <= 0L) return
+        val matchKey = if (cleanAddr.isNotEmpty()) PhoneNumberUtilsExt.matchKey(cleanAddr) else ""
         val existing = allConversations.value.firstOrNull {
-            PhoneNumberUtilsExt.matchKey(it.address) == matchKey
+            (preferredThreadId > 0L && it.threadId == preferredThreadId) ||
+                (matchKey.isNotEmpty() && PhoneNumberUtilsExt.matchKey(it.address) == matchKey)
         }
-        val matchedContact = contacts.value.firstOrNull {
-            PhoneNumberUtilsExt.matchKey(it.phoneNumber) == matchKey
+        val matchedContact = if (matchKey.isNotEmpty()) {
+            contacts.value.firstOrNull { PhoneNumberUtilsExt.matchKey(it.phoneNumber) == matchKey }
+        } else {
+            null
         }
         _pendingDraftText.value = draftBody
         _loadedConversationDraft.value = existing?.draftText.orEmpty()
@@ -863,7 +930,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         _sessionUnreadIds.value = emptySet()
         _activeMessages.value = emptyList()
         _activeAttachments.value = stagedImageUris
-        val targetThreadId = existing?.threadId ?: -1L
+        val targetThreadId = existing?.threadId ?: preferredThreadId
         val targetAddress = existing?.address ?: cleanAddr
         _activeConversationKey.value = ActiveConversationKey(
             threadId = targetThreadId,
@@ -885,11 +952,29 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             val loadedMessages = repository.getMessagesForThread(targetThreadId, targetAddress)
+            val resolvedThreadId = targetThreadId.takeIf { it > 0L }
+                ?: loadedMessages.firstOrNull { it.threadId > 0L }?.threadId
+                ?: -1L
+            val resolvedAddress = targetAddress.ifBlank {
+                loadedMessages.firstOrNull { it.address.isNotBlank() }?.address.orEmpty()
+            }
+            if (resolvedThreadId > 0L && _activeConversationKey.value?.threadId != resolvedThreadId &&
+                _activeConversationKey.value?.address == targetAddress
+            ) {
+                _activeConversationKey.value = _activeConversationKey.value?.copy(
+                    threadId = resolvedThreadId,
+                    address = resolvedAddress.ifBlank { targetAddress }
+                )
+            }
             val unreadIds = computeUnreadMessageIds(loadedMessages, existing?.unreadCount ?: 0)
             _sessionUnreadIds.value = unreadIds
             _activeMessages.value = loadedMessages
-            if (existing != null && (existing.unreadCount > 0 || unreadIds.isNotEmpty())) {
-                repository.markThreadAsRead(existing.threadId)
+            if (forceMarkRead || (existing?.unreadCount ?: 0) > 0 || unreadIds.isNotEmpty()) {
+                repository.markConversationAsRead(resolvedThreadId, resolvedAddress)
+                if (forceMarkRead) {
+                    delay(350L)
+                    repository.markConversationAsRead(resolvedThreadId, resolvedAddress)
+                }
             }
         }
     }
@@ -977,14 +1062,19 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openConversationFromNotification(threadId: Long, address: String) {
+        SmsNotificationHelper.cancelThreadNotification(appContext, threadId, address)
         val existing = allConversations.value.firstOrNull {
             (threadId > 0L && it.threadId == threadId) ||
                 (address.isNotBlank() && PhoneNumberUtilsExt.matchKey(it.address) == PhoneNumberUtilsExt.matchKey(address))
         }
         if (existing != null) {
-            openConversation(existing)
-        } else if (address.isNotBlank()) {
-            openConversationByAddress(address)
+            openConversation(existing, forceMarkRead = true)
+        } else if (address.isNotBlank() || threadId > 0L) {
+            openConversationByAddress(
+                address = address,
+                preferredThreadId = threadId,
+                forceMarkRead = true
+            )
         }
     }
 

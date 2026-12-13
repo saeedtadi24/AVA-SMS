@@ -138,6 +138,11 @@ enum class SwipeRowAction {
     NONE
 }
 
+enum class BankCurrencyUnit {
+    TOMAN,
+    RIAL
+}
+
 data class UserPreferences(
     val language: AppLanguage = AppLanguage.PERSIAN,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
@@ -158,7 +163,10 @@ data class UserPreferences(
     val messageTextScale: Float = 1.0f,
     val notificationLockScreenPrivacy: Boolean = false,
     val swipeStartToEndAction: SwipeRowAction = SwipeRowAction.ARCHIVE,
-    val swipeEndToStartAction: SwipeRowAction = SwipeRowAction.DELETE
+    val swipeEndToStartAction: SwipeRowAction = SwipeRowAction.DELETE,
+    val bankCurrencyUnit: BankCurrencyUnit = BankCurrencyUnit.TOMAN,
+    val ignoredBankMessageIds: Set<Long> = emptySet(),
+    val ignoredBankSenders: Set<String> = emptySet()
 )
 
 enum class ScheduledSmsStatus {
@@ -259,15 +267,24 @@ data class BankTransactionItem(
     val isDeposit: Boolean,
     val balanceToman: Long?,
     val dateMillis: Long,
-    val body: String
+    val body: String,
+    val amountRial: Long = amountToman * 10L,
+    val balanceRial: Long? = balanceToman?.times(10L),
+    val senderKey: String = address
 )
 
 data class BankFinanceSummary(
     val totalDepositsToman: Long = 0L,
     val totalWithdrawalsToman: Long = 0L,
     val latestBalancesByBank: Map<String, Long> = emptyMap(),
-    val transactions: List<BankTransactionItem> = emptyList()
+    val transactions: List<BankTransactionItem> = emptyList(),
+    val totalDepositsRial: Long = totalDepositsToman * 10L,
+    val totalWithdrawalsRial: Long = totalWithdrawalsToman * 10L,
+    val latestBalancesRialByBank: Map<String, Long> = latestBalancesByBank.mapValues { it.value * 10L }
 ) {
     val netFlowToman: Long
         get() = totalDepositsToman - totalWithdrawalsToman
+
+    val netFlowRial: Long
+        get() = totalDepositsRial - totalWithdrawalsRial
 }

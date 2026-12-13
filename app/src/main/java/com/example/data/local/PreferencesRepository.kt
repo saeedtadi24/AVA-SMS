@@ -8,9 +8,11 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
+import com.example.model.BankCurrencyUnit
 import com.example.model.SwipeRowAction
 import com.example.model.TtsEngineType
 import com.example.model.TtsVoiceGenderPreference
@@ -52,6 +54,9 @@ class PreferencesRepository(private val context: Context) {
         val NOTIFICATION_LOCK_SCREEN_PRIVACY = booleanPreferencesKey("notification_lock_screen_privacy")
         val SWIPE_START_TO_END_ACTION = stringPreferencesKey("swipe_start_to_end_action")
         val SWIPE_END_TO_START_ACTION = stringPreferencesKey("swipe_end_to_start_action")
+        val BANK_CURRENCY_UNIT = stringPreferencesKey("bank_currency_unit")
+        val IGNORED_BANK_MESSAGE_IDS = stringSetPreferencesKey("ignored_bank_message_ids")
+        val IGNORED_BANK_SENDERS = stringSetPreferencesKey("ignored_bank_senders")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.avaSmsDataStore.data.map { prefs ->
@@ -91,6 +96,21 @@ class PreferencesRepository(private val context: Context) {
             runCatching { SwipeRowAction.valueOf(name) }.getOrDefault(SwipeRowAction.DELETE)
         } ?: SwipeRowAction.DELETE
 
+        val bankCurrencyUnit = prefs[Keys.BANK_CURRENCY_UNIT]?.let { name ->
+            runCatching { BankCurrencyUnit.valueOf(name) }.getOrDefault(BankCurrencyUnit.TOMAN)
+        } ?: BankCurrencyUnit.TOMAN
+
+        val ignoredBankMessageIds = prefs[Keys.IGNORED_BANK_MESSAGE_IDS]
+            ?.mapNotNull { it.toLongOrNull() }
+            ?.toSet()
+            ?: emptySet()
+
+        val ignoredBankSenders = prefs[Keys.IGNORED_BANK_SENDERS]
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+
         UserPreferences(
             language = language,
             themeMode = themeMode,
@@ -115,7 +135,10 @@ class PreferencesRepository(private val context: Context) {
             messageTextScale = (prefs[Keys.MESSAGE_TEXT_SCALE] ?: 1.0f).coerceIn(0.75f, 2.0f),
             notificationLockScreenPrivacy = prefs[Keys.NOTIFICATION_LOCK_SCREEN_PRIVACY] ?: false,
             swipeStartToEndAction = swipeStartToEnd,
-            swipeEndToStartAction = swipeEndToStart
+            swipeEndToStartAction = swipeEndToStart,
+            bankCurrencyUnit = bankCurrencyUnit,
+            ignoredBankMessageIds = ignoredBankMessageIds,
+            ignoredBankSenders = ignoredBankSenders
         )
     }
 
@@ -197,6 +220,49 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setSwipeEndToStartAction(action: SwipeRowAction) {
         context.avaSmsDataStore.edit { it[Keys.SWIPE_END_TO_START_ACTION] = action.name }
+    }
+
+    suspend fun setBankCurrencyUnit(unit: BankCurrencyUnit) {
+        context.avaSmsDataStore.edit { it[Keys.BANK_CURRENCY_UNIT] = unit.name }
+    }
+
+    suspend fun addIgnoredBankMessage(messageId: Long) {
+        if (messageId <= 0L) return
+        context.avaSmsDataStore.edit { prefs ->
+            val updated = (prefs[Keys.IGNORED_BANK_MESSAGE_IDS] ?: emptySet()) + messageId.toString()
+            prefs[Keys.IGNORED_BANK_MESSAGE_IDS] = updated
+        }
+    }
+
+    suspend fun removeIgnoredBankMessage(messageId: Long) {
+        context.avaSmsDataStore.edit { prefs ->
+            val updated = (prefs[Keys.IGNORED_BANK_MESSAGE_IDS] ?: emptySet()) - messageId.toString()
+            prefs[Keys.IGNORED_BANK_MESSAGE_IDS] = updated
+        }
+    }
+
+    suspend fun addIgnoredBankSender(senderKey: String) {
+        val clean = senderKey.trim()
+        if (clean.isEmpty()) return
+        context.avaSmsDataStore.edit { prefs ->
+            val updated = (prefs[Keys.IGNORED_BANK_SENDERS] ?: emptySet()) + clean
+            prefs[Keys.IGNORED_BANK_SENDERS] = updated
+        }
+    }
+
+    suspend fun removeIgnoredBankSender(senderKey: String) {
+        val clean = senderKey.trim()
+        context.avaSmsDataStore.edit { prefs ->
+            val updated = (prefs[Keys.IGNORED_BANK_SENDERS] ?: emptySet()) - clean
+            prefs[Keys.IGNORED_BANK_SENDERS] = updated
+        }
+    }
+
+    suspend fun clearAllIgnoredBankItems() {
+        context.avaSmsDataStore.edit { prefs ->
+            prefs.remove(Keys.IGNORED_BANK_MESSAGE_IDS)
+            prefs.remove(Keys.IGNORED_BANK_SENDERS)
+        }
     }
 
     suspend fun readNotificationConfig(): Pair<Boolean, Boolean> {

@@ -138,8 +138,8 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         rules = categoryRules
                     )
 
-                    if ((matchedRule?.autoMarkRead == true || isViewingThread) && threadId > 0L) {
-                        dataSource.markThreadAsRead(threadId)
+                    if (matchedRule?.autoMarkRead == true || isViewingThread) {
+                        dataSource.markConversationAsRead(threadId, sender)
                     }
                     val autoArchived = matchedRule?.autoArchive == true
                     if (autoArchived) {
@@ -436,8 +436,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         val (isPersian, _) = runCatching {
                             PreferencesRepository(context).readNotificationConfig()
                         }.getOrDefault(true to false)
-                        if (threadId > 0L) {
-                            TelephonySmsDataSource(context).markThreadAsRead(threadId)
+                        if (threadId > 0L || address.isNotBlank()) {
+                            TelephonySmsDataSource(context).markConversationAsRead(threadId, address)
                             IncomingSmsEventBus.notifyStoreChanged()
                         }
                         if (otp.isNotBlank()) {
@@ -455,8 +455,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
-                        if (threadId > 0L) {
-                            TelephonySmsDataSource(context).markThreadAsRead(threadId)
+                        if (threadId > 0L || address.isNotBlank()) {
+                            TelephonySmsDataSource(context).markConversationAsRead(threadId, address)
                         }
                         if (notificationId != -1) {
                             NotificationManagerCompat.from(context).cancel(notificationId)
@@ -483,8 +483,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     CoroutineScope(Dispatchers.IO).launch {
                         try {
                             SmsSender.sendSms(context, address, replyText, subId)
-                            if (threadId > 0L) {
-                                TelephonySmsDataSource(context).markThreadAsRead(threadId)
+                            if (threadId > 0L || address.isNotBlank()) {
+                                TelephonySmsDataSource(context).markConversationAsRead(threadId, address)
                             }
                             if (notificationId != -1) {
                                 NotificationManagerCompat.from(context).cancel(notificationId)

@@ -322,10 +322,91 @@ class TelephonySmsDataSource(private val context: Context) {
             val updated = context.contentResolver.update(
                 Telephony.Sms.CONTENT_URI,
                 values,
-                "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0",
+                "${Telephony.Sms.THREAD_ID} = ? AND (${Telephony.Sms.READ} = 0 OR ${Telephony.Sms.SEEN} = 0)",
                 arrayOf(threadId.toString())
             )
             updated > 0
+        }.getOrDefault(false)
+    }
+
+    suspend fun markConversationAsRead(threadId: Long, address: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanAddress = address.trim()
+        val targetMatchKey = if (cleanAddress.isNotEmpty()) {
+            PhoneNumberUtilsExt.matchKey(cleanAddress)
+        } else {
+            ""
+        }
+        if (threadId <= 0L && cleanAddress.isEmpty()) return@withContext false
+
+        runCatching {
+            val candidateThreadIds = LinkedHashSet<Long>()
+            val matchedMessageIds = LinkedHashSet<Long>()
+            if (threadId > 0L) {
+                candidateThreadIds.add(threadId)
+            }
+
+            if (cleanAddress.isNotEmpty()) {
+                val resolvedThreadId = runCatching {
+                    Telephony.Threads.getOrCreateThreadId(context, cleanAddress)
+                }.getOrDefault(-1L)
+                if (resolvedThreadId > 0L) {
+                    candidateThreadIds.add(resolvedThreadId)
+                }
+
+                // Scan unread/unseen SMS rows and match by normalized phone key or exact sender
+                context.contentResolver.query(
+                    Telephony.Sms.CONTENT_URI,
+                    arrayOf(Telephony.Sms._ID, Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS),
+                    "${Telephony.Sms.READ} = 0 OR ${Telephony.Sms.SEEN} = 0",
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idxId = cursor.getColumnIndex(Telephony.Sms._ID)
+                    val idxThread = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
+                    val idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                    while (cursor.moveToNext()) {
+                        val rowId = if (idxId >= 0) cursor.getLong(idxId) else -1L
+                        val rowThread = if (idxThread >= 0) cursor.getLong(idxThread) else -1L
+                        val rowAddr = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty().trim() else ""
+                        val addrMatches = rowAddr.equals(cleanAddress, ignoreCase = true) ||
+                            (targetMatchKey.isNotEmpty() && PhoneNumberUtilsExt.matchKey(rowAddr) == targetMatchKey)
+                        if (addrMatches) {
+                            if (rowThread > 0L) candidateThreadIds.add(rowThread)
+                            if (rowId > 0L) matchedMessageIds.add(rowId)
+                        }
+                    }
+                }
+            }
+
+            val values = ContentValues().apply {
+                put(Telephony.Sms.READ, 1)
+                put(Telephony.Sms.SEEN, 1)
+            }
+            var totalUpdated = 0
+
+            for (tid in candidateThreadIds) {
+                totalUpdated += context.contentResolver.update(
+                    Telephony.Sms.CONTENT_URI,
+                    values,
+                    "${Telephony.Sms.THREAD_ID} = ? AND (${Telephony.Sms.READ} = 0 OR ${Telephony.Sms.SEEN} = 0)",
+                    arrayOf(tid.toString())
+                )
+            }
+
+            if (matchedMessageIds.isNotEmpty()) {
+                matchedMessageIds.chunked(80).forEach { batch ->
+                    val placeholders = batch.joinToString(",") { "?" }
+                    val args = batch.map { it.toString() }.toTypedArray()
+                    totalUpdated += context.contentResolver.update(
+                        Telephony.Sms.CONTENT_URI,
+                        values,
+                        "${Telephony.Sms._ID} IN ($placeholders)",
+                        args
+                    )
+                }
+            }
+
+            totalUpdated > 0
         }.getOrDefault(false)
     }
 

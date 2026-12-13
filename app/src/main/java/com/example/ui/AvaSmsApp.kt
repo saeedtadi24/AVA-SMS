@@ -883,11 +883,25 @@ fun AvaSmsApp(
         BankInsightsSheet(
             summary = bankFinanceSummary,
             isLoading = isLoadingBankSummary,
+            currencyUnit = preferences.bankCurrencyUnit,
+            ignoredMessageIds = preferences.ignoredBankMessageIds,
+            ignoredSenders = preferences.ignoredBankSenders,
             onLoadPeriod = viewModel::loadBankFinanceSummary,
+            onCurrencyUnitChange = viewModel::setBankCurrencyUnit,
+            onIgnoreMessage = { tx -> viewModel.ignoreBankMessage(tx.messageId) },
+            onRestoreMessage = viewModel::restoreBankMessage,
+            onIgnoreSender = { tx -> viewModel.ignoreBankSender(tx.address) },
+            onRestoreSender = viewModel::restoreBankSender,
+            onClearAllIgnored = viewModel::clearAllIgnoredBankItems,
             onOpenTransaction = { tx ->
                 showBankInsights = false
                 currentDestination = MainDestination.INBOX
-                viewModel.openConversationByAddress(tx.address, tx.bankName)
+                viewModel.openConversationByAddress(
+                    address = tx.address,
+                    displayName = tx.bankName,
+                    jumpToMessageId = tx.messageId,
+                    preferredThreadId = tx.threadId
+                )
             },
             onDismiss = { showBankInsights = false }
         )

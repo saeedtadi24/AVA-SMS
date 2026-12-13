@@ -265,8 +265,25 @@ class SmsRepository(private val context: Context) {
     }
 
     suspend fun markThreadAsRead(threadId: Long) {
-        telephonyDataSource.markThreadAsRead(threadId)
-        SmsNotificationHelper.cancelThreadNotification(context, threadId)
+        markConversationAsRead(threadId = threadId, address = "")
+    }
+
+    suspend fun markConversationAsRead(threadId: Long, address: String) {
+        telephonyDataSource.markConversationAsRead(threadId, address)
+        val targetMatchKey = address.trim().takeIf { it.isNotEmpty() }?.let { PhoneNumberUtilsExt.matchKey(it) }
+        if (rawThreadsFlow.value.isNotEmpty()) {
+            rawThreadsFlow.value = rawThreadsFlow.value.map { raw ->
+                val matchesThread = threadId > 0L && raw.threadId == threadId
+                val matchesAddr = !targetMatchKey.isNullOrEmpty() &&
+                    PhoneNumberUtilsExt.matchKey(raw.address) == targetMatchKey
+                if ((matchesThread || matchesAddr) && raw.unreadCount > 0) {
+                    raw.copy(unreadCount = 0)
+                } else {
+                    raw
+                }
+            }
+        }
+        SmsNotificationHelper.cancelThreadNotification(context, threadId, address)
         refreshThreadsOnly()
     }
 
@@ -420,9 +437,18 @@ class SmsRepository(private val context: Context) {
         return deleted
     }
 
-    suspend fun loadBankFinanceSummary(daysBack: Int): BankFinanceSummary = withContext(Dispatchers.Default) {
+    suspend fun loadBankFinanceSummary(
+        daysBack: Int,
+        ignoredMessageIds: Set<Long> = emptySet(),
+        ignoredSenderKeys: Set<String> = emptySet()
+    ): BankFinanceSummary = withContext(Dispatchers.Default) {
         val messages = telephonyDataSource.loadRecentInboxMessagesForAnalysis(maxCount = 900)
-        OfflineSmsAnalyzer.buildBankFinanceSummary(messages = messages, daysBack = daysBack)
+        OfflineSmsAnalyzer.buildBankFinanceSummary(
+            messages = messages,
+            daysBack = daysBack,
+            ignoredMessageIds = ignoredMessageIds,
+            ignoredSenderKeys = ignoredSenderKeys
+        )
     }
 
     suspend fun saveDraft(address: String, threadId: Long, draftText: String) {

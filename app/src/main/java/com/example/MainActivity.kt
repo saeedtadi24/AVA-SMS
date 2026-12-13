@@ -97,6 +97,8 @@ class MainActivity : ComponentActivity() {
         val notifThreadId = intent.getLongExtra(SmsNotificationHelper.EXTRA_THREAD_ID, -1L)
         val notifAddress = intent.getStringExtra(SmsNotificationHelper.EXTRA_ADDRESS).orEmpty()
         if (notifThreadId > 0L || notifAddress.isNotBlank()) {
+            intent.removeExtra(SmsNotificationHelper.EXTRA_THREAD_ID)
+            intent.removeExtra(SmsNotificationHelper.EXTRA_ADDRESS)
             viewModel.openConversationFromNotification(notifThreadId, notifAddress)
             return
         }
