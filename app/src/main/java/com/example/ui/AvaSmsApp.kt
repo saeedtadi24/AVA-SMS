@@ -62,7 +62,7 @@ import com.example.model.TtsEngineType
 import com.example.model.VoiceEngineType
 import com.example.ui.components.ArchiveFeedbackBanner
 import com.example.ui.components.ArchiveFeedbackBannerState
-import com.example.ui.components.BankInsightsSheet
+import com.example.ui.accounting.PersonalAccountingScreen
 import com.example.ui.components.CustomCategoryManagerSheet
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ExpiredOtpCleanerSheet
@@ -122,8 +122,6 @@ fun AvaSmsApp(
     val blockedThreads by viewModel.blockedThreads.collectAsStateWithLifecycle()
     val expiredOtps by viewModel.expiredOtps.collectAsStateWithLifecycle()
     val isScanningOtps by viewModel.isScanningOtps.collectAsStateWithLifecycle()
-    val bankFinanceSummary by viewModel.bankFinanceSummary.collectAsStateWithLifecycle()
-    val isLoadingBankSummary by viewModel.isLoadingBankSummary.collectAsStateWithLifecycle()
     val selectedThreadIds by viewModel.selectedThreadIds.collectAsStateWithLifecycle()
     val activeSims by viewModel.activeSims.collectAsStateWithLifecycle()
     val selectedSimId by viewModel.selectedSimId.collectAsStateWithLifecycle()
@@ -288,6 +286,27 @@ fun AvaSmsApp(
     val totalUnread = categoryUnreadCountsByKey[SmsCategory.ALL.name]
         ?: categoryUnreadCounts[SmsCategory.ALL]
         ?: 0
+
+    if (showBankInsights) {
+        PersonalAccountingScreen(
+            onOpenOriginalSms = { entry ->
+                showBankInsights = false
+                currentDestination = MainDestination.INBOX
+                val addr = entry.smsAddress
+                if (!addr.isNullOrBlank()) {
+                    viewModel.openConversationByAddress(
+                        address = addr,
+                        displayName = entry.bankOrAccountName.ifBlank { entry.title },
+                        jumpToMessageId = entry.smsMessageId,
+                        preferredThreadId = entry.smsThreadId ?: -1L
+                    )
+                }
+            },
+            onBack = { showBankInsights = false },
+            modifier = modifier
+        )
+        return
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 840.dp
@@ -876,34 +895,6 @@ fun AvaSmsApp(
                 )
             },
             onDismiss = { showOtpCleaner = false }
-        )
-    }
-
-    if (showBankInsights) {
-        BankInsightsSheet(
-            summary = bankFinanceSummary,
-            isLoading = isLoadingBankSummary,
-            currencyUnit = preferences.bankCurrencyUnit,
-            ignoredMessageIds = preferences.ignoredBankMessageIds,
-            ignoredSenders = preferences.ignoredBankSenders,
-            onLoadPeriod = viewModel::loadBankFinanceSummary,
-            onCurrencyUnitChange = viewModel::setBankCurrencyUnit,
-            onIgnoreMessage = { tx -> viewModel.ignoreBankMessage(tx.messageId) },
-            onRestoreMessage = viewModel::restoreBankMessage,
-            onIgnoreSender = { tx -> viewModel.ignoreBankSender(tx.address) },
-            onRestoreSender = viewModel::restoreBankSender,
-            onClearAllIgnored = viewModel::clearAllIgnoredBankItems,
-            onOpenTransaction = { tx ->
-                showBankInsights = false
-                currentDestination = MainDestination.INBOX
-                viewModel.openConversationByAddress(
-                    address = tx.address,
-                    displayName = tx.bankName,
-                    jumpToMessageId = tx.messageId,
-                    preferredThreadId = tx.threadId
-                )
-            },
-            onDismiss = { showBankInsights = false }
         )
     }
 

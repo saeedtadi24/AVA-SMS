@@ -14,9 +14,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         QuickTemplateEntity::class,
         StarredMessageEntity::class,
         CategoryRuleEntity::class,
-        BlockedRuleEntity::class
+        BlockedRuleEntity::class,
+        FinanceAccountEntity::class,
+        FinanceCategoryEntity::class,
+        ManualVoucherEntity::class,
+        SmsTxMetadataEntity::class,
+        MonthlyBudgetEntity::class,
+        DebtRecordEntity::class,
+        CustomBankRuleEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AvaSmsDatabase : RoomDatabase() {
@@ -26,6 +33,13 @@ abstract class AvaSmsDatabase : RoomDatabase() {
     abstract fun starredMessageDao(): StarredMessageDao
     abstract fun categoryRuleDao(): CategoryRuleDao
     abstract fun blockedRuleDao(): BlockedRuleDao
+    abstract fun financeAccountDao(): FinanceAccountDao
+    abstract fun financeCategoryDao(): FinanceCategoryDao
+    abstract fun manualVoucherDao(): ManualVoucherDao
+    abstract fun smsTxMetadataDao(): SmsTxMetadataDao
+    abstract fun monthlyBudgetDao(): MonthlyBudgetDao
+    abstract fun debtRecordDao(): DebtRecordDao
+    abstract fun customBankRuleDao(): CustomBankRuleDao
 
     companion object {
         @Volatile
@@ -102,6 +116,117 @@ abstract class AvaSmsDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `finance_accounts` (
+                        `id` TEXT PRIMARY KEY NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `type` TEXT NOT NULL DEFAULT 'BANK',
+                        `bankName` TEXT NOT NULL DEFAULT '',
+                        `cardLast4` TEXT NOT NULL DEFAULT '',
+                        `openingBalanceRial` INTEGER NOT NULL DEFAULT 0,
+                        `colorIndex` INTEGER NOT NULL DEFAULT 0,
+                        `iconKey` TEXT NOT NULL DEFAULT 'bank',
+                        `isDefault` INTEGER NOT NULL DEFAULT 0,
+                        `createdAtMillis` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `finance_categories` (
+                        `id` TEXT PRIMARY KEY NOT NULL,
+                        `nameFa` TEXT NOT NULL,
+                        `nameEn` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL DEFAULT 'EXPENSE',
+                        `iconKey` TEXT NOT NULL DEFAULT 'category',
+                        `colorIndex` INTEGER NOT NULL DEFAULT 0,
+                        `keywordsCsv` TEXT NOT NULL DEFAULT '',
+                        `isBuiltIn` INTEGER NOT NULL DEFAULT 0,
+                        `sortOrder` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `manual_vouchers` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `type` TEXT NOT NULL DEFAULT 'EXPENSE',
+                        `amountRial` INTEGER NOT NULL,
+                        `accountId` TEXT NOT NULL,
+                        `toAccountId` TEXT DEFAULT NULL,
+                        `categoryId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `note` TEXT NOT NULL DEFAULT '',
+                        `dateMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sms_tx_metadata` (
+                        `messageId` INTEGER PRIMARY KEY NOT NULL,
+                        `categoryId` TEXT DEFAULT NULL,
+                        `accountId` TEXT DEFAULT NULL,
+                        `note` TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `monthly_budgets` (
+                        `categoryId` TEXT PRIMARY KEY NOT NULL,
+                        `limitRial` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `debt_records` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `type` TEXT NOT NULL DEFAULT 'DEBT',
+                        `title` TEXT NOT NULL,
+                        `counterparty` TEXT NOT NULL DEFAULT '',
+                        `amountRial` INTEGER NOT NULL,
+                        `dueDateMillis` INTEGER NOT NULL,
+                        `note` TEXT NOT NULL DEFAULT '',
+                        `checkNumber` TEXT NOT NULL DEFAULT '',
+                        `isSettled` INTEGER NOT NULL DEFAULT 0,
+                        `settledAtMillis` INTEGER DEFAULT NULL,
+                        `reminderEnabled` INTEGER NOT NULL DEFAULT 1,
+                        `createdAtMillis` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `custom_bank_rules` (
+                        `id` TEXT PRIMARY KEY NOT NULL,
+                        `bankName` TEXT NOT NULL,
+                        `sendersCsv` TEXT NOT NULL,
+                        `depositKeywordsCsv` TEXT NOT NULL DEFAULT 'واریز,بستانکار',
+                        `withdrawalKeywordsCsv` TEXT NOT NULL DEFAULT 'برداشت,خرید,پرداخت,بدهکار',
+                        `amountPrefixCsv` TEXT NOT NULL DEFAULT 'مبلغ',
+                        `balancePrefixCsv` TEXT NOT NULL DEFAULT 'مانده,موجودی',
+                        `defaultCurrency` TEXT NOT NULL DEFAULT 'RIAL',
+                        `amountRegex` TEXT NOT NULL DEFAULT '',
+                        `balanceRegex` TEXT NOT NULL DEFAULT '',
+                        `depositRegex` TEXT NOT NULL DEFAULT '',
+                        `withdrawalRegex` TEXT NOT NULL DEFAULT '',
+                        `excludeRegex` TEXT NOT NULL DEFAULT '',
+                        `sampleSmsBody` TEXT NOT NULL DEFAULT '',
+                        `sampleSmsSender` TEXT NOT NULL DEFAULT '',
+                        `isEnabled` INTEGER NOT NULL DEFAULT 1,
+                        `createdAtMillis` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AvaSmsDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -109,7 +234,7 @@ abstract class AvaSmsDatabase : RoomDatabase() {
                     AvaSmsDatabase::class.java,
                     "ava_sms_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

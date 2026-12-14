@@ -132,6 +132,30 @@ object JalaliCalendar {
         }
     }
 
+    fun formatShortDate(millis: Long, isPersian: Boolean): String {
+        return if (isPersian) {
+            val j = toJalali(millis)
+            PhoneNumberUtilsExt.toPersianDigits(
+                String.format(Locale.US, "%04d/%02d/%02d", j.year, j.month, j.day)
+            )
+        } else {
+            SimpleDateFormat("yyyy/MM/dd", Locale.ENGLISH).format(Date(millis))
+        }
+    }
+
+    fun formatMonthLabel(year: Int, month: Int, isPersian: Boolean): String {
+        val idx = (month - 1).coerceIn(0, 11)
+        return if (isPersian) {
+            persianMonths[idx]
+        } else {
+            val enMonths = arrayOf(
+                "Far", "Ord", "Kho", "Tir", "Mor", "Sha",
+                "Meh", "Aba", "Aza", "Dey", "Bah", "Esf"
+            )
+            enMonths[idx]
+        }
+    }
+
     fun isSameDay(firstMillis: Long, secondMillis: Long): Boolean {
         val c1 = Calendar.getInstance().apply { timeInMillis = firstMillis }
         val c2 = Calendar.getInstance().apply { timeInMillis = secondMillis }

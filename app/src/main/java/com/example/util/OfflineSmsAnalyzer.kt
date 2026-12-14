@@ -509,7 +509,7 @@ object OfflineSmsAnalyzer {
         """\b\d{4}[-\s*•xX]{0,2}\d{2,4}[-\s*•xX]{1,6}\d{4}\b|\b\d{16}\b"""
     )
     private val labeledMetadataNumberRegex = Regex(
-        """(?:شماره[ \t]*)?(?:حساب|کارت|شبا|سپرده|پیگیری|مرجع|ارجاع|ترمینال|پایانه|شعبه|کد[ \t]*شعبه|سند|ردیف|کد[ \t]*تراکنش|account|acct|ref|trace)[ \t]*[:：\-]?[ \t]*[A-Za-z0-9\-.*/*]+""",
+        """(?<!از[ \t])(?<!به[ \t])(?:شماره[ \t]*)?(?:حساب|کارت|شبا|سپرده|پیگیری|مرجع|ارجاع|ترمینال|پایانه|شعبه|کد[ \t]*شعبه|سند|ردیف|کد[ \t]*تراکنش|account|acct|ref|trace)[ \t]*[:：\-]?[ \t]*[A-Za-z0-9\-.*/*]+(?![ \t]*[,،]\d)(?![ \t]*(?:ریال|تومان|irr|rial|toman))""",
         RegexOption.IGNORE_CASE
     )
     private val dateNoiseRegex = Regex(
