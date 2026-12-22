@@ -85,6 +85,18 @@ jobs:
             echo "has_ftp_secrets=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Verify release signing secrets
+        if: steps.check_secrets.outputs.has_release_secrets != 'true'
+        shell: bash
+        run: |
+          echo "::error::Release signing secrets are missing. Configure KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD under Settings -> Secrets and variables -> Actions. Debug APK builds are disabled."
+          {
+            echo "### Release APK build skipped (missing signing secrets)"
+            echo "This workflow is configured to build **only the signed Release APK**."
+            echo "Add \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, and \`KEY_PASSWORD\` under **Settings → Secrets and variables → Actions**."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
       - name: Decode release keystore
         if: steps.check_secrets.outputs.has_release_secrets == 'true'
         shell: bash
@@ -339,31 +351,3 @@ jobs:
             release-output/AVA-SMS-release.apk.sha256
             release-output/version.json
           generate_release_notes: true
-
-      - name: Decode debug keystore (fallback when release secrets are not configured)
-        if: steps.check_secrets.outputs.has_release_secrets != 'true'
-        shell: bash
-        run: |
-          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
-          fi
-
-      - name: Build Debug APK (fallback)
-        if: steps.check_secrets.outputs.has_release_secrets != 'true'
-        shell: bash
-        run: |
-          gradle assembleDebug --no-daemon --stacktrace
-          mkdir -p debug-output
-          cp app/build/outputs/apk/debug/app-debug.apk debug-output/AVA-SMS-debug.apk
-          {
-            echo "### Debug APK built (Release secrets not configured yet)"
-            echo "Add \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, and \`KEY_PASSWORD\` under **Settings → Secrets and variables → Actions** to build signed Release APKs automatically."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload Debug APK artifact
-        if: steps.check_secrets.outputs.has_release_secrets != 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: AVA-SMS-debug-apk
-          path: debug-output/AVA-SMS-debug.apk
-          retention-days: 14

@@ -216,6 +216,22 @@ class OfflineVoiceInputController(
         return modelManager.findBestInstalledModelForLocale(locale, preferredId) != null
     }
 
+    /**
+     * Preloads the active Vosk offline model in the background so holding the microphone starts fast.
+     */
+    fun preloadActiveModel(localeOverride: VoiceLocale? = null) {
+        if (currentPreferences.voiceEngineType != VoiceEngineType.VOSK_OFFLINE) return
+        val targetLocale = localeOverride ?: _state.value.voiceLocale
+        val preferredId = if (targetLocale == VoiceLocale.PERSIAN) {
+            currentPreferences.activePersianModelId
+        } else {
+            currentPreferences.activeEnglishModelId
+        }
+        val spec = modelManager.findBestInstalledModelForLocale(targetLocale, preferredId) ?: return
+        val modelDir = modelManager.resolveInstalledModelDir(spec.id) ?: return
+        voskRecognizer.preload(spec.id, modelDir)
+    }
+
     fun startListening(localeOverride: VoiceLocale? = null) {
         val targetLocale = localeOverride ?: _state.value.voiceLocale
         clearFinalizeTimeout()
@@ -246,11 +262,12 @@ class OfflineVoiceInputController(
         destroyAndroidRecognizer()
         activeSessionUsesVosk = true
         val modelLabel = if (targetLocale == VoiceLocale.PERSIAN) spec.nameFa else spec.nameEn
+        val alreadyWarm = voskRecognizer.isModelLoaded(spec.id)
 
         _state.update {
             it.copy(
-                isListening = false,
-                isLoadingModel = true,
+                isListening = alreadyWarm,
+                isLoadingModel = !alreadyWarm,
                 isFinalizing = false,
                 isOnDeviceMode = true,
                 activeEngine = VoiceEngineType.VOSK_OFFLINE,

@@ -36,13 +36,28 @@ class VoskOfflineRecognizer(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val modelLock = Any()
-    private var cachedModelId: String? = null
-    private var cachedModel: Model? = null
-
     private var recordingJob: Job? = null
     private val keepRecording = AtomicBoolean(false)
     private val isCancelled = AtomicBoolean(false)
+
+    fun isModelLoaded(modelId: String): Boolean = Companion.isModelLoaded(modelId)
+
+    /**
+     * Warms up a downloaded Vosk model on a background IO thread so holding the microphone
+     * begins recording almost immediately without blocking on model initialization.
+     */
+    fun preload(modelId: String, modelDir: File) {
+        if (Companion.isModelLoaded(modelId)) return
+        scope.launch {
+            runCatching {
+                loadOrReuseModel(modelId, modelDir)
+            }.onFailure { err ->
+                if (err is OutOfMemoryError) {
+                    clearSharedCache()
+                }
+            }
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun start(modelId: String, modelDir: File) {
@@ -55,7 +70,7 @@ class VoskOfflineRecognizer(
             var recognizer: Recognizer? = null
 
             try {
-                val needsLoad = synchronized(modelLock) { cachedModel == null || cachedModelId != modelId }
+                val needsLoad = !Companion.isModelLoaded(modelId)
                 if (needsLoad) {
                     mainHandler.post { if (!isCancelled.get()) onLoading() }
                 }
@@ -162,11 +177,7 @@ class VoskOfflineRecognizer(
                     }
                 }
             } catch (oom: OutOfMemoryError) {
-                synchronized(modelLock) {
-                    runCatching { cachedModel?.close() }
-                    cachedModel = null
-                    cachedModelId = null
-                }
+                clearSharedCache()
                 if (!isCancelled.get()) {
                     postError("OOM: ${oom.message ?: "Insufficient memory to load model"}")
                 }
@@ -199,34 +210,8 @@ class VoskOfflineRecognizer(
     fun release() {
         cancel()
         scope.cancel()
-        synchronized(modelLock) {
-            runCatching { cachedModel?.close() }
-            cachedModel = null
-            cachedModelId = null
-        }
-    }
-
-    private fun loadOrReuseModel(modelId: String, modelDir: File): Model {
-        synchronized(modelLock) {
-            val existing = cachedModel
-            if (existing != null && cachedModelId == modelId) {
-                return existing
-            }
-            runCatching { existing?.close() }
-            cachedModel = null
-            cachedModelId = null
-
-            val created = try {
-                Model(modelDir.absolutePath)
-            } catch (oom: OutOfMemoryError) {
-                throw oom
-            } catch (t: Throwable) {
-                throw IllegalStateException("MODEL_LOAD_FAILED: ${t.localizedMessage ?: "Invalid model files"}", t)
-            }
-            cachedModel = created
-            cachedModelId = modelId
-            return created
-        }
+        // Intentionally keep the process-wide cached Model warm so opening the next
+        // conversation starts voice dictation instantaneously without reloading from disk.
     }
 
     private fun extractJsonField(json: String?, key: String): String {
@@ -244,5 +229,56 @@ class VoskOfflineRecognizer(
         private const val SAMPLE_RATE_HZ = 16_000
         private const val READ_CHUNK_SAMPLES = 2_048 // ~128 ms per read for snappy waveform & partial updates
         private const val READ_CHUNK_BYTES = READ_CHUNK_SAMPLES * 2
+
+        private val modelLock = Any()
+        @Volatile
+        private var cachedModelId: String? = null
+        @Volatile
+        private var cachedModel: Model? = null
+
+        fun isModelLoaded(modelId: String): Boolean {
+            return cachedModel != null && cachedModelId == modelId
+        }
+
+        private fun loadOrReuseModel(modelId: String, modelDir: File): Model {
+            synchronized(modelLock) {
+                val existing = cachedModel
+                if (existing != null && cachedModelId == modelId) {
+                    return existing
+                }
+                runCatching { existing?.close() }
+                cachedModel = null
+                cachedModelId = null
+
+                val created = try {
+                    Model(modelDir.absolutePath)
+                } catch (oom: OutOfMemoryError) {
+                    throw oom
+                } catch (t: Throwable) {
+                    throw IllegalStateException("MODEL_LOAD_FAILED: ${t.localizedMessage ?: "Invalid model files"}", t)
+                }
+                cachedModel = created
+                cachedModelId = modelId
+                return created
+            }
+        }
+
+        fun evictModel(modelId: String) {
+            synchronized(modelLock) {
+                if (cachedModelId == modelId) {
+                    runCatching { cachedModel?.close() }
+                    cachedModel = null
+                    cachedModelId = null
+                }
+            }
+        }
+
+        fun clearSharedCache() {
+            synchronized(modelLock) {
+                runCatching { cachedModel?.close() }
+                cachedModel = null
+                cachedModelId = null
+            }
+        }
     }
 }

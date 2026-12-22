@@ -524,6 +524,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
 
     fun deleteModel(modelId: String) {
         cancelDownload(modelId)
+        VoskOfflineRecognizer.evictModel(modelId)
         scope.launch {
             File(modelsRootDir, modelId).deleteRecursively()
             updateState(modelId, ModelInstallState.NotInstalled)

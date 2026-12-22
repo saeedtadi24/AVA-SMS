@@ -89,7 +89,7 @@ class SherpaNeuralTtsEngine private constructor() {
         stop()
 
         val sessionCancelled = AtomicBoolean(false)
-        val profile = acousticProfileFor(persona)
+        val profile = resolveAcousticProfile(modelFiles.spec.baseAcousticProfile, persona)
         val effectiveRate = (speechRate * profile.speedMultiplier).coerceIn(0.55f, 2.0f)
         val genderPitchDelta = computeGenderPitchDelta(modelFiles.spec.gender, preferredGender)
         val effectivePitch = (speechPitch + profile.pitchOffset + genderPitchDelta).coerceIn(0.72f, 1.38f)
@@ -583,6 +583,31 @@ class SherpaNeuralTtsEngine private constructor() {
                 speedMultiplier = 1.08f,
                 pitchOffset = 0.05f,
                 interSentencePauseMs = 150
+            )
+        }
+
+        fun resolveAcousticProfile(
+            baseOverride: PersonaAcousticProfile?,
+            persona: TtsVoicePersona
+        ): PersonaAcousticProfile {
+            val personaProfile = acousticProfileFor(persona)
+            if (baseOverride == null) return personaProfile
+            if (persona == TtsVoicePersona.CONVERSATIONAL) return baseOverride
+
+            val neutral = acousticProfileFor(TtsVoicePersona.CONVERSATIONAL)
+            return PersonaAcousticProfile(
+                noiseScale = (baseOverride.noiseScale + (personaProfile.noiseScale - neutral.noiseScale))
+                    .coerceIn(0.35f, 1.0f),
+                noiseScaleW = (baseOverride.noiseScaleW + (personaProfile.noiseScaleW - neutral.noiseScaleW))
+                    .coerceIn(0.45f, 1.0f),
+                lengthScale = (baseOverride.lengthScale + (personaProfile.lengthScale - neutral.lengthScale))
+                    .coerceIn(0.75f, 1.35f),
+                speedMultiplier = (baseOverride.speedMultiplier * (personaProfile.speedMultiplier / neutral.speedMultiplier))
+                    .coerceIn(0.75f, 1.35f),
+                pitchOffset = (baseOverride.pitchOffset + (personaProfile.pitchOffset - neutral.pitchOffset))
+                    .coerceIn(-0.18f, 0.20f),
+                interSentencePauseMs = (baseOverride.interSentencePauseMs + (personaProfile.interSentencePauseMs - neutral.interSentencePauseMs))
+                    .coerceIn(100, 600)
             )
         }
 

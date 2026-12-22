@@ -130,8 +130,12 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -261,7 +265,11 @@ fun ConversationScreen(
         BackHandler(onBack = onBack)
     }
 
-    var messageInput by rememberSaveable(state.address) { mutableStateOf("") }
+    var messageInputValue by rememberSaveable(state.address, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
+    val messageInput = messageInputValue.text
+    val composerFocusRequester = remember { FocusRequester() }
     var draftHydrated by rememberSaveable(state.address) { mutableStateOf(false) }
     var userModifiedDraft by remember(state.address) { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -345,7 +353,10 @@ fun ConversationScreen(
     // Hydrate persisted Room draft once when opening a conversation
     LaunchedEffect(state.address, state.savedDraftText) {
         if (!draftHydrated && !userModifiedDraft && messageInput.isEmpty() && state.savedDraftText.isNotEmpty()) {
-            messageInput = state.savedDraftText
+            messageInputValue = TextFieldValue(
+                text = state.savedDraftText,
+                selection = TextRange(state.savedDraftText.length)
+            )
             draftHydrated = true
         }
     }
@@ -404,12 +415,12 @@ fun ConversationScreen(
         if (granted && (!queued.isNullOrBlank() || queuedImages.isNotEmpty())) {
             if (queuedImages.isNotEmpty()) {
                 latestOnSendMmsMessage(queued.orEmpty(), queuedImages)
-                messageInput = ""
+                messageInputValue = TextFieldValue("")
                 userModifiedDraft = true
                 latestOnSaveDraft("")
             } else if (messageInput.trim() == queued) {
                 latestOnSendMessage(queued)
-                messageInput = ""
+                messageInputValue = TextFieldValue("")
                 userModifiedDraft = true
                 latestOnSaveDraft("")
             } else if (!queued.isNullOrBlank()) {
@@ -431,6 +442,16 @@ fun ConversationScreen(
         }
     }
 
+    val latestOnVoiceTranscript by rememberUpdatedState<(String) -> Unit> { transcript ->
+        val updated = OfflineVoiceInputController.appendTranscript(latestMessageInput, transcript)
+        messageInputValue = TextFieldValue(
+            text = updated,
+            selection = TextRange(updated.length)
+        )
+        userModifiedDraft = true
+        runCatching { composerFocusRequester.requestFocus() }
+    }
+
     val voiceController = remember(context) {
         val defaultLocale = when (preferences.defaultVoiceLocale) {
             VoiceDefaultLocale.PERSIAN -> VoiceLocale.PERSIAN
@@ -442,8 +463,7 @@ fun ConversationScreen(
             initialLocale = defaultLocale,
             initialPreferences = preferences,
             onFinalTranscript = { transcript ->
-                messageInput = OfflineVoiceInputController.appendTranscript(messageInput, transcript)
-                userModifiedDraft = true
+                latestOnVoiceTranscript(transcript)
             },
             onError = { errorType ->
                 when (errorType) {
@@ -475,6 +495,16 @@ fun ConversationScreen(
     LaunchedEffect(preferences, strings.isPersian) {
         val appLocale = if (strings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH
         voiceController.updatePreferences(preferences, appLocale)
+    }
+
+    LaunchedEffect(
+        preferences.voiceEngineType,
+        preferences.activePersianModelId,
+        preferences.activeEnglishModelId,
+        voiceState.voiceLocale,
+        voiceModelStates
+    ) {
+        voiceController.preloadActiveModel(voiceState.voiceLocale)
     }
 
     DisposableEffect(voiceController) {
@@ -519,13 +549,17 @@ fun ConversationScreen(
 
     LaunchedEffect(state.initialDraftText) {
         if (state.initialDraftText.isNotBlank()) {
-            messageInput = if (messageInput.isBlank()) {
+            val updated = if (messageInput.isBlank()) {
                 state.initialDraftText
             } else if (messageInput.contains(state.initialDraftText)) {
                 messageInput
             } else {
                 "${messageInput.trimEnd()}\n${state.initialDraftText}"
             }
+            messageInputValue = TextFieldValue(
+                text = updated,
+                selection = TextRange(updated.length)
+            )
             draftHydrated = true
             userModifiedDraft = true
             onDraftConsumed()
@@ -1285,15 +1319,18 @@ fun ConversationScreen(
 
             // Full-width Minimal Icon Composer with Synchronized Text Scaling + Offline Quick Templates
             MessageComposerBar(
-                text = messageInput,
+                value = messageInputValue,
+                focusRequester = composerFocusRequester,
                 hasAttachments = attachedImageUris.isNotEmpty(),
                 textScale = localTextScale,
-                onTextChange = { updated ->
-                    if (ttsState.activeSource is TtsPlaybackSource.Draft && ttsState.isSpeaking) {
+                onValueChange = { updated ->
+                    if (ttsState.activeSource is TtsPlaybackSource.Draft && ttsState.isSpeaking && updated.text != messageInput) {
                         ttsController.stop()
                     }
-                    messageInput = updated
-                    userModifiedDraft = true
+                    if (updated.text != messageInput) {
+                        userModifiedDraft = true
+                    }
+                    messageInputValue = updated
                 },
                 activeSims = activeSims,
                 currentSim = currentSim,
@@ -1370,7 +1407,7 @@ fun ConversationScreen(
                             } else {
                                 onSendMessage(body)
                             }
-                            messageInput = ""
+                            messageInputValue = TextFieldValue("")
                             userModifiedDraft = true
                             latestOnSaveDraft("")
                         } else {
@@ -1388,11 +1425,15 @@ fun ConversationScreen(
         QuickTemplatesBottomSheet(
             templates = quickTemplates,
             onSelectTemplate = { expandedBody ->
-                messageInput = if (messageInput.isBlank()) {
+                val updated = if (messageInput.isBlank()) {
                     expandedBody
                 } else {
                     "${messageInput.trimEnd()} $expandedBody"
                 }
+                messageInputValue = TextFieldValue(
+                    text = updated,
+                    selection = TextRange(updated.length)
+                )
                 userModifiedDraft = true
                 showQuickTemplatesSheet = false
             },
@@ -1482,7 +1523,7 @@ fun ConversationScreen(
                 if (body.isNotEmpty()) {
                     ttsController.stop()
                     onScheduleMessage(body, triggerAtMillis)
-                    messageInput = ""
+                    messageInputValue = TextFieldValue("")
                     userModifiedDraft = true
                     latestOnSaveDraft("")
                 }
@@ -2286,10 +2327,11 @@ private fun InChatSearchBar(
 
 @Composable
 private fun MessageComposerBar(
-    text: String,
+    value: TextFieldValue,
+    focusRequester: FocusRequester,
     hasAttachments: Boolean = false,
     textScale: Float,
-    onTextChange: (String) -> Unit,
+    onValueChange: (TextFieldValue) -> Unit,
     activeSims: List<SimInfo>,
     currentSim: SimInfo?,
     showSimDropdown: Boolean,
@@ -2311,6 +2353,7 @@ private fun MessageComposerBar(
     onScheduleClick: () -> Unit,
     onSendClick: () -> Unit
 ) {
+    val text = value.text
     val strings = LocalAppStrings.current
     val lengthInfo = remember(text) { SmsClassifier.calculateLengthInfo(text) }
     val baseInputStyle = MaterialTheme.typography.bodyLarge
@@ -2356,8 +2399,8 @@ private fun MessageComposerBar(
                         )
                     }
                     BasicTextField(
-                        value = text,
-                        onValueChange = onTextChange,
+                        value = value,
+                        onValueChange = onValueChange,
                         maxLines = 6,
                         textStyle = scaledInputStyle.copy(
                             color = MaterialTheme.colorScheme.onSurface
@@ -2365,6 +2408,7 @@ private fun MessageComposerBar(
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(focusRequester)
                             .testTag("composer_message_input")
                     )
                 }

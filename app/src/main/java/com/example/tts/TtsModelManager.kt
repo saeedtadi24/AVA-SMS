@@ -212,7 +212,57 @@ class TtsModelManager private constructor(private val appContext: Context) {
         spec: TtsModelSpec,
         onInstalled: (() -> Unit)? = null
     ) {
+        downloadModelInternal(spec = spec, allowLocalClone = true, onInstalled = onInstalled)
+    }
+
+    private fun downloadModelInternal(
+        spec: TtsModelSpec,
+        allowLocalClone: Boolean,
+        onInstalled: (() -> Unit)?
+    ) {
         if (activeJobs[spec.id]?.isActive == true) return
+
+        // Fast offline reuse: if another installed voice shares the exact same archive URL, clone it locally.
+        val reusableSource = if (allowLocalClone) {
+            TtsModelCatalog.models.firstOrNull { candidate ->
+                candidate.id != spec.id &&
+                    candidate.downloadUrl == spec.downloadUrl &&
+                    resolveInstalledModel(candidate.id) != null
+            }?.let { resolveInstalledModel(it.id) }
+        } else {
+            null
+        }
+
+        if (reusableSource != null) {
+            pausedIds.remove(spec.id)
+            val cloneJob = scope.launch {
+                val targetDir = File(modelsRootDir, spec.id)
+                try {
+                    updateState(spec.id, ModelInstallState.Extracting(percent = 25))
+                    if (targetDir.exists()) targetDir.deleteRecursively()
+                    targetDir.mkdirs()
+                    reusableSource.rootDir.copyRecursively(targetDir, overwrite = true)
+                    if (locatePiperFiles(spec, targetDir) != null) {
+                        File(targetDir, READY_MARKER_FILE).writeText(".")
+                        val diskBytes = calculateDirectorySize(targetDir)
+                        updateState(spec.id, ModelInstallState.Installed(sizeOnDiskBytes = diskBytes))
+                        recomputeTotalStorage()
+                        onInstalled?.invoke()
+                        return@launch
+                    } else {
+                        targetDir.deleteRecursively()
+                    }
+                } catch (_: Throwable) {
+                    targetDir.deleteRecursively()
+                } finally {
+                    activeJobs.remove(spec.id)
+                }
+                // Fall back directly to network download if local copy failed
+                downloadModelInternal(spec = spec, allowLocalClone = false, onInstalled = onInstalled)
+            }
+            activeJobs[spec.id] = cloneJob
+            return
+        }
 
         if (!isNetworkAvailable()) {
             updateState(spec.id, ModelInstallState.Error(ModelDownloadError.NO_INTERNET))
