@@ -53,9 +53,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,10 +67,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
 import com.example.util.LocalAppStrings
+import com.example.util.ModelFormatUtils
 import com.example.util.OfflineVoiceInputController
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.VoiceLocale
@@ -76,7 +82,6 @@ import com.example.voice.ModelDownloadError
 import com.example.voice.ModelInstallState
 import com.example.voice.VoiceModelCatalog
 import com.example.voice.VoiceModelSpec
-import java.util.Locale
 
 private enum class ModelFilterTab { ALL, PERSIAN, ENGLISH }
 
@@ -99,8 +104,17 @@ fun VoiceModelSettingsSection(
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    var selectedFilter by remember { mutableStateOf(ModelFilterTab.ALL) }
+    var selectedFilter by rememberSaveable {
+        mutableStateOf(
+            when (preferences.defaultVoiceLocale) {
+                VoiceDefaultLocale.PERSIAN -> ModelFilterTab.PERSIAN
+                VoiceDefaultLocale.ENGLISH -> ModelFilterTab.ENGLISH
+                VoiceDefaultLocale.FOLLOW_APP -> ModelFilterTab.ALL
+            }
+        )
+    }
     var modelPendingDelete by remember { mutableStateOf<VoiceModelSpec?>(null) }
 
     var hasMicPermission by remember(context) {
@@ -110,6 +124,19 @@ fun VoiceModelSettingsSection(
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
         )
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasMicPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -234,7 +261,7 @@ fun VoiceModelSettingsSection(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = formatStorageMb(totalStorageBytes, strings.isPersian),
+                            text = ModelFormatUtils.formatBytes(totalStorageBytes, strings.isPersian),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -289,19 +316,28 @@ fun VoiceModelSettingsSection(
                 ) {
                     FilterChip(
                         selected = preferences.defaultVoiceLocale == VoiceDefaultLocale.FOLLOW_APP,
-                        onClick = { onDefaultVoiceLocaleChange(VoiceDefaultLocale.FOLLOW_APP) },
+                        onClick = {
+                            onDefaultVoiceLocaleChange(VoiceDefaultLocale.FOLLOW_APP)
+                            selectedFilter = ModelFilterTab.ALL
+                        },
                         label = { Text(strings.settingsVoiceDefaultLangFollowApp) },
                         modifier = Modifier.testTag("voice_default_lang_follow")
                     )
                     FilterChip(
                         selected = preferences.defaultVoiceLocale == VoiceDefaultLocale.PERSIAN,
-                        onClick = { onDefaultVoiceLocaleChange(VoiceDefaultLocale.PERSIAN) },
+                        onClick = {
+                            onDefaultVoiceLocaleChange(VoiceDefaultLocale.PERSIAN)
+                            selectedFilter = ModelFilterTab.PERSIAN
+                        },
                         label = { Text(strings.voiceLangFa) },
                         modifier = Modifier.testTag("voice_default_lang_fa")
                     )
                     FilterChip(
                         selected = preferences.defaultVoiceLocale == VoiceDefaultLocale.ENGLISH,
-                        onClick = { onDefaultVoiceLocaleChange(VoiceDefaultLocale.ENGLISH) },
+                        onClick = {
+                            onDefaultVoiceLocaleChange(VoiceDefaultLocale.ENGLISH)
+                            selectedFilter = ModelFilterTab.ENGLISH
+                        },
                         label = { Text("English") },
                         modifier = Modifier.testTag("voice_default_lang_en")
                     )
@@ -579,7 +615,7 @@ private fun VoiceModelItemCard(
     val speedLabel = if (strings.isPersian) spec.speedLabelFa else spec.speedLabelEn
     val accuracyLabel = if (strings.isPersian) spec.accuracyLabelFa else spec.accuracyLabelEn
     val langBadge = if (spec.locale == VoiceLocale.PERSIAN) strings.voiceLangFa else "English"
-    val sizeText = formatModelSizeMb(spec.sizeMb, strings.isPersian)
+    val sizeText = ModelFormatUtils.formatModelSizeMb(spec.sizeMb, strings.isPersian)
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -686,9 +722,12 @@ private fun VoiceModelItemCard(
                 }
 
                 is ModelInstallState.Downloading -> {
-                    val readMb = formatStorageMb(installState.bytesRead, strings.isPersian)
-                    val totalMb = formatStorageMb(installState.totalBytes, strings.isPersian)
-                    val pctText = PhoneNumberUtilsExt.localizeDigits("${installState.percent}%", strings.isPersian)
+                    val progressText = ModelFormatUtils.formatDownloadProgress(
+                        bytesRead = installState.bytesRead,
+                        totalBytes = installState.totalBytes,
+                        percent = installState.percent,
+                        isPersian = strings.isPersian
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -696,7 +735,7 @@ private fun VoiceModelItemCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "$readMb / $totalMb ($pctText)",
+                                text = progressText,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold,
@@ -745,9 +784,12 @@ private fun VoiceModelItemCard(
                 }
 
                 is ModelInstallState.Paused -> {
-                    val readMb = formatStorageMb(installState.bytesRead, strings.isPersian)
-                    val totalMb = formatStorageMb(installState.totalBytes, strings.isPersian)
-                    val pctText = PhoneNumberUtilsExt.localizeDigits("${installState.percent}%", strings.isPersian)
+                    val progressText = ModelFormatUtils.formatDownloadProgress(
+                        bytesRead = installState.bytesRead,
+                        totalBytes = installState.totalBytes,
+                        percent = installState.percent,
+                        isPersian = strings.isPersian
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -755,7 +797,7 @@ private fun VoiceModelItemCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${strings.downloadPausedLabel} • $readMb / $totalMb ($pctText)",
+                                text = "${strings.downloadPausedLabel} • $progressText",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.secondary,
                                 fontWeight = FontWeight.SemiBold
@@ -844,7 +886,7 @@ private fun VoiceModelItemCard(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "${strings.settingsVoiceActiveModel} • ${formatStorageMb(installState.sizeOnDiskBytes, strings.isPersian)}",
+                                        text = "${strings.settingsVoiceActiveModel} • ${ModelFormatUtils.formatBytes(installState.sizeOnDiskBytes, strings.isPersian)}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onPrimary,
                                         fontWeight = FontWeight.Bold
@@ -982,24 +1024,4 @@ private fun SpecBadge(
             )
         }
     }
-}
-
-private fun formatModelSizeMb(sizeMb: Int, isPersian: Boolean): String {
-    val raw = if (sizeMb >= 1000) {
-        String.format(Locale.US, "%.1f GB", sizeMb / 1000.0)
-    } else {
-        "$sizeMb MB"
-    }
-    return PhoneNumberUtilsExt.localizeDigits(raw, isPersian)
-}
-
-private fun formatStorageMb(bytes: Long, isPersian: Boolean): String {
-    val mb = bytes / (1024.0 * 1024.0)
-    val raw = when {
-        mb >= 1024.0 -> String.format(Locale.US, "%.1f GB", mb / 1024.0)
-        mb >= 10.0 -> String.format(Locale.US, "%.0f MB", mb)
-        mb >= 0.1 -> String.format(Locale.US, "%.1f MB", mb)
-        else -> "0 MB"
-    }
-    return PhoneNumberUtilsExt.localizeDigits(raw, isPersian)
 }

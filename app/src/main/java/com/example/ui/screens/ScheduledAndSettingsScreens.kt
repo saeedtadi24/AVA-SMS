@@ -881,7 +881,7 @@ private fun SettingsQuickTogglePill(
         color = bg,
         border = if (active) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) else null,
         modifier = modifier
-            .heightIn(min = 42.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
@@ -963,7 +963,7 @@ private fun SettingsTopTabBar(
                     BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 } else null,
                 modifier = Modifier
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .clickable { onSelectTab(tab) }
                     .testTag("settings_tab_${tab.name.lowercase()}")

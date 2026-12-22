@@ -26,6 +26,7 @@ import kotlin.math.sqrt
  * so repeated hold-to-talk utterances begin instantaneously with zero internet usage.
  */
 class VoskOfflineRecognizer(
+    private val onLoading: () -> Unit = {},
     private val onReady: () -> Unit,
     private val onRmsChanged: (Float) -> Unit,
     private val onPartialResult: (String) -> Unit,
@@ -54,6 +55,10 @@ class VoskOfflineRecognizer(
             var recognizer: Recognizer? = null
 
             try {
+                val needsLoad = synchronized(modelLock) { cachedModel == null || cachedModelId != modelId }
+                if (needsLoad) {
+                    mainHandler.post { if (!isCancelled.get()) onLoading() }
+                }
                 val model = loadOrReuseModel(modelId, modelDir)
                 if (!keepRecording.get() || isCancelled.get() || !isActive) return@launch
 
@@ -156,9 +161,19 @@ class VoskOfflineRecognizer(
                         }
                     }
                 }
+            } catch (oom: OutOfMemoryError) {
+                synchronized(modelLock) {
+                    runCatching { cachedModel?.close() }
+                    cachedModel = null
+                    cachedModelId = null
+                }
+                if (!isCancelled.get()) {
+                    postError("OOM: ${oom.message ?: "Insufficient memory to load model"}")
+                }
             } catch (t: Throwable) {
                 if (!isCancelled.get()) {
-                    postError(t.localizedMessage ?: "Vosk offline recognition error")
+                    val detail = t.localizedMessage ?: t.javaClass.simpleName
+                    postError("MODEL_LOAD_FAILED: $detail")
                 }
             } finally {
                 runCatching {
@@ -201,7 +216,13 @@ class VoskOfflineRecognizer(
             cachedModel = null
             cachedModelId = null
 
-            val created = Model(modelDir.absolutePath)
+            val created = try {
+                Model(modelDir.absolutePath)
+            } catch (oom: OutOfMemoryError) {
+                throw oom
+            } catch (t: Throwable) {
+                throw IllegalStateException("MODEL_LOAD_FAILED: ${t.localizedMessage ?: "Invalid model files"}", t)
+            }
             cachedModel = created
             cachedModelId = modelId
             return created

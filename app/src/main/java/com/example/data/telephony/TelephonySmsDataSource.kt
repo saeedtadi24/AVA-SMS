@@ -195,54 +195,57 @@ class TelephonySmsDataSource(private val context: Context) {
                 Telephony.Sms.SUBSCRIPTION_ID
             )
 
-            val selection: String
-            val selectionArgs: Array<String>
-            if (threadId > 0L) {
-                selection = "${Telephony.Sms.THREAD_ID} = ?"
-                selectionArgs = arrayOf(threadId.toString())
-            } else if (!fallbackAddress.isNullOrBlank()) {
-                selection = "${Telephony.Sms.ADDRESS} = ?"
-                selectionArgs = arrayOf(fallbackAddress)
+            val messages = LinkedHashMap<Long, SmsMessage>()
+            val cleanFallback = fallbackAddress?.trim().orEmpty()
+            val targetMatchKey = if (cleanFallback.isNotEmpty()) {
+                PhoneNumberUtilsExt.matchKey(cleanFallback)
             } else {
-                return@withContext emptyList()
+                ""
             }
 
-            val messages = mutableListOf<SmsMessage>()
-            runCatching {
-                context.contentResolver.query(
-                    Telephony.Sms.CONTENT_URI,
-                    projection,
-                    selection,
-                    selectionArgs,
-                    "${Telephony.Sms.DATE} ASC"
-                )?.use { cursor ->
-                    val idxId = cursor.getColumnIndex(Telephony.Sms._ID)
-                    val idxThread = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
-                    val idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
-                    val idxBody = cursor.getColumnIndex(Telephony.Sms.BODY)
-                    val idxDate = cursor.getColumnIndex(Telephony.Sms.DATE)
-                    val idxRead = cursor.getColumnIndex(Telephony.Sms.READ)
-                    val idxType = cursor.getColumnIndex(Telephony.Sms.TYPE)
-                    val idxStatus = cursor.getColumnIndex(Telephony.Sms.STATUS)
-                    val idxSub = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+            fun readCursorIntoMap(selection: String?, selectionArgs: Array<String>?, filterByMatchKey: Boolean) {
+                runCatching {
+                    context.contentResolver.query(
+                        Telephony.Sms.CONTENT_URI,
+                        projection,
+                        selection,
+                        selectionArgs,
+                        "${Telephony.Sms.DATE} ASC"
+                    )?.use { cursor ->
+                        val idxId = cursor.getColumnIndex(Telephony.Sms._ID)
+                        val idxThread = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
+                        val idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                        val idxBody = cursor.getColumnIndex(Telephony.Sms.BODY)
+                        val idxDate = cursor.getColumnIndex(Telephony.Sms.DATE)
+                        val idxRead = cursor.getColumnIndex(Telephony.Sms.READ)
+                        val idxType = cursor.getColumnIndex(Telephony.Sms.TYPE)
+                        val idxStatus = cursor.getColumnIndex(Telephony.Sms.STATUS)
+                        val idxSub = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
 
-                    while (cursor.moveToNext()) {
-                        val id = if (idxId >= 0) cursor.getLong(idxId) else 0L
-                        val tId = if (idxThread >= 0) cursor.getLong(idxThread) else threadId
-                        val addr = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else fallbackAddress.orEmpty()
-                        val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else ""
-                        val date = if (idxDate >= 0) cursor.getLong(idxDate) else 0L
-                        val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
-                        val rawType = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX
-                        val rawStatus = if (idxStatus >= 0) cursor.getInt(idxStatus) else Telephony.Sms.STATUS_NONE
-                        val subId = if (idxSub >= 0) cursor.getInt(idxSub) else -1
+                        while (cursor.moveToNext()) {
+                            val addr = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else cleanFallback
+                            if (filterByMatchKey && targetMatchKey.isNotEmpty()) {
+                                val rowMatchKey = PhoneNumberUtilsExt.matchKey(addr)
+                                if (rowMatchKey != targetMatchKey &&
+                                    !addr.equals(cleanFallback, ignoreCase = true)
+                                ) {
+                                    continue
+                                }
+                            }
+                            val id = if (idxId >= 0) cursor.getLong(idxId) else 0L
+                            val tId = if (idxThread >= 0) cursor.getLong(idxThread) else threadId
+                            val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else ""
+                            val date = if (idxDate >= 0) cursor.getLong(idxDate) else 0L
+                            val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
+                            val rawType = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                            val rawStatus = if (idxStatus >= 0) cursor.getInt(idxStatus) else Telephony.Sms.STATUS_NONE
+                            val subId = if (idxSub >= 0) cursor.getInt(idxSub) else -1
 
-                        val type = mapMessageType(rawType)
-                        val deliveryStatus = mapDeliveryStatus(type, rawStatus)
-                        val otp = if (type == SmsMessageType.INBOX) SmsClassifier.extractOtp(body) else null
+                            val type = mapMessageType(rawType)
+                            val deliveryStatus = mapDeliveryStatus(type, rawStatus)
+                            val otp = if (type == SmsMessageType.INBOX) SmsClassifier.extractOtp(body) else null
 
-                        messages.add(
-                            SmsMessage(
+                            messages[id] = SmsMessage(
                                 id = id,
                                 threadId = tId,
                                 address = addr,
@@ -254,11 +257,75 @@ class TelephonySmsDataSource(private val context: Context) {
                                 subscriptionId = subId,
                                 otpCode = otp
                             )
-                        )
+                        }
                     }
                 }
             }
-            messages
+
+            if (threadId > 0L) {
+                readCursorIntoMap(
+                    selection = "${Telephony.Sms.THREAD_ID} = ?",
+                    selectionArgs = arrayOf(threadId.toString()),
+                    filterByMatchKey = false
+                )
+            }
+
+            if (messages.isEmpty() && cleanFallback.isNotEmpty()) {
+                // Fast exact check first
+                readCursorIntoMap(
+                    selection = "${Telephony.Sms.ADDRESS} = ?",
+                    selectionArgs = arrayOf(cleanFallback),
+                    filterByMatchKey = false
+                )
+
+                // Try common Iranian / E.164 variants when launched from Contacts with +98 / 09 / spaces / dashes
+                val digitsOnly = PhoneNumberUtilsExt.toEnglishDigits(cleanFallback).filter { it.isDigit() }
+                if (messages.isEmpty() && digitsOnly.isNotEmpty()) {
+                    val variants = LinkedHashSet<String>()
+                    val normalized = PhoneNumberUtilsExt.normalize(cleanFallback)
+                    if (normalized.isNotBlank()) variants.add(normalized)
+                    if (digitsOnly.length >= 10) {
+                        val last10 = digitsOnly.takeLast(10)
+                        variants.add("0$last10")
+                        variants.add("+98$last10")
+                        variants.add("0098$last10")
+                        variants.add("98$last10")
+                        variants.add(last10)
+                    }
+                    variants.remove(cleanFallback)
+                    if (variants.isNotEmpty()) {
+                        val placeholders = variants.joinToString(",") { "?" }
+                        readCursorIntoMap(
+                            selection = "${Telephony.Sms.ADDRESS} IN ($placeholders)",
+                            selectionArgs = variants.toTypedArray(),
+                            filterByMatchKey = false
+                        )
+                    }
+
+                    // Final fallback for addresses stored with spaces/hyphens/parentheses (e.g., "+98 912-345 6789")
+                    if (messages.isEmpty() && digitsOnly.length >= 4) {
+                        val tail = digitsOnly.takeLast(4)
+                        readCursorIntoMap(
+                            selection = "${Telephony.Sms.ADDRESS} LIKE ?",
+                            selectionArgs = arrayOf("%$tail"),
+                            filterByMatchKey = true
+                        )
+                    }
+                }
+
+                // If we found any message belonging to a real thread, fetch the entire thread history too
+                val discoveredThreadIds = messages.values.map { it.threadId }.filter { it > 0L }.distinct()
+                if (discoveredThreadIds.isNotEmpty()) {
+                    val placeholders = discoveredThreadIds.joinToString(",") { "?" }
+                    readCursorIntoMap(
+                        selection = "${Telephony.Sms.THREAD_ID} IN ($placeholders)",
+                        selectionArgs = discoveredThreadIds.map { it.toString() }.toTypedArray(),
+                        filterByMatchKey = false
+                    )
+                }
+            }
+
+            messages.values.sortedBy { it.dateMillis }
         }
 
     suspend fun loadDeviceContacts(): List<DeviceContact> = withContext(Dispatchers.IO) {

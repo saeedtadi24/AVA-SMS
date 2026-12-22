@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.model.VoiceEngineType
 import com.example.util.LocalAppStrings
+import com.example.util.ModelFormatUtils
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.VoiceInputState
 import com.example.util.VoiceLocale
@@ -133,7 +135,7 @@ fun VoiceDictationOverlay(
 ) {
     val strings = LocalAppStrings.current
     val layoutDirection = LocalLayoutDirection.current
-    val isVisible = state.isListening || state.isFinalizing
+    val isVisible = state.isListening || state.isLoadingModel || state.isFinalizing
 
     val containerColor by animateColorAsState(
         targetValue = if (isCancelZone) {
@@ -188,6 +190,11 @@ fun VoiceDictationOverlay(
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(22.dp)
                         )
+                    } else if (state.isLoadingModel && !state.isListening) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.2.dp
+                        )
                     } else {
                         AudioWaveformBars(
                             rmsLevel = state.rmsDb,
@@ -198,6 +205,8 @@ fun VoiceDictationOverlay(
                     Text(
                         text = when {
                             isCancelZone -> strings.voiceReleaseToCancel
+                            state.isLoadingModel && !state.isListening ->
+                                if (strings.isPersian) "در حال بارگذاری مدل صوتی..." else "Loading voice model..."
                             state.isFinalizing -> strings.voiceFinalizing
                             else -> strings.voiceListening
                         },
@@ -615,8 +624,8 @@ fun OfflineVoicePackDialog(
                     val isPaused = recommendedInstallState is ModelInstallState.Paused
 
                     if (recommendedModel != null) {
-                        val sizeStr = PhoneNumberUtilsExt.localizeDigits(
-                            "${recommendedModel.sizeMb} MB",
+                        val sizeStr = ModelFormatUtils.formatModelSizeMb(
+                            recommendedModel.sizeMb,
                             strings.isPersian
                         )
                         if (isBusy) {

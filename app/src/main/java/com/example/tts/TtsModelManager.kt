@@ -3,6 +3,8 @@ package com.example.tts
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.example.download.DownloadModelKind
+import com.example.download.ModelDownloadForegroundService
 import com.example.model.TtsVoiceGenderPreference
 import com.example.util.VoiceLocale
 import com.example.voice.ModelDownloadError
@@ -12,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -239,9 +242,21 @@ class TtsModelManager private constructor(private val appContext: Context) {
                         percent = initialPct
                     )
                 )
+                ModelDownloadForegroundService.reportProgress(
+                    context = appContext,
+                    kind = DownloadModelKind.NEURAL_TTS,
+                    modelId = spec.id,
+                    displayName = spec.nameFa,
+                    bytesRead = existingBytes,
+                    totalBytes = initialExpected,
+                    percent = initialPct,
+                    isExtracting = false,
+                    forceStart = true
+                )
 
                 val urlsToTry = listOfNotNull(spec.downloadUrl, spec.fallbackDownloadUrl)
                 var downloadedOk = false
+                var lastIoError: IOException? = null
 
                 for (url in urlsToTry) {
                     if (!isActive || pausedIds.contains(spec.id)) {
@@ -249,7 +264,8 @@ class TtsModelManager private constructor(private val appContext: Context) {
                     }
 
                     var resumeOffset = if (partFile.isFile) partFile.length() else 0L
-                    for (attempt in 0..1) {
+                    var transientRetries = 0
+                    for (attempt in 0..3) {
                         if (!isActive || pausedIds.contains(spec.id)) {
                             throw CancellationException("Download paused or cancelled")
                         }
@@ -264,86 +280,117 @@ class TtsModelManager private constructor(private val appContext: Context) {
                         val call = httpClient.newCall(reqBuilder.build())
                         activeCalls[spec.id] = call
 
-                        val response = call.execute()
                         var retryFromZero = false
-                        response.use { resp ->
-                            if (resp.code == 416 && resumeOffset > 0L) {
-                                val totalFromRange = parseTotalBytesFromContentRange(resp.header("Content-Range"))
-                                if (totalFromRange != null && resumeOffset == totalFromRange) {
-                                    downloadedOk = true
+                        var retryAfterIo = false
+                        try {
+                            val response = call.execute()
+                            response.use { resp ->
+                                if (resp.code == 416 && resumeOffset > 0L) {
+                                    val totalFromRange = parseTotalBytesFromContentRange(resp.header("Content-Range"))
+                                    if (totalFromRange != null && resumeOffset == totalFromRange) {
+                                        downloadedOk = true
+                                        return@use
+                                    }
+                                    partFile.delete()
+                                    resumeOffset = 0L
+                                    retryFromZero = true
                                     return@use
                                 }
-                                partFile.delete()
-                                resumeOffset = 0L
-                                retryFromZero = true
-                                return@use
-                            }
 
-                            if (!resp.isSuccessful) {
-                                return@use
-                            }
-
-                            val body = resp.body ?: return@use
-                            val isPartial = resp.code == 206 && resumeOffset > 0L
-                            if (!isPartial && resumeOffset > 0L) {
-                                resumeOffset = 0L
-                                if (partFile.exists()) partFile.delete()
-                            }
-
-                            val contentLength = body.contentLength()
-                            val totalFromRange = parseTotalBytesFromContentRange(resp.header("Content-Range"))
-                            val expectedBytes = when {
-                                totalFromRange != null && totalFromRange > 0L -> totalFromRange
-                                isPartial && contentLength > 0L -> resumeOffset + contentLength
-                                contentLength > 0L -> contentLength
-                                else -> (spec.sizeMb * 1024L * 1024L).coerceAtLeast(resumeOffset + 1L)
-                            }
-                            expectedTotalBytesById[spec.id] = expectedBytes
-
-                            var downloaded = resumeOffset
-                            var lastEmitMs = 0L
-                            val buffer = ByteArray(16 * 1024)
-
-                            body.byteStream().use { input ->
-                                FileOutputStream(partFile, isPartial).use { output ->
-                                    while (true) {
-                                        if (!isActive || pausedIds.contains(spec.id)) {
-                                            output.flush()
-                                            throw CancellationException("Download paused or cancelled")
-                                        }
-                                        val read = input.read(buffer)
-                                        if (read == -1) break
-                                        output.write(buffer, 0, read)
-                                        downloaded += read
-
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastEmitMs >= 120L) {
-                                            lastEmitMs = now
-                                            val pct = ((downloaded * 100L) / expectedBytes.coerceAtLeast(1L))
-                                                .toInt()
-                                                .coerceIn(0, 99)
-                                            updateState(
-                                                spec.id,
-                                                ModelInstallState.Downloading(
-                                                    bytesRead = downloaded,
-                                                    totalBytes = expectedBytes,
-                                                    percent = pct
-                                                )
-                                            )
-                                        }
-                                    }
-                                    output.flush()
+                                if (!resp.isSuccessful) {
+                                    return@use
                                 }
+
+                                val body = resp.body ?: return@use
+                                val isPartial = resp.code == 206 && resumeOffset > 0L
+                                if (!isPartial && resumeOffset > 0L) {
+                                    resumeOffset = 0L
+                                    if (partFile.exists()) partFile.delete()
+                                }
+
+                                val contentLength = body.contentLength()
+                                val totalFromRange = parseTotalBytesFromContentRange(resp.header("Content-Range"))
+                                val expectedBytes = when {
+                                    totalFromRange != null && totalFromRange > 0L -> totalFromRange
+                                    isPartial && contentLength > 0L -> resumeOffset + contentLength
+                                    contentLength > 0L -> contentLength
+                                    else -> (spec.sizeMb * 1024L * 1024L).coerceAtLeast(resumeOffset + 1L)
+                                }
+                                expectedTotalBytesById[spec.id] = expectedBytes
+
+                                var downloaded = resumeOffset
+                                var lastEmitMs = 0L
+                                val buffer = ByteArray(16 * 1024)
+
+                                body.byteStream().use { input ->
+                                    FileOutputStream(partFile, isPartial).use { output ->
+                                        while (true) {
+                                            if (!isActive || pausedIds.contains(spec.id)) {
+                                                output.flush()
+                                                throw CancellationException("Download paused or cancelled")
+                                            }
+                                            val read = input.read(buffer)
+                                            if (read == -1) break
+                                            output.write(buffer, 0, read)
+                                            downloaded += read
+
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastEmitMs >= 150L) {
+                                                lastEmitMs = now
+                                                val safeTotal = maxOf(expectedBytes, downloaded, 1L)
+                                                val pct = ((downloaded * 100L) / safeTotal)
+                                                    .toInt()
+                                                    .coerceIn(0, 99)
+                                                updateState(
+                                                    spec.id,
+                                                    ModelInstallState.Downloading(
+                                                        bytesRead = downloaded,
+                                                        totalBytes = safeTotal,
+                                                        percent = pct
+                                                    )
+                                                )
+                                                ModelDownloadForegroundService.reportProgress(
+                                                    context = appContext,
+                                                    kind = DownloadModelKind.NEURAL_TTS,
+                                                    modelId = spec.id,
+                                                    displayName = spec.nameFa,
+                                                    bytesRead = downloaded,
+                                                    totalBytes = safeTotal,
+                                                    percent = pct,
+                                                    isExtracting = false
+                                                )
+                                            }
+                                        }
+                                        output.flush()
+                                    }
+                                }
+                                downloadedOk = true
                             }
-                            downloadedOk = true
+                        } catch (io: IOException) {
+                            if (!isActive || pausedIds.contains(spec.id)) {
+                                throw CancellationException("Download paused or cancelled")
+                            }
+                            if (io.message?.contains("ENOSPC", ignoreCase = true) == true) {
+                                throw io
+                            }
+                            lastIoError = io
+                            if (transientRetries < 2 && isNetworkAvailable()) {
+                                transientRetries++
+                                resumeOffset = if (partFile.isFile) partFile.length() else 0L
+                                retryAfterIo = true
+                                delay(1_200L * transientRetries)
+                            } else {
+                                break
+                            }
                         }
                         if (downloadedOk) break
-                        if (!retryFromZero) break
+                        if (!retryFromZero && !retryAfterIo) break
                     }
                     if (downloadedOk) break
                 }
 
                 if (!downloadedOk) {
+                    if (lastIoError != null) throw lastIoError
                     updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
                     return@launch
                 }
@@ -353,6 +400,17 @@ class TtsModelManager private constructor(private val appContext: Context) {
                 }
 
                 updateState(spec.id, ModelInstallState.Extracting(percent = 0))
+                ModelDownloadForegroundService.reportProgress(
+                    context = appContext,
+                    kind = DownloadModelKind.NEURAL_TTS,
+                    modelId = spec.id,
+                    displayName = spec.nameFa,
+                    bytesRead = partFile.length(),
+                    totalBytes = partFile.length().coerceAtLeast(1L),
+                    percent = 0,
+                    isExtracting = true,
+                    forceStart = true
+                )
                 if (targetDir.exists()) targetDir.deleteRecursively()
                 targetDir.mkdirs()
 
@@ -361,6 +419,16 @@ class TtsModelManager private constructor(private val appContext: Context) {
                     destDir = targetDir,
                     onProgress = { pct ->
                         updateState(spec.id, ModelInstallState.Extracting(percent = pct))
+                        ModelDownloadForegroundService.reportProgress(
+                            context = appContext,
+                            kind = DownloadModelKind.NEURAL_TTS,
+                            modelId = spec.id,
+                            displayName = spec.nameFa,
+                            bytesRead = 0L,
+                            totalBytes = 0L,
+                            percent = pct,
+                            isExtracting = true
+                        )
                     },
                     checkActive = { isActive && !pausedIds.contains(spec.id) }
                 )
@@ -446,6 +514,11 @@ class TtsModelManager private constructor(private val appContext: Context) {
             } finally {
                 activeCalls.remove(spec.id)
                 activeJobs.remove(spec.id)
+                ModelDownloadForegroundService.reportFinished(
+                    context = appContext,
+                    kind = DownloadModelKind.NEURAL_TTS,
+                    modelId = spec.id
+                )
             }
         }
 
@@ -471,6 +544,7 @@ class TtsModelManager private constructor(private val appContext: Context) {
                 percent = pct
             )
         )
+        ModelDownloadForegroundService.reportFinished(appContext, DownloadModelKind.NEURAL_TTS, modelId)
     }
 
     fun cancelDownload(modelId: String) {
@@ -483,6 +557,7 @@ class TtsModelManager private constructor(private val appContext: Context) {
             File(modelsRootDir, modelId).deleteRecursively()
             updateState(modelId, ModelInstallState.NotInstalled)
         }
+        ModelDownloadForegroundService.reportFinished(appContext, DownloadModelKind.NEURAL_TTS, modelId)
     }
 
     fun deleteModel(modelId: String) {

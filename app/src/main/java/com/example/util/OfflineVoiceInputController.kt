@@ -13,6 +13,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import com.example.model.UserPreferences
+import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
 import com.example.voice.VoiceModelCatalog
 import com.example.voice.VoiceModelManager
@@ -31,11 +32,14 @@ enum class VoiceErrorType {
     UNAVAILABLE,
     NO_MATCH,
     OFFLINE_PACK_MISSING,
+    MODEL_OUT_OF_MEMORY,
+    MODEL_LOAD_FAILED,
     GENERIC
 }
 
 data class VoiceInputState(
     val isListening: Boolean = false,
+    val isLoadingModel: Boolean = false,
     val isFinalizing: Boolean = false,
     val isOnDeviceMode: Boolean = true,
     val activeEngine: VoiceEngineType = VoiceEngineType.VOSK_OFFLINE,
@@ -67,13 +71,21 @@ class OfflineVoiceInputController(
     private var lastCapturedPartial: String = ""
     private var isCancelledByUser: Boolean = false
 
+    private var userManuallyOverrodeLocale: Boolean = false
+    private var appLocaleFallback: VoiceLocale = initialLocale
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var finalizeTimeoutRunnable: Runnable? = null
 
     private val voskRecognizer = VoskOfflineRecognizer(
+        onLoading = {
+            if (!isCancelledByUser) {
+                _state.update { it.copy(isLoadingModel = true, isListening = false, isFinalizing = false) }
+            }
+        },
         onReady = {
             if (!isCancelledByUser) {
-                _state.update { it.copy(isListening = true, isFinalizing = false) }
+                _state.update { it.copy(isLoadingModel = false, isListening = true, isFinalizing = false) }
             }
         },
         onRmsChanged = { rms ->
@@ -94,7 +106,13 @@ class OfflineVoiceInputController(
             lastCapturedPartial = ""
             activeSessionUsesVosk = false
             _state.update {
-                it.copy(isListening = false, isFinalizing = false, partialText = "", rmsDb = 0f)
+                it.copy(
+                    isListening = false,
+                    isLoadingModel = false,
+                    isFinalizing = false,
+                    partialText = "",
+                    rmsDb = 0f
+                )
             }
             if (wasCancelled) return@VoskOfflineRecognizer
             val resolved = finalText.trim().ifEmpty { fallback }
@@ -104,16 +122,31 @@ class OfflineVoiceInputController(
                 onError(VoiceErrorType.NO_MATCH)
             }
         },
-        onError = {
+        onError = { rawError ->
             clearFinalizeTimeout()
             val wasCancelled = isCancelledByUser
             lastCapturedPartial = ""
             activeSessionUsesVosk = false
             _state.update {
-                it.copy(isListening = false, isFinalizing = false, partialText = "", rmsDb = 0f)
+                it.copy(
+                    isListening = false,
+                    isLoadingModel = false,
+                    isFinalizing = false,
+                    partialText = "",
+                    rmsDb = 0f
+                )
             }
             if (!wasCancelled) {
-                onError(VoiceErrorType.GENERIC)
+                val mappedError = when {
+                    rawError.startsWith("OOM", ignoreCase = true) ||
+                        rawError.contains("OutOfMemory", ignoreCase = true) ->
+                        VoiceErrorType.MODEL_OUT_OF_MEMORY
+                    rawError.startsWith("MODEL_LOAD_FAILED", ignoreCase = true) ||
+                        rawError.contains("Failed to create a model", ignoreCase = true) ->
+                        VoiceErrorType.MODEL_LOAD_FAILED
+                    else -> VoiceErrorType.GENERIC
+                }
+                onError(mappedError)
             }
         }
     )
@@ -121,6 +154,7 @@ class OfflineVoiceInputController(
     private val _state = MutableStateFlow(
         VoiceInputState(
             isListening = false,
+            isLoadingModel = false,
             isFinalizing = false,
             isOnDeviceMode = initialPreferences.voiceEngineType != VoiceEngineType.ANDROID_STANDARD,
             activeEngine = initialPreferences.voiceEngineType,
@@ -129,18 +163,33 @@ class OfflineVoiceInputController(
     )
     val state: StateFlow<VoiceInputState> = _state.asStateFlow()
 
-    fun updatePreferences(preferences: UserPreferences) {
+    fun updatePreferences(preferences: UserPreferences, appLocale: VoiceLocale = appLocaleFallback) {
         currentPreferences = preferences
+        appLocaleFallback = appLocale
+        val shouldSyncLocale = !userManuallyOverrodeLocale &&
+            !_state.value.isListening &&
+            !_state.value.isLoadingModel
+        val resolvedLocale = if (shouldSyncLocale) {
+            when (preferences.defaultVoiceLocale) {
+                VoiceDefaultLocale.PERSIAN -> VoiceLocale.PERSIAN
+                VoiceDefaultLocale.ENGLISH -> VoiceLocale.ENGLISH
+                VoiceDefaultLocale.FOLLOW_APP -> appLocale
+            }
+        } else {
+            _state.value.voiceLocale
+        }
         _state.update {
             it.copy(
                 activeEngine = preferences.voiceEngineType,
-                isOnDeviceMode = preferences.voiceEngineType != VoiceEngineType.ANDROID_STANDARD
+                isOnDeviceMode = preferences.voiceEngineType != VoiceEngineType.ANDROID_STANDARD,
+                voiceLocale = resolvedLocale
             )
         }
     }
 
-    fun setVoiceLocale(locale: VoiceLocale) {
-        val wasListening = _state.value.isListening
+    fun setVoiceLocale(locale: VoiceLocale, manual: Boolean = true) {
+        if (manual) userManuallyOverrodeLocale = true
+        val wasListening = _state.value.isListening || _state.value.isLoadingModel
         _state.update { it.copy(voiceLocale = locale) }
         if (wasListening) {
             cancelListening()
@@ -154,7 +203,7 @@ class OfflineVoiceInputController(
         } else {
             VoiceLocale.PERSIAN
         }
-        setVoiceLocale(next)
+        setVoiceLocale(next, manual = true)
         return next
     }
 
@@ -200,7 +249,8 @@ class OfflineVoiceInputController(
 
         _state.update {
             it.copy(
-                isListening = true,
+                isListening = false,
+                isLoadingModel = true,
                 isFinalizing = false,
                 isOnDeviceMode = true,
                 activeEngine = VoiceEngineType.VOSK_OFFLINE,
@@ -273,10 +323,16 @@ class OfflineVoiceInputController(
     }
 
     fun stopListening() {
-        if (!_state.value.isListening) return
-        val captured = _state.value.partialText.trim().ifEmpty { lastCapturedPartial }
+        val current = _state.value
+        if (current.isLoadingModel && !current.isListening) {
+            // User released before large model finished loading into RAM; cancel cleanly instead of hanging
+            cancelListening()
+            return
+        }
+        if (!current.isListening) return
+        val captured = current.partialText.trim().ifEmpty { lastCapturedPartial }
         lastCapturedPartial = captured
-        _state.update { it.copy(isListening = false, isFinalizing = true, rmsDb = 0f) }
+        _state.update { it.copy(isListening = false, isLoadingModel = false, isFinalizing = true, rmsDb = 0f) }
 
         if (activeSessionUsesVosk) {
             voskRecognizer.stopAndFinalize()
@@ -289,7 +345,9 @@ class OfflineVoiceInputController(
             if (_state.value.isFinalizing) {
                 val fallback = lastCapturedPartial.trim()
                 lastCapturedPartial = ""
-                _state.update { it.copy(isFinalizing = false, partialText = "", rmsDb = 0f) }
+                _state.update {
+                    it.copy(isFinalizing = false, isLoadingModel = false, partialText = "", rmsDb = 0f)
+                }
                 if (activeSessionUsesVosk) {
                     voskRecognizer.cancel()
                     activeSessionUsesVosk = false
@@ -316,7 +374,7 @@ class OfflineVoiceInputController(
             runCatching { speechRecognizer?.cancel() }
         }
         _state.update {
-            it.copy(isListening = false, isFinalizing = false, partialText = "", rmsDb = 0f)
+            it.copy(isListening = false, isLoadingModel = false, isFinalizing = false, partialText = "", rmsDb = 0f)
         }
     }
 
@@ -327,7 +385,7 @@ class OfflineVoiceInputController(
         voskRecognizer.release()
         destroyAndroidRecognizer()
         _state.update {
-            it.copy(isListening = false, isFinalizing = false, partialText = "", rmsDb = 0f)
+            it.copy(isListening = false, isLoadingModel = false, isFinalizing = false, partialText = "", rmsDb = 0f)
         }
     }
 

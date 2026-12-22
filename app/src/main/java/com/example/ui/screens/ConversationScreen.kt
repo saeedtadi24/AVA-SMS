@@ -450,6 +450,20 @@ fun ConversationScreen(
                     VoiceErrorType.OFFLINE_PACK_MISSING -> showOfflinePackDialog = true
                     VoiceErrorType.UNAVAILABLE -> latestOnFeedback(latestStrings.voiceUnavailable)
                     VoiceErrorType.NO_MATCH -> latestOnFeedback(latestStrings.voiceNoMatch)
+                    VoiceErrorType.MODEL_OUT_OF_MEMORY -> latestOnFeedback(
+                        if (latestStrings.isPersian) {
+                            "حافظه رم گوشی برای مدل بزرگ فارسی کافی نیست. لطفاً مدل «فارسی هوشمند موبایل» را انتخاب کنید."
+                        } else {
+                            "Not enough RAM for the large Persian model. Please switch to Persian Mobile Smart."
+                        }
+                    )
+                    VoiceErrorType.MODEL_LOAD_FAILED -> latestOnFeedback(
+                        if (latestStrings.isPersian) {
+                            "بارگذاری مدل صوتی ناموفق بود؛ مدل را حذف و دوباره دانلود کنید."
+                        } else {
+                            "Failed to load the voice model. Please remove and re-download it."
+                        }
+                    )
                     VoiceErrorType.GENERIC -> latestOnFeedback(latestStrings.voiceGenericError)
                 }
             }
@@ -458,8 +472,9 @@ fun ConversationScreen(
 
     val voiceState by voiceController.state.collectAsStateWithLifecycle()
 
-    LaunchedEffect(preferences) {
-        voiceController.updatePreferences(preferences)
+    LaunchedEffect(preferences, strings.isPersian) {
+        val appLocale = if (strings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH
+        voiceController.updatePreferences(preferences, appLocale)
     }
 
     DisposableEffect(voiceController) {
@@ -1302,8 +1317,17 @@ fun ConversationScreen(
                 },
                 onToggleVoiceLocale = { voiceController.toggleVoiceLocale() },
                 onVoiceHoldStart = {
-                    ttsController.stop()
-                    voiceController.startListening()
+                    val grantedNow = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    hasMicPermission = grantedNow
+                    if (!grantedNow) {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        ttsController.stop()
+                        voiceController.startListening()
+                    }
                 },
                 onVoiceCancelZoneChange = { isVoiceCancelZone = it },
                 onVoiceHoldRelease = { voiceController.stopListening() },
@@ -1312,8 +1336,17 @@ fun ConversationScreen(
                     onFeedback(strings.voiceCancelled)
                 },
                 onVoiceShortTap = {
+                    val wasLoading = voiceState.isLoadingModel
                     voiceController.cancelListening()
-                    onFeedback(strings.voiceHoldToSpeakHint)
+                    onFeedback(
+                        if (wasLoading && strings.isPersian) {
+                            "مدل بزرگ صوتی چند لحظه زمان برای بارگذاری نیاز دارد؛ دکمه میکروفون را نگه دارید."
+                        } else if (wasLoading) {
+                            "Hold the mic button while the voice model loads."
+                        } else {
+                            strings.voiceHoldToSpeakHint
+                        }
+                    )
                 },
                 onScheduleClick = {
                     if (messageInput.isNotBlank()) {
@@ -2501,7 +2534,7 @@ private fun MessageComposerBar(
                     }
 
                     HoldToTalkMicButton(
-                        isListening = voiceState.isListening,
+                        isListening = voiceState.isListening || voiceState.isLoadingModel,
                         isCancelZone = isVoiceCancelZone,
                         hasMicPermission = hasMicPermission,
                         onRequestPermission = onRequestMicPermission,

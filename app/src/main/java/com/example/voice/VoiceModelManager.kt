@@ -3,12 +3,15 @@ package com.example.voice
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.example.download.DownloadModelKind
+import com.example.download.ModelDownloadForegroundService
 import com.example.util.VoiceLocale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,6 +26,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
@@ -198,11 +202,24 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                         percent = initialPct
                     )
                 )
+                ModelDownloadForegroundService.reportProgress(
+                    context = appContext,
+                    kind = DownloadModelKind.VOICE_STT,
+                    modelId = spec.id,
+                    displayName = spec.nameFa,
+                    bytesRead = existingBytes,
+                    totalBytes = initialExpected,
+                    percent = initialPct,
+                    isExtracting = false,
+                    forceStart = true
+                )
 
                 var downloadedComplete = false
                 var resumeOffset = existingBytes
+                var transientRetries = 0
+                var lastIoError: IOException? = null
 
-                for (attempt in 0..1) {
+                for (attempt in 0..3) {
                     if (!isActive || pausedIds.contains(spec.id)) {
                         throw CancellationException("Download paused or cancelled")
                     }
@@ -217,92 +234,123 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                     val call = httpClient.newCall(reqBuilder.build())
                     activeCalls[spec.id] = call
 
-                    val response = call.execute()
                     var retryFromZero = false
-                    response.use { resp ->
-                        if (resp.code == 416 && resumeOffset > 0L) {
-                            // Server reports offset past end — either already complete or stale part file
-                            val totalFromRange = parseTotalBytesFromContentRange(resp.header("Content-Range"))
-                            if (totalFromRange != null && resumeOffset == totalFromRange) {
-                                downloadedComplete = true
+                    var retryAfterIo = false
+                    try {
+                        val response = call.execute()
+                        response.use { resp ->
+                            if (resp.code == 416 && resumeOffset > 0L) {
+                                // Server reports offset past end — either already complete or stale part file
+                                val totalFromRange = parseTotalBytesFromContentRange(resp.header("Content-Range"))
+                                if (totalFromRange != null && resumeOffset == totalFromRange) {
+                                    downloadedComplete = true
+                                    return@use
+                                }
+                                partFile.delete()
+                                resumeOffset = 0L
+                                retryFromZero = true
                                 return@use
                             }
-                            partFile.delete()
-                            resumeOffset = 0L
-                            retryFromZero = true
-                            return@use
-                        }
 
-                        if (!resp.isSuccessful) {
-                            updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
-                            return@launch
-                        }
-
-                        val body = resp.body ?: run {
-                            updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
-                            return@launch
-                        }
-
-                        val isPartial = resp.code == 206 && resumeOffset > 0L
-                        if (!isPartial && resumeOffset > 0L) {
-                            // Server ignored Range header; restart cleanly from 0
-                            resumeOffset = 0L
-                            if (partFile.exists()) partFile.delete()
-                        }
-
-                        val contentLength = body.contentLength()
-                        val totalFromRange = parseTotalBytesFromContentRange(resp.header("Content-Range"))
-                        val expectedBytes = when {
-                            totalFromRange != null && totalFromRange > 0L -> totalFromRange
-                            isPartial && contentLength > 0L -> resumeOffset + contentLength
-                            contentLength > 0L -> contentLength
-                            else -> (spec.sizeMb * 1024L * 1024L).coerceAtLeast(resumeOffset + 1L)
-                        }
-                        expectedTotalBytesById[spec.id] = expectedBytes
-
-                        var downloaded = resumeOffset
-                        var lastEmitMs = 0L
-                        val buffer = ByteArray(16 * 1024)
-
-                        body.byteStream().use { input ->
-                            FileOutputStream(partFile, isPartial).use { output ->
-                                while (true) {
-                                    if (!isActive || pausedIds.contains(spec.id)) {
-                                        output.flush()
-                                        throw CancellationException("Download paused or cancelled")
-                                    }
-                                    val read = input.read(buffer)
-                                    if (read == -1) break
-                                    output.write(buffer, 0, read)
-                                    downloaded += read
-
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastEmitMs >= 120L) {
-                                        lastEmitMs = now
-                                        val pct = ((downloaded * 100L) / expectedBytes.coerceAtLeast(1L))
-                                            .toInt()
-                                            .coerceIn(0, 99)
-                                        updateState(
-                                            spec.id,
-                                            ModelInstallState.Downloading(
-                                                bytesRead = downloaded,
-                                                totalBytes = expectedBytes,
-                                                percent = pct
-                                            )
-                                        )
-                                    }
-                                }
-                                output.flush()
+                            if (!resp.isSuccessful) {
+                                updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
+                                return@launch
                             }
+
+                            val body = resp.body ?: run {
+                                updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
+                                return@launch
+                            }
+
+                            val isPartial = resp.code == 206 && resumeOffset > 0L
+                            if (!isPartial && resumeOffset > 0L) {
+                                // Server ignored Range header; restart cleanly from 0
+                                resumeOffset = 0L
+                                if (partFile.exists()) partFile.delete()
+                            }
+
+                            val contentLength = body.contentLength()
+                            val totalFromRange = parseTotalBytesFromContentRange(resp.header("Content-Range"))
+                            val expectedBytes = when {
+                                totalFromRange != null && totalFromRange > 0L -> totalFromRange
+                                isPartial && contentLength > 0L -> resumeOffset + contentLength
+                                contentLength > 0L -> contentLength
+                                else -> (spec.sizeMb * 1024L * 1024L).coerceAtLeast(resumeOffset + 1L)
+                            }
+                            expectedTotalBytesById[spec.id] = expectedBytes
+
+                            var downloaded = resumeOffset
+                            var lastEmitMs = 0L
+                            val buffer = ByteArray(16 * 1024)
+
+                            body.byteStream().use { input ->
+                                FileOutputStream(partFile, isPartial).use { output ->
+                                    while (true) {
+                                        if (!isActive || pausedIds.contains(spec.id)) {
+                                            output.flush()
+                                            throw CancellationException("Download paused or cancelled")
+                                        }
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        output.write(buffer, 0, read)
+                                        downloaded += read
+
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastEmitMs >= 150L) {
+                                            lastEmitMs = now
+                                            val safeTotal = maxOf(expectedBytes, downloaded, 1L)
+                                            val pct = ((downloaded * 100L) / safeTotal)
+                                                .toInt()
+                                                .coerceIn(0, 99)
+                                            updateState(
+                                                spec.id,
+                                                ModelInstallState.Downloading(
+                                                    bytesRead = downloaded,
+                                                    totalBytes = safeTotal,
+                                                    percent = pct
+                                                )
+                                            )
+                                            ModelDownloadForegroundService.reportProgress(
+                                                context = appContext,
+                                                kind = DownloadModelKind.VOICE_STT,
+                                                modelId = spec.id,
+                                                displayName = spec.nameFa,
+                                                bytesRead = downloaded,
+                                                totalBytes = safeTotal,
+                                                percent = pct,
+                                                isExtracting = false
+                                            )
+                                        }
+                                    }
+                                    output.flush()
+                                }
+                            }
+                            downloadedComplete = true
                         }
-                        downloadedComplete = true
+                    } catch (io: IOException) {
+                        if (!isActive || pausedIds.contains(spec.id)) {
+                            throw CancellationException("Download paused or cancelled")
+                        }
+                        if (io.message?.contains("ENOSPC", ignoreCase = true) == true) {
+                            throw io
+                        }
+                        lastIoError = io
+                        if (transientRetries < 2 && isNetworkAvailable()) {
+                            transientRetries++
+                            resumeOffset = if (partFile.isFile) partFile.length() else 0L
+                            retryAfterIo = true
+                            delay(1_200L * transientRetries)
+                        } else {
+                            throw io
+                        }
                     }
 
                     if (downloadedComplete) break
-                    if (!retryFromZero) break
+                    if (!retryFromZero && !retryAfterIo) break
                 }
 
                 if (!downloadedComplete) {
+                    if (lastIoError != null) throw lastIoError
                     updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
                     return@launch
                 }
@@ -313,6 +361,17 @@ class VoiceModelManager private constructor(private val appContext: Context) {
 
                 // Extract downloaded zip safely
                 updateState(spec.id, ModelInstallState.Extracting(percent = 0))
+                ModelDownloadForegroundService.reportProgress(
+                    context = appContext,
+                    kind = DownloadModelKind.VOICE_STT,
+                    modelId = spec.id,
+                    displayName = spec.nameFa,
+                    bytesRead = partFile.length(),
+                    totalBytes = partFile.length().coerceAtLeast(1L),
+                    percent = 0,
+                    isExtracting = true,
+                    forceStart = true
+                )
                 if (targetDir.exists()) targetDir.deleteRecursively()
                 targetDir.mkdirs()
 
@@ -321,6 +380,16 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                     destDir = targetDir,
                     onProgress = { pct ->
                         updateState(spec.id, ModelInstallState.Extracting(percent = pct))
+                        ModelDownloadForegroundService.reportProgress(
+                            context = appContext,
+                            kind = DownloadModelKind.VOICE_STT,
+                            modelId = spec.id,
+                            displayName = spec.nameFa,
+                            bytesRead = 0L,
+                            totalBytes = 0L,
+                            percent = pct,
+                            isExtracting = true
+                        )
                     },
                     checkActive = { isActive && !pausedIds.contains(spec.id) }
                 )
@@ -407,6 +476,11 @@ class VoiceModelManager private constructor(private val appContext: Context) {
             } finally {
                 activeCalls.remove(spec.id)
                 activeJobs.remove(spec.id)
+                ModelDownloadForegroundService.reportFinished(
+                    context = appContext,
+                    kind = DownloadModelKind.VOICE_STT,
+                    modelId = spec.id
+                )
             }
         }
 
@@ -432,6 +506,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                 percent = pct
             )
         )
+        ModelDownloadForegroundService.reportFinished(appContext, DownloadModelKind.VOICE_STT, modelId)
     }
 
     fun cancelDownload(modelId: String) {
@@ -444,6 +519,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
             File(modelsRootDir, modelId).deleteRecursively()
             updateState(modelId, ModelInstallState.NotInstalled)
         }
+        ModelDownloadForegroundService.reportFinished(appContext, DownloadModelKind.VOICE_STT, modelId)
     }
 
     fun deleteModel(modelId: String) {
@@ -470,68 +546,102 @@ class VoiceModelManager private constructor(private val appContext: Context) {
     ) {
         val canonicalDestRoot = destDir.canonicalPath + File.separator
         val totalZipBytes = zipFile.length().coerceAtLeast(1L)
-        var consumedCompressedBytes = 0L
         var lastEmitMs = 0L
         val buffer = ByteArray(16 * 1024)
 
-        ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!checkActive()) throw CancellationException("Extraction cancelled")
+        val countingInput = CountingInputStream(BufferedInputStream(FileInputStream(zipFile)))
+        countingInput.use { rawIn ->
+            ZipInputStream(rawIn).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!checkActive()) throw CancellationException("Extraction cancelled")
 
-                val outFile = File(destDir, entry.name)
-                val canonicalOut = outFile.canonicalPath
-                if (!canonicalOut.startsWith(canonicalDestRoot) && canonicalOut != destDir.canonicalPath) {
-                    throw SecurityException("Blocked unsafe zip path traversal entry: ${entry.name}")
-                }
+                    val outFile = File(destDir, entry.name)
+                    val canonicalOut = outFile.canonicalPath
+                    if (!canonicalOut.startsWith(canonicalDestRoot) && canonicalOut != destDir.canonicalPath) {
+                        throw SecurityException("Blocked unsafe zip path traversal entry: ${entry.name}")
+                    }
 
-                if (entry.isDirectory) {
-                    outFile.mkdirs()
-                } else {
-                    outFile.parentFile?.mkdirs()
-                    FileOutputStream(outFile).use { fos ->
-                        while (true) {
-                            if (!checkActive()) throw CancellationException("Extraction cancelled")
-                            val len = zis.read(buffer)
-                            if (len == -1) break
-                            fos.write(buffer, 0, len)
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                if (!checkActive()) throw CancellationException("Extraction cancelled")
+                                val len = zis.read(buffer)
+                                if (len == -1) break
+                                fos.write(buffer, 0, len)
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitMs >= 180L) {
+                                    lastEmitMs = now
+                                    val pct = ((rawIn.bytesRead * 100L) / totalZipBytes)
+                                        .toInt()
+                                        .coerceIn(0, 99)
+                                    onProgress(pct)
+                                }
+                            }
                         }
                     }
-                }
 
-                if (entry.compressedSize > 0L) {
-                    consumedCompressedBytes += entry.compressedSize
-                    val now = System.currentTimeMillis()
-                    if (now - lastEmitMs >= 150L) {
-                        lastEmitMs = now
-                        val pct = ((consumedCompressedBytes * 100L) / totalZipBytes)
-                            .toInt()
-                            .coerceIn(0, 99)
-                        onProgress(pct)
-                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
             }
         }
         onProgress(100)
     }
 
-    private fun findNestedVoskModelDir(root: File): File? {
+    private fun findNestedVoskModelDir(root: File, depth: Int = 0): File? {
         if (looksLikeVoskModelDir(root)) return root
+        if (depth >= 3) return null
         val children = root.listFiles()?.filter { it.isDirectory } ?: return null
         for (child in children) {
-            if (looksLikeVoskModelDir(child)) return child
+            findNestedVoskModelDir(child, depth + 1)?.let { return it }
         }
         return null
     }
 
     private fun looksLikeVoskModelDir(dir: File): Boolean {
-        val hasConf = File(dir, "conf").isDirectory
-        val hasAm = File(dir, "am").isDirectory
-        val hasGraph = File(dir, "graph").isDirectory
+        val confDir = File(dir, "conf")
+        val amDir = File(dir, "am")
+        val graphDir = File(dir, "graph")
+        val hasConf = confDir.isDirectory && (
+            File(confDir, "model.conf").isFile ||
+                File(confDir, "mfcc.conf").isFile ||
+                (confDir.listFiles()?.isNotEmpty() == true)
+            )
+        val hasAm = amDir.isDirectory && File(amDir, "final.mdl").isFile
+        val hasGraph = graphDir.isDirectory && (
+            File(graphDir, "HCLr.fst").isFile ||
+                File(graphDir, "HCLG.fst").isFile ||
+                File(graphDir, "Gr.fst").isFile ||
+                (graphDir.listFiles()?.isNotEmpty() == true)
+            )
         val hasFinalMdl = File(dir, "final.mdl").isFile
         return (hasConf && hasAm) || (hasConf && hasGraph) || hasFinalMdl
+    }
+
+    private class CountingInputStream(private val delegate: InputStream) : InputStream() {
+        @Volatile
+        var bytesRead: Long = 0L
+            private set
+
+        override fun read(): Int {
+            val b = delegate.read()
+            if (b != -1) bytesRead++
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = delegate.read(b, off, len)
+            if (n > 0) bytesRead += n
+            return n
+        }
+
+        override fun close() {
+            delegate.close()
+        }
     }
 
     private fun calculateDirectorySize(file: File): Long {

@@ -958,13 +958,23 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             val resolvedAddress = targetAddress.ifBlank {
                 loadedMessages.firstOrNull { it.address.isNotBlank() }?.address.orEmpty()
             }
-            if (resolvedThreadId > 0L && _activeConversationKey.value?.threadId != resolvedThreadId &&
-                _activeConversationKey.value?.address == targetAddress
+            val currentKey = _activeConversationKey.value
+            if (currentKey != null &&
+                PhoneNumberUtilsExt.matchKey(currentKey.address) == PhoneNumberUtilsExt.matchKey(targetAddress)
             ) {
-                _activeConversationKey.value = _activeConversationKey.value?.copy(
-                    threadId = resolvedThreadId,
-                    address = resolvedAddress.ifBlank { targetAddress }
-                )
+                val contactName = matchedContact?.name
+                    ?: contacts.value.firstOrNull {
+                        PhoneNumberUtilsExt.matchKey(it.phoneNumber) == matchKey
+                    }?.name
+                if (resolvedThreadId > 0L && currentKey.threadId != resolvedThreadId ||
+                    (currentKey.displayName == currentKey.address && !contactName.isNullOrBlank())
+                ) {
+                    _activeConversationKey.value = currentKey.copy(
+                        threadId = if (resolvedThreadId > 0L) resolvedThreadId else currentKey.threadId,
+                        address = resolvedAddress.ifBlank { currentKey.address },
+                        displayName = contactName?.takeIf { it.isNotBlank() } ?: currentKey.displayName
+                    )
+                }
             }
             val unreadIds = computeUnreadMessageIds(loadedMessages, existing?.unreadCount ?: 0)
             _sessionUnreadIds.value = unreadIds
@@ -1147,7 +1157,25 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         }
         val threadId = matched?.threadId ?: key.threadId
         val addr = matched?.address ?: key.address
-        _activeMessages.value = repository.getMessagesForThread(threadId, addr)
+        val loaded = repository.getMessagesForThread(threadId, addr)
+        if (_activeConversationKey.value?.address != key.address &&
+            _activeConversationKey.value?.threadId != key.threadId
+        ) {
+            return
+        }
+        val resolvedThreadId = threadId.takeIf { it > 0L }
+            ?: loaded.firstOrNull { it.threadId > 0L }?.threadId
+            ?: -1L
+        val resolvedAddr = addr.ifBlank {
+            loaded.firstOrNull { it.address.isNotBlank() }?.address.orEmpty()
+        }
+        if (resolvedThreadId > 0L && key.threadId != resolvedThreadId) {
+            _activeConversationKey.value = key.copy(
+                threadId = resolvedThreadId,
+                address = resolvedAddr.ifBlank { key.address }
+            )
+        }
+        _activeMessages.value = loaded
     }
 
     fun sendSms(

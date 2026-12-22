@@ -66,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +86,7 @@ import com.example.tts.TtsModelCatalog
 import com.example.tts.TtsModelSpec
 import com.example.tts.TtsVoiceGender
 import com.example.util.LocalAppStrings
+import com.example.util.ModelFormatUtils
 import com.example.util.OfflineVoiceInputController
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.SmsTtsController
@@ -92,7 +94,6 @@ import com.example.util.TtsPlaybackSource
 import com.example.util.VoiceLocale
 import com.example.voice.ModelDownloadError
 import com.example.voice.ModelInstallState
-import java.util.Locale
 import kotlin.math.abs
 
 private enum class TtsModelFilterTab { ALL, PERSIAN, ENGLISH }
@@ -121,7 +122,7 @@ fun TtsSettingsSection(
     val strings = LocalAppStrings.current
     val context = LocalContext.current
 
-    var selectedFilter by remember { mutableStateOf(TtsModelFilterTab.PERSIAN) }
+    var selectedFilter by rememberSaveable { mutableStateOf(TtsModelFilterTab.PERSIAN) }
     var modelPendingDelete by remember { mutableStateOf<TtsModelSpec?>(null) }
     var missingSystemLocale by remember { mutableStateOf<VoiceLocale?>(null) }
     var missingNeuralLocale by remember { mutableStateOf<VoiceLocale?>(null) }
@@ -145,11 +146,19 @@ fun TtsSettingsSection(
         onDispose { previewTts.destroy() }
     }
 
-    val filteredModels = remember(selectedFilter) {
+    val genderFilteredPool = remember(preferences.ttsVoiceGender) {
+        when (preferences.ttsVoiceGender) {
+            TtsVoiceGenderPreference.AUTO -> TtsModelCatalog.models
+            TtsVoiceGenderPreference.FEMALE -> TtsModelCatalog.models.filter { it.gender == TtsVoiceGender.FEMALE }
+            TtsVoiceGenderPreference.MALE -> TtsModelCatalog.models.filter { it.gender == TtsVoiceGender.MALE }
+        }
+    }
+
+    val filteredModels = remember(selectedFilter, genderFilteredPool) {
         when (selectedFilter) {
-            TtsModelFilterTab.ALL -> TtsModelCatalog.models
-            TtsModelFilterTab.PERSIAN -> TtsModelCatalog.modelsForLocale(VoiceLocale.PERSIAN)
-            TtsModelFilterTab.ENGLISH -> TtsModelCatalog.modelsForLocale(VoiceLocale.ENGLISH)
+            TtsModelFilterTab.ALL -> genderFilteredPool
+            TtsModelFilterTab.PERSIAN -> genderFilteredPool.filter { it.locale == VoiceLocale.PERSIAN }
+            TtsModelFilterTab.ENGLISH -> genderFilteredPool.filter { it.locale == VoiceLocale.ENGLISH }
         }
     }
 
@@ -204,7 +213,7 @@ fun TtsSettingsSection(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = formatTtsStorageMb(ttsModelsStorageBytes, strings.isPersian),
+                            text = ModelFormatUtils.formatBytes(ttsModelsStorageBytes, strings.isPersian),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -681,7 +690,7 @@ fun TtsSettingsSection(
                         )
                         IconButton(
                             onClick = { previewTts.clearError() },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
@@ -751,15 +760,15 @@ fun TtsSettingsSection(
                 )
 
                 val faCount = PhoneNumberUtilsExt.localizeDigits(
-                    TtsModelCatalog.modelsForLocale(VoiceLocale.PERSIAN).size.toString(),
+                    genderFilteredPool.count { it.locale == VoiceLocale.PERSIAN }.toString(),
                     strings.isPersian
                 )
                 val enCount = PhoneNumberUtilsExt.localizeDigits(
-                    TtsModelCatalog.modelsForLocale(VoiceLocale.ENGLISH).size.toString(),
+                    genderFilteredPool.count { it.locale == VoiceLocale.ENGLISH }.toString(),
                     strings.isPersian
                 )
                 val allCount = PhoneNumberUtilsExt.localizeDigits(
-                    TtsModelCatalog.models.size.toString(),
+                    genderFilteredPool.size.toString(),
                     strings.isPersian
                 )
 
@@ -805,6 +814,38 @@ fun TtsSettingsSection(
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1
                     )
+                }
+
+                if (filteredModels.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = if (strings.isPersian) {
+                                    "مدل صوتی برای این ترکیب زبان و جنسیت موجود نیست."
+                                } else {
+                                    "No voice model matches this language and gender filter."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = { onVoiceGenderChange(TtsVoiceGenderPreference.AUTO) },
+                                modifier = Modifier.testTag("tts_reset_gender_filter_button")
+                            ) {
+                                Text(
+                                    text = if (strings.isPersian) "نمایش همه صداها" else "Show all voices"
+                                )
+                            }
+                        }
+                    }
                 }
 
                 filteredModels.forEach { spec ->
@@ -1103,7 +1144,7 @@ private fun TtsVoiceModelCard(
     val styleLabel = if (strings.isPersian) spec.styleLabelFa else spec.styleLabelEn
     val qualityLabel = if (strings.isPersian) spec.qualityLabelFa else spec.qualityLabelEn
     val langBadge = if (spec.locale == VoiceLocale.PERSIAN) strings.voiceLangFa else "English"
-    val sizeText = PhoneNumberUtilsExt.localizeDigits("${spec.sizeMb} MB", strings.isPersian)
+    val sizeText = ModelFormatUtils.formatModelSizeMb(spec.sizeMb, strings.isPersian)
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -1224,9 +1265,12 @@ private fun TtsVoiceModelCard(
                 }
 
                 is ModelInstallState.Downloading -> {
-                    val readMb = formatTtsStorageMb(installState.bytesRead, strings.isPersian)
-                    val totalMb = formatTtsStorageMb(installState.totalBytes, strings.isPersian)
-                    val pctText = PhoneNumberUtilsExt.localizeDigits("${installState.percent}%", strings.isPersian)
+                    val progressText = ModelFormatUtils.formatDownloadProgress(
+                        bytesRead = installState.bytesRead,
+                        totalBytes = installState.totalBytes,
+                        percent = installState.percent,
+                        isPersian = strings.isPersian
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1234,7 +1278,7 @@ private fun TtsVoiceModelCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "$readMb / $totalMb ($pctText)",
+                                text = progressText,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold,
@@ -1283,12 +1327,15 @@ private fun TtsVoiceModelCard(
                 }
 
                 is ModelInstallState.Paused -> {
-                    val readMb = formatTtsStorageMb(installState.bytesRead, strings.isPersian)
-                    val totalMb = formatTtsStorageMb(installState.totalBytes, strings.isPersian)
-                    val pctText = PhoneNumberUtilsExt.localizeDigits("${installState.percent}%", strings.isPersian)
+                    val progressText = ModelFormatUtils.formatDownloadProgress(
+                        bytesRead = installState.bytesRead,
+                        totalBytes = installState.totalBytes,
+                        percent = installState.percent,
+                        isPersian = strings.isPersian
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "${strings.downloadPausedLabel} • $readMb / $totalMb ($pctText)",
+                            text = "${strings.downloadPausedLabel} • $progressText",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.secondary,
                             fontWeight = FontWeight.SemiBold
@@ -1437,7 +1484,7 @@ private fun TtsVoiceModelCard(
                         IconButton(
                             onClick = onShare,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("share_tts_model_${spec.id}")
                         ) {
                             Icon(
@@ -1450,7 +1497,7 @@ private fun TtsVoiceModelCard(
                         IconButton(
                             onClick = onDeleteRequest,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("delete_tts_model_${spec.id}")
                         ) {
                             Icon(
@@ -1552,15 +1599,4 @@ private fun TtsSpecPill(
 private fun formatPitchTag(pitch: Float, isPersian: Boolean): String {
     val pct = kotlin.math.round(pitch * 100f).toInt()
     return PhoneNumberUtilsExt.localizeDigits("$pct%", isPersian)
-}
-
-private fun formatTtsStorageMb(bytes: Long, isPersian: Boolean): String {
-    val mb = bytes / (1024.0 * 1024.0)
-    val raw = when {
-        mb >= 1024.0 -> String.format(Locale.US, "%.1f GB", mb / 1024.0)
-        mb >= 10.0 -> String.format(Locale.US, "%.0f MB", mb)
-        mb >= 0.1 -> String.format(Locale.US, "%.1f MB", mb)
-        else -> "0 MB"
-    }
-    return PhoneNumberUtilsExt.localizeDigits(raw, isPersian)
 }
