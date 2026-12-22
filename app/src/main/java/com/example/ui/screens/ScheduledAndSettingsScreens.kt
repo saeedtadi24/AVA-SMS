@@ -82,8 +82,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
 import com.example.model.ScheduledSmsItem
@@ -492,14 +494,19 @@ fun SettingsScreen(
             }
         }
     ) { innerPadding ->
-        Crossfade(
-            targetState = selectedTab,
-            animationSpec = tween(durationMillis = 180),
-            label = "settings_tab_crossfade",
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-        ) { tab ->
+        ) {
+            Crossfade(
+                targetState = selectedTab,
+                animationSpec = tween(durationMillis = 180),
+                label = "settings_tab_crossfade",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { tab ->
             when (tab) {
                 SettingsTab.GENERAL -> {
                     Column(
@@ -844,6 +851,25 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
+
+            val versionLabel = remember(strings.isPersian) {
+                if (strings.isPersian) {
+                    "آوا پیامک • نسخه ${PhoneNumberUtilsExt.localizeDigits(BuildConfig.VERSION_NAME, true)} (ساخت ${PhoneNumberUtilsExt.localizeDigits(BuildConfig.VERSION_CODE.toString(), true)})"
+                } else {
+                    "AVA SMS • v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
+                }
+            }
+            Text(
+                text = versionLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag("settings_app_version_footer")
+            )
         }
     }
 }

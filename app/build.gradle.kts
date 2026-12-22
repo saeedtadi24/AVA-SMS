@@ -12,12 +12,28 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
+  val envVersionCode = providers.environmentVariable("APP_VERSION_CODE").orNull
+    ?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+  val resolvedVersionCode: Int = envVersionCode ?: runCatching {
+    if (rootDir.resolve(".git").exists()) {
+      providers.exec {
+        commandLine("git", "rev-list", "--count", "HEAD")
+        isIgnoreExitValue = true
+      }.standardOutput.asText.orNull?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+    } else {
+      null
+    }
+  }.getOrNull() ?: 1
+  val resolvedVersionName: String = providers.environmentVariable("APP_VERSION_NAME").orNull
+    ?.trim()?.takeIf { it.isNotEmpty() }
+    ?: "1.0.$resolvedVersionCode"
+
   defaultConfig {
     applicationId = "com.aistudio.avasms.krtqmx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

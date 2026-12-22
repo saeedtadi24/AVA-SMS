@@ -42,6 +42,18 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Compute app version from commit count
+        id: version
+        shell: bash
+        run: |
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          VERSION_NAME="1.0.${COMMIT_COUNT}"
+          echo "code=${COMMIT_COUNT}" >> "$GITHUB_OUTPUT"
+          echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Computed app version: ${VERSION_NAME} (versionCode=${COMMIT_COUNT})"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -113,6 +125,8 @@ jobs:
           KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.code }}
+          APP_VERSION_NAME: ${{ steps.version.outputs.name }}
         run: |
           gradle assembleRelease --no-daemon --stacktrace
           mkdir -p release-output
@@ -123,12 +137,17 @@ jobs:
         shell: bash
         run: rm -f "$RUNNER_TEMP/my-upload-key.jks"
 
-      - name: Generate version.json with SHA-256
+      - name: Generate version.json with SHA-256 (for cPanel FTPS)
         id: release_meta
-        if: steps.check_secrets.outputs.has_release_secrets == 'true'
+        if: >-
+          steps.check_secrets.outputs.has_release_secrets == 'true' &&
+          steps.check_secrets.outputs.has_ftp_secrets == 'true' &&
+          github.event_name != 'pull_request'
         shell: bash
         env:
           UPDATE_BASE_URL: ${{ secrets.UPDATE_BASE_URL }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.code }}
+          APP_VERSION_NAME: ${{ steps.version.outputs.name }}
           INPUT_CHANGELOG: ${{ inputs.changelog }}
           INPUT_FORCE_UPDATE: ${{ inputs.force_update }}
           INPUT_MIN_SUPPORTED: ${{ inputs.min_supported_version_code }}
@@ -146,15 +165,15 @@ jobs:
           gradle_text = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
 
           app_id_match = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle_text)
-          vc_match = re.search(r'versionCode\s*=\s*(\d+)', gradle_text)
-          vn_match = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_text)
+          vc_raw = os.environ.get("APP_VERSION_CODE", "").strip()
+          vn_raw = os.environ.get("APP_VERSION_NAME", "").strip()
 
-          if not app_id_match or not vc_match or not vn_match:
-              raise SystemExit("Failed to parse applicationId, versionCode, or versionName from app/build.gradle.kts")
+          if not app_id_match or not vc_raw.isdigit() or not vn_raw:
+              raise SystemExit("Failed to read applicationId, APP_VERSION_CODE, or APP_VERSION_NAME")
 
           app_id = app_id_match.group(1)
-          version_code = int(vc_match.group(1))
-          version_name = vn_match.group(1)
+          version_code = int(vc_raw)
+          version_name = vn_raw
           safe_vn = re.sub(r'[^0-9A-Za-z._-]', '_', version_name)
           versioned_apk_name = f"AVA-SMS-v{safe_vn}-b{version_code}.apk"
 
@@ -225,16 +244,12 @@ jobs:
                   out.write(f"size_bytes={size_bytes}\n")
           PY
 
-      - name: Upload signed Release APK & version.json artifact
+      - name: Upload signed Release APK artifact
         if: steps.check_secrets.outputs.has_release_secrets == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: AVA-SMS-release-bundle
-          path: |
-            release-output/AVA-SMS-release.apk
-            release-output/${{ steps.release_meta.outputs.apk_file_name }}
-            release-output/AVA-SMS-release.apk.sha256
-            release-output/version.json
+          name: AVA-SMS-release-apk
+          path: release-output/AVA-SMS-release.apk
           retention-days: 30
 
       - name: Upload APK and version.json to cPanel via FTPS
@@ -319,25 +334,26 @@ jobs:
         if: steps.check_secrets.outputs.has_release_secrets == 'true'
         shell: bash
         env:
-          VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
-          VERSION_CODE: ${{ steps.release_meta.outputs.version_code }}
-          APK_FILE_NAME: ${{ steps.release_meta.outputs.apk_file_name }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
           SHA256: ${{ steps.release_meta.outputs.sha256 }}
-          SIZE_BYTES: ${{ steps.release_meta.outputs.size_bytes }}
           HAS_FTP: ${{ steps.check_secrets.outputs.has_ftp_secrets }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
+          SIZE_BYTES=$(wc -c < release-output/AVA-SMS-release.apk | tr -d ' ')
           {
-            echo "### Release APK & Update Manifest Ready"
+            echo "### Release APK Ready"
             echo "- **Version:** \`${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`)"
-            echo "- **APK File:** \`${APK_FILE_NAME}\` (${SIZE_BYTES} bytes)"
-            echo "- **SHA-256:** \`${SHA256}\`"
+            echo "- **Artifact:** \`AVA-SMS-release.apk\` (${SIZE_BYTES} bytes)"
+            if [ -n "$SHA256" ]; then
+              echo "- **SHA-256:** \`${SHA256}\`"
+            fi
             if [ "$EVENT_NAME" = "pull_request" ]; then
               echo "- **cPanel FTPS:** Skipped on pull request"
             elif [ "$HAS_FTP" = "true" ]; then
               echo "- **cPanel FTPS:** Uploaded APK + \`version.json\` successfully"
             else
-              echo "- **cPanel FTPS:** Not configured yet — add \`FTP_SERVER\`, \`FTP_USERNAME\`, \`FTP_PASSWORD\` (and optional \`FTP_REMOTE_DIR\`, \`UPDATE_BASE_URL\`) in **Settings → Secrets and variables → Actions**."
+              echo "- **cPanel FTPS:** Not configured (optional)"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -345,9 +361,5 @@ jobs:
         if: steps.check_secrets.outputs.has_release_secrets == 'true' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          files: |
-            release-output/AVA-SMS-release.apk
-            release-output/${{ steps.release_meta.outputs.apk_file_name }}
-            release-output/AVA-SMS-release.apk.sha256
-            release-output/version.json
+          files: release-output/AVA-SMS-release.apk
           generate_release_notes: true
