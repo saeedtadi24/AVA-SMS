@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
@@ -78,6 +80,7 @@ import com.example.ui.screens.NewMessageScreen
 import com.example.ui.screens.ScheduledScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SettingsTab
+import com.example.ui.sos.SosScreen
 import com.example.ui.viewmodel.AvaSmsViewModel
 import com.example.util.LocalAppStrings
 import com.example.util.OfflineBackupExporter
@@ -92,6 +95,7 @@ enum class MainDestination {
     INBOX,
     SCHEDULED,
     ARCHIVED,
+    SOS,
     SETTINGS
 }
 
@@ -456,6 +460,10 @@ fun AvaSmsApp(
                                 onSendNow = { viewModel.sendScheduledNow(it, strings.statusFailed) },
                                 onCancel = viewModel::cancelScheduledSms
                             )
+                            currentDestination == MainDestination.SOS -> SosScreen(
+                                deviceContacts = remember(contacts) { contacts.map { it.name to it.phoneNumber } },
+                                onFeedback = viewModel::emitFeedback
+                            )
                             currentDestination == MainDestination.SETTINGS -> SettingsScreen(
                                 preferences = preferences,
                                 activeSims = activeSims,
@@ -708,6 +716,10 @@ fun AvaSmsApp(
                             activeSims = activeSims,
                             onThreadClick = { viewModel.openConversation(it) },
                             onUnarchive = unarchiveThreadWithBanner
+                        )
+                        currentDestination == MainDestination.SOS -> SosScreen(
+                            deviceContacts = remember(contacts) { contacts.map { it.name to it.phoneNumber } },
+                            onFeedback = viewModel::emitFeedback
                         )
                         currentDestination == MainDestination.SETTINGS -> SettingsScreen(
                             preferences = preferences,
@@ -1081,6 +1093,7 @@ private fun DestinationIcon(
         MainDestination.INBOX -> if (selected) Icons.Filled.Inbox else Icons.Outlined.Inbox
         MainDestination.SCHEDULED -> if (selected) Icons.Filled.Schedule else Icons.Outlined.Schedule
         MainDestination.ARCHIVED -> if (selected) Icons.Filled.Archive else Icons.Outlined.Archive
+        MainDestination.SOS -> if (selected) Icons.Filled.HealthAndSafety else Icons.Outlined.HealthAndSafety
         MainDestination.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
     }
     val badgeCount = when (destination) {
@@ -1111,5 +1124,6 @@ private fun destinationLabel(dest: MainDestination, strings: com.example.util.Ap
         MainDestination.INBOX -> strings.inbox
         MainDestination.SCHEDULED -> strings.scheduled
         MainDestination.ARCHIVED -> strings.archived
+        MainDestination.SOS -> if (strings.isPersian) "ایمنی" else "SOS"
         MainDestination.SETTINGS -> strings.settings
     }

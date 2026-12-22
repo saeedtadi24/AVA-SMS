@@ -5,4 +5,11 @@
     <string name="notification_channel_messages_desc">Notifications for new SMS messages</string>
     <string name="notification_channel_scheduled_name">Scheduled SMS</string>
     <string name="notification_channel_scheduled_desc">Status alerts for scheduled SMS delivery</string>
+    <string name="notification_channel_sos_name">Emergency Location (SOS)</string>
+    <string name="notification_channel_sos_desc">Alerts when acquiring and sending emergency location SMS</string>
+    <string name="sos_widget_label">AVA SOS Location</string>
+    <string name="sos_widget_description">Hold to send your exact GPS location and battery status to trusted family members</string>
+    <string name="sos_widget_button_title">SOS Location</string>
+    <string name="sos_widget_button_hint">Tap to hold 2s and send</string>
+    <string name="sos_widget_configure_desc">Configure emergency contacts</string>
 </resources>

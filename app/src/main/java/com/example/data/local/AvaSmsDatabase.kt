@@ -21,9 +21,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SmsTxMetadataEntity::class,
         MonthlyBudgetEntity::class,
         DebtRecordEntity::class,
-        CustomBankRuleEntity::class
+        CustomBankRuleEntity::class,
+        EmergencyContactEntity::class,
+        SosWidgetEntity::class,
+        SosHistoryEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AvaSmsDatabase : RoomDatabase() {
@@ -40,6 +43,9 @@ abstract class AvaSmsDatabase : RoomDatabase() {
     abstract fun monthlyBudgetDao(): MonthlyBudgetDao
     abstract fun debtRecordDao(): DebtRecordDao
     abstract fun customBankRuleDao(): CustomBankRuleDao
+    abstract fun emergencyContactDao(): EmergencyContactDao
+    abstract fun sosWidgetDao(): SosWidgetDao
+    abstract fun sosHistoryDao(): SosHistoryDao
 
     companion object {
         @Volatile
@@ -227,6 +233,54 @@ abstract class AvaSmsDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `emergency_contacts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `phoneNumber` TEXT NOT NULL,
+                        `matchKey` TEXT NOT NULL,
+                        `isPrimary` INTEGER NOT NULL DEFAULT 0,
+                        `includeInManualSos` INTEGER NOT NULL DEFAULT 1,
+                        `allowKeywordRequest` INTEGER NOT NULL DEFAULT 1,
+                        `sortOrder` INTEGER NOT NULL DEFAULT 0,
+                        `createdAtMillis` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sos_widgets` (
+                        `appWidgetId` INTEGER PRIMARY KEY NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `contactIdsCsv` TEXT NOT NULL DEFAULT '',
+                        `lastSentAtMillis` INTEGER NOT NULL DEFAULT 0,
+                        `lastSentStatus` TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sos_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `triggerSource` TEXT NOT NULL,
+                        `requesterAddress` TEXT NOT NULL DEFAULT '',
+                        `latitude` REAL DEFAULT NULL,
+                        `longitude` REAL DEFAULT NULL,
+                        `accuracyMeters` REAL DEFAULT NULL,
+                        `batteryPercent` INTEGER NOT NULL DEFAULT -1,
+                        `recipientCount` INTEGER NOT NULL DEFAULT 0,
+                        `status` TEXT NOT NULL,
+                        `note` TEXT NOT NULL DEFAULT '',
+                        `timestampMillis` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AvaSmsDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -234,7 +288,7 @@ abstract class AvaSmsDatabase : RoomDatabase() {
                     AvaSmsDatabase::class.java,
                     "ava_sms_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

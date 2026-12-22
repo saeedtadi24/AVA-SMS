@@ -24,6 +24,10 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission
         android:name="android.permission.BLUETOOTH"
@@ -186,6 +190,45 @@
             android:name=".download.ModelDownloadForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Foreground service for accurate SOS location acquisition & SMS dispatch (Android 8-16) -->
+        <service
+            android:name=".sos.SosLocationService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
+        <!-- Full-screen Hold-to-Send (2s) SOS activity launched from Home Screen Widget -->
+        <activity
+            android:name=".ui.sos.SosTriggerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.MyApplication" />
+
+        <!-- Home Screen Widget configuration / re-configuration activity -->
+        <activity
+            android:name=".ui.sos.SosWidgetConfigureActivity"
+            android:exported="true"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <!-- Home Screen SOS Location Widget -->
+        <receiver
+            android:name=".sos.SosAppWidgetProvider"
+            android:exported="true"
+            android:label="@string/sos_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sos_widget_info" />
+        </receiver>
 
         <!-- Internal broadcast receivers for SMS delivery status, notifications, and scheduled SMS -->
         <receiver

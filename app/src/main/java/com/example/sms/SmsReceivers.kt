@@ -138,6 +138,15 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         rules = categoryRules
                     )
 
+                    // 2b. Trusted emergency contact remote location request via secret SMS keyword
+                    runCatching {
+                        com.example.sos.SosKeywordReceiverHandler.handleIfKeywordMatch(
+                            context = context.applicationContext,
+                            sender = sender,
+                            body = fullBody
+                        )
+                    }
+
                     if (matchedRule?.autoMarkRead == true || isViewingThread) {
                         dataSource.markConversationAsRead(threadId, sender)
                     }
@@ -245,6 +254,14 @@ class SmsReceivedReceiver : BroadcastReceiver() {
                     val threadId = runCatching {
                         Telephony.Threads.getOrCreateThreadId(context, sender)
                     }.getOrDefault(-1L)
+
+                    runCatching {
+                        com.example.sos.SosKeywordReceiverHandler.handleIfKeywordMatch(
+                            context = context.applicationContext,
+                            sender = sender,
+                            body = fullBody
+                        )
+                    }
 
                     IncomingSmsEventBus.emitIncoming(
                         IncomingSmsLiveEvent(
