@@ -1,10 +1,15 @@
 package com.example.ui.sos
 
 import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,9 +30,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -76,6 +83,7 @@ import com.example.model.SosSettings
 import com.example.model.SosTriggerSource
 import com.example.sos.SosAppWidgetProvider
 import com.example.sos.SosCoordinator
+import com.example.sos.SosGpsController
 import com.example.sos.SosLocationService
 import com.example.sos.SosPermissionHelper
 import com.example.sos.SosPreferencesRepository
@@ -131,6 +139,19 @@ fun SosScreen(
     val bgPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { permStatus = SosPermissionHelper.checkStatus(context) }
+
+    val activity = context as? Activity
+    var sendAfterGpsEnabled by remember { mutableStateOf(false) }
+    val gpsResolutionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        permStatus = SosPermissionHelper.checkStatus(context)
+        val shouldSend = sendAfterGpsEnabled
+        sendAfterGpsEnabled = false
+        if (result.resultCode == Activity.RESULT_OK && shouldSend) {
+            SosLocationService.startManual(context, SosTriggerSource.IN_APP_HOLD)
+        }
+    }
 
     // PIN gate helper for sensitive edits (sending & viewing medical card NEVER require PIN)
     var pendingPinAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -216,7 +237,7 @@ fun SosScreen(
                         }
                     }
 
-                    if (!permStatus.isLocationEnabled) {
+                    if (!permStatus.isLocationEnabled && !(settings.autoToggleGps && permStatus.hasAutoToggleGpsPermission)) {
                         OutlinedButton(
                             onClick = { SosPermissionHelper.openLocationSettings(context) },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -265,6 +286,7 @@ fun SosScreen(
                         progressState = progress,
                         enabled = contacts.any { it.includeInManualSos },
                         onConfirmed = {
+                            permStatus = SosPermissionHelper.checkStatus(context)
                             if (!permStatus.hasForegroundLocation || !permStatus.hasSendSmsPermission) {
                                 fgPermLauncher.launch(
                                     arrayOf(
@@ -273,8 +295,33 @@ fun SosScreen(
                                         Manifest.permission.SEND_SMS
                                     )
                                 )
-                            } else if (!permStatus.isLocationEnabled) {
-                                SosPermissionHelper.openLocationSettings(context)
+                            } else if (!permStatus.isLocationEnabled && !(settings.autoToggleGps && permStatus.hasAutoToggleGpsPermission)) {
+                                if (activity != null) {
+                                    sendAfterGpsEnabled = true
+                                    SosGpsController.promptEnableLocationDialog(
+                                        activity = activity,
+                                        onAlreadyEnabled = {
+                                            sendAfterGpsEnabled = false
+                                            SosLocationService.startManual(context, SosTriggerSource.IN_APP_HOLD)
+                                        },
+                                        onResolutionRequired = { resolvable ->
+                                            runCatching {
+                                                gpsResolutionLauncher.launch(
+                                                    IntentSenderRequest.Builder(resolvable.resolution).build()
+                                                )
+                                            }.onFailure {
+                                                sendAfterGpsEnabled = false
+                                                SosPermissionHelper.openLocationSettings(context)
+                                            }
+                                        },
+                                        onUnavailable = {
+                                            sendAfterGpsEnabled = false
+                                            SosPermissionHelper.openLocationSettings(context)
+                                        }
+                                    )
+                                } else {
+                                    SosPermissionHelper.openLocationSettings(context)
+                                }
                             } else {
                                 SosLocationService.startManual(context, SosTriggerSource.IN_APP_HOLD)
                             }
@@ -520,6 +567,94 @@ fun SosScreen(
                 }
             }
 
+            // 5b. Automatic GPS On/Off Card
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.GpsFixed,
+                            contentDescription = null,
+                            tint = if (permStatus.hasAutoToggleGpsPermission && settings.autoToggleGps) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isPersian) "روشن و خاموش شدن خودکار GPS" else "Auto GPS On/Off",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = settings.autoToggleGps,
+                            onCheckedChange = { enabled ->
+                                runProtected {
+                                    scope.launch { sosPrefsRepo.updateAutoToggleGps(enabled) }
+                                }
+                            },
+                            modifier = Modifier.testTag("auto_toggle_gps_switch")
+                        )
+                    }
+                    if (permStatus.hasAutoToggleGpsPermission) {
+                        Text(
+                            text = if (isPersian) {
+                                "دسترسی سیستمی فعال است. هنگام ارسال مکان اگر GPS خاموش باشد، به‌صورت خودکار روشن می‌شود و پس از ارسال دوباره خاموش خواهد شد."
+                            } else {
+                                "System permission granted. If GPS is off, it turns ON automatically to get a fix and turns back OFF after sending."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        val adbCmd = remember(context) { SosGpsController.getAdbGrantCommand(context) }
+                        Text(
+                            text = if (isPersian) {
+                                "در اندروید ۸ تا ۱۶، برنامه‌های عادی اجازه روشن و خاموش کردن بی‌صدای GPS را ندارند. برای فعال‌سازی کامل این قابلیت، فقط یک بار دستور ADB زیر را اجرا کنید (بدون نیاز به روت):"
+                            } else {
+                                "On Android 8–16, normal apps cannot silently toggle system GPS. To enable full auto on/off without root, run this one-time ADB command:"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = adbCmd,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("ADB command", adbCmd))
+                                onFeedback(
+                                    if (isPersian) "دستور ADB کپی شد" else "ADB command copied"
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("copy_adb_gps_cmd_btn")
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isPersian) "کپی دستور فعال‌سازی ADB" else "Copy ADB Grant Command")
+                        }
+                    }
+                }
+            }
+
             // 6. Optional 4-Digit Caregiver PIN Lock Card
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -651,6 +786,13 @@ fun SosScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (event.note.isNotBlank()) {
+                                        Text(
+                                            text = event.note,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                                 if (event.latitude != null && event.longitude != null) {
                                     IconButton(

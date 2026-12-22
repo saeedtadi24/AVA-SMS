@@ -18,13 +18,14 @@ data class SosPermissionStatus(
     val hasNotificationPermission: Boolean,
     val hasSendSmsPermission: Boolean,
     val isLocationEnabled: Boolean,
-    val isIgnoringBatteryOptimizations: Boolean
+    val isIgnoringBatteryOptimizations: Boolean,
+    val hasAutoToggleGpsPermission: Boolean = false
 ) {
     val hasForegroundLocation: Boolean
         get() = hasFineLocation || hasCoarseLocation
 
     val readyForManualSos: Boolean
-        get() = hasForegroundLocation && hasSendSmsPermission && isLocationEnabled
+        get() = hasForegroundLocation && hasSendSmsPermission && (isLocationEnabled || hasAutoToggleGpsPermission)
 
     val readyForRemoteKeyword: Boolean
         get() = readyForManualSos && hasBackgroundLocation
@@ -48,6 +49,7 @@ object SosPermissionHelper {
         val sendSms = isGranted(context, Manifest.permission.SEND_SMS)
         val locEnabled = isLocationServiceEnabled(context)
         val ignoringBattery = isIgnoringBatteryOptimizations(context)
+        val autoToggleGps = SosGpsController.hasWriteSecureSettings(context)
 
         return SosPermissionStatus(
             hasCoarseLocation = coarse,
@@ -56,7 +58,8 @@ object SosPermissionHelper {
             hasNotificationPermission = notif,
             hasSendSmsPermission = sendSms,
             isLocationEnabled = locEnabled,
-            isIgnoringBatteryOptimizations = ignoringBattery
+            isIgnoringBatteryOptimizations = ignoringBattery,
+            hasAutoToggleGpsPermission = autoToggleGps
         )
     }
 

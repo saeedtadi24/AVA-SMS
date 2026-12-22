@@ -73,17 +73,21 @@ object SosCoordinator {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
 
+    const val EXTRA_PROMPT_ENABLE_GPS = "extra_prompt_enable_gps"
+
     fun showStatusNotification(
         context: Context,
         title: String,
         body: String,
-        openTriggerOnTap: Boolean = false
+        openTriggerOnTap: Boolean = false,
+        promptEnableGps: Boolean = false
     ) {
         ensureChannel(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val tapIntent = if (openTriggerOnTap) {
             Intent(context, SosTriggerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                if (promptEnableGps) putExtra(EXTRA_PROMPT_ENABLE_GPS, true)
             }
         } else {
             null
@@ -145,131 +149,180 @@ object SosCoordinator {
             _progress.value = SosSendProgress.Locating
         }
 
-        val fix = if (useCachedOnly) {
-            SosLocationProvider.getCachedLocation(context)
-        } else {
-            SosLocationProvider.acquireBestLocation(context, timeoutMs = 15_000L)
-        }
-        val battery = SosLocationProvider.readBatteryPercent(context)
-
-        if (fix == null) {
-            val errFa = "دریافت موقعیت مکانی ممکن نشد. GPS و مجوز موقعیت را بررسی کنید."
-            val errEn = "Could not get location. Check GPS and location permission."
-            if (source != SosTriggerSource.SMS_KEYWORD_AUTO_REPLY) {
-                _progress.value = SosSendProgress.Error(errFa, errEn)
-            }
-            showStatusNotification(
+        val gpsInitiallyOff = !SosPermissionHelper.isLocationServiceEnabled(context)
+        val didAcquireTempGps = if (!useCachedOnly && gpsInitiallyOff) {
+            SosGpsController.beginTemporaryGpsSessionIfNeeded(
                 context = context,
-                title = if (isPersian) "خطا در ارسال موقعیت" else "Location send failed",
-                body = if (isPersian) errFa else errEn,
-                openTriggerOnTap = true
+                autoToggleEnabled = sosPrefs.autoToggleGps,
+                waitTimeoutMs = 3_500L
             )
+        } else {
+            false
+        }
+        val gpsStillOff = !SosPermissionHelper.isLocationServiceEnabled(context)
+
+        try {
+            val fix = if (useCachedOnly || gpsStillOff) {
+                SosLocationProvider.getCachedLocation(context)
+            } else {
+                val timeoutMs = if (didAcquireTempGps) 20_000L else 15_000L
+                SosLocationProvider.acquireBestLocation(context, timeoutMs = timeoutMs)
+            }
+            val battery = SosLocationProvider.readBatteryPercent(context)
+
+            if (fix == null) {
+                val errFa = if (gpsStillOff) {
+                    "GPS خاموش است و دسترسی روشن‌کردن خودکار آن وجود ندارد. برای ارسال دقیق، GPS را روشن کنید."
+                } else {
+                    "دریافت موقعیت مکانی ممکن نشد. GPS و مجوز موقعیت را بررسی کنید."
+                }
+                val errEn = if (gpsStillOff) {
+                    "GPS is off and auto-toggle permission is not granted. Turn on GPS for accurate location."
+                } else {
+                    "Could not get location. Check GPS and location permission."
+                }
+                if (source != SosTriggerSource.SMS_KEYWORD_AUTO_REPLY) {
+                    _progress.value = SosSendProgress.Error(errFa, errEn)
+                }
+                showStatusNotification(
+                    context = context,
+                    title = if (isPersian) "خطا در ارسال موقعیت" else "Location send failed",
+                    body = if (isPersian) errFa else errEn,
+                    openTriggerOnTap = true,
+                    promptEnableGps = gpsStillOff
+                )
+                recordHistory(
+                    db = db,
+                    source = source,
+                    requester = requesterAddress,
+                    fix = null,
+                    battery = battery,
+                    recipientCount = recipients.size,
+                    status = SosDeliveryStatus.FAILED,
+                    note = if (isPersian) errFa else errEn
+                )
+                return
+            }
+
+            if (source != SosTriggerSource.SMS_KEYWORD_AUTO_REPLY) {
+                _progress.value = SosSendProgress.Sending(
+                    recipientCount = recipients.size,
+                    accuracyMeters = fix.accuracyMeters,
+                    isFreshFix = fix.isFresh
+                )
+            }
+
+            val smsBody = SosLocationProvider.formatSosSmsBody(
+                fix = fix,
+                batteryPercent = battery,
+                personName = sosPrefs.medicalCard.fullName,
+                customHeader = sosPrefs.customHeaderMessage,
+                isRemoteQuery = source == SosTriggerSource.SMS_KEYWORD_AUTO_REPLY,
+                isPersian = isPersian
+            )
+
+            var successCount = 0
+            recipients.forEach { phone ->
+                val result = SmsSender.sendSms(context, phone, smsBody)
+                if (result.isSuccess) successCount++
+            }
+
+            val now = System.currentTimeMillis()
+            val finalStatus = when {
+                successCount == 0 -> SosDeliveryStatus.FAILED
+                fix.isFresh -> SosDeliveryStatus.SENT_FRESH
+                else -> SosDeliveryStatus.SENT_LAST_KNOWN
+            }
+
             recordHistory(
                 db = db,
                 source = source,
                 requester = requesterAddress,
-                fix = null,
+                fix = fix,
                 battery = battery,
-                recipientCount = recipients.size,
-                status = SosDeliveryStatus.FAILED,
-                note = if (isPersian) errFa else errEn
+                recipientCount = successCount,
+                status = finalStatus,
+                note = buildString {
+                    if (successCount != recipients.size) append("Sent $successCount/${recipients.size}")
+                    if (didAcquireTempGps) {
+                        if (isNotEmpty()) append(" • ")
+                        append(if (isPersian) "GPS خودکار روشن و خاموش شد" else "GPS auto-toggled")
+                    } else if (gpsStillOff) {
+                        if (isNotEmpty()) append(" • ")
+                        append(if (isPersian) "GPS خاموش بود" else "GPS was off")
+                    }
+                }
             )
-            return
-        }
 
-        if (source != SosTriggerSource.SMS_KEYWORD_AUTO_REPLY) {
-            _progress.value = SosSendProgress.Sending(
-                recipientCount = recipients.size,
-                accuracyMeters = fix.accuracyMeters,
-                isFreshFix = fix.isFresh
-            )
-        }
+            if (source == SosTriggerSource.SMS_KEYWORD_AUTO_REPLY && requesterAddress.isNotBlank()) {
+                val key = PhoneNumberUtilsExt.matchKey(requesterAddress)
+                if (key.isNotBlank()) markKeywordReplied(key)
+            }
 
-        val smsBody = SosLocationProvider.formatSosSmsBody(
-            fix = fix,
-            batteryPercent = battery,
-            personName = sosPrefs.medicalCard.fullName,
-            customHeader = sosPrefs.customHeaderMessage,
-            isRemoteQuery = source == SosTriggerSource.SMS_KEYWORD_AUTO_REPLY,
-            isPersian = isPersian
-        )
+            val statusLabel = when {
+                successCount == 0 -> if (isPersian) "خطا در ارسال" else "Send failed"
+                fix.isFresh -> if (isPersian) "موقعیت ارسال شد" else "Location sent"
+                else -> if (isPersian) "آخرین موقعیت ارسال شد" else "Last known sent"
+            }
 
-        var successCount = 0
-        recipients.forEach { phone ->
-            val result = SmsSender.sendSms(context, phone, smsBody)
-            if (result.isSuccess) successCount++
-        }
+            if (widgetId > 0) {
+                db.sosWidgetDao().updateLastSent(widgetId, now, statusLabel)
+            } else {
+                db.sosWidgetDao().updateAllLastSent(now, statusLabel)
+            }
+            SosAppWidgetProvider.updateAllWidgets(context)
 
-        val now = System.currentTimeMillis()
-        val finalStatus = when {
-            successCount == 0 -> SosDeliveryStatus.FAILED
-            fix.isFresh -> SosDeliveryStatus.SENT_FRESH
-            else -> SosDeliveryStatus.SENT_LAST_KNOWN
-        }
-
-        recordHistory(
-            db = db,
-            source = source,
-            requester = requesterAddress,
-            fix = fix,
-            battery = battery,
-            recipientCount = successCount,
-            status = finalStatus,
-            note = if (successCount == recipients.size) "" else "Sent $successCount/${recipients.size}"
-        )
-
-        if (source == SosTriggerSource.SMS_KEYWORD_AUTO_REPLY && requesterAddress.isNotBlank()) {
-            val key = PhoneNumberUtilsExt.matchKey(requesterAddress)
-            if (key.isNotBlank()) markKeywordReplied(key)
-        }
-
-        val statusLabel = when {
-            successCount == 0 -> if (isPersian) "خطا در ارسال" else "Send failed"
-            fix.isFresh -> if (isPersian) "موقعیت ارسال شد" else "Location sent"
-            else -> if (isPersian) "آخرین موقعیت ارسال شد" else "Last known sent"
-        }
-
-        if (widgetId > 0) {
-            db.sosWidgetDao().updateLastSent(widgetId, now, statusLabel)
-        } else {
-            db.sosWidgetDao().updateAllLastSent(now, statusLabel)
-        }
-        SosAppWidgetProvider.updateAllWidgets(context)
-
-        if (successCount > 0) {
-            if (source != SosTriggerSource.SMS_KEYWORD_AUTO_REPLY) {
-                _progress.value = SosSendProgress.Success(
-                    recipientCount = successCount,
-                    isLastKnownFallback = !fix.isFresh,
-                    accuracyMeters = fix.accuracyMeters,
-                    batteryPercent = battery,
-                    latitude = fix.latitude,
-                    longitude = fix.longitude
+            if (successCount > 0) {
+                if (source != SosTriggerSource.SMS_KEYWORD_AUTO_REPLY) {
+                    _progress.value = SosSendProgress.Success(
+                        recipientCount = successCount,
+                        isLastKnownFallback = !fix.isFresh,
+                        accuracyMeters = fix.accuracyMeters,
+                        batteryPercent = battery,
+                        latitude = fix.latitude,
+                        longitude = fix.longitude
+                    )
+                }
+                val title = if (source == SosTriggerSource.SMS_KEYWORD_AUTO_REPLY) {
+                    if (isPersian) "پاسخ خودکار موقعیت ارسال شد" else "Auto location reply sent"
+                } else {
+                    statusLabel
+                }
+                val msg = buildString {
+                    if (isPersian) {
+                        append("برای ${PhoneNumberUtilsExt.toPersianDigits(successCount.toString())} مخاطب ارسال شد.")
+                        if (didAcquireTempGps) append(" (GPS خودکار روشن و دوباره خاموش شد)")
+                        else if (gpsStillOff) append(" (GPS خاموش بود؛ آخرین موقعیت ارسال شد)")
+                    } else {
+                        append("Sent to $successCount contact(s).")
+                        if (didAcquireTempGps) append(" (GPS auto-enabled and turned back off)")
+                        else if (gpsStillOff) append(" (GPS was off; sent last known fix)")
+                    }
+                }
+                showStatusNotification(
+                    context = context,
+                    title = title,
+                    body = msg,
+                    openTriggerOnTap = gpsStillOff,
+                    promptEnableGps = gpsStillOff
+                )
+            } else {
+                val errFa = "ارسال پیامک ممکن نشد. مجوز پیامک یا آنتن‌دهی را بررسی کنید."
+                val errEn = "Failed to send SMS. Check SMS permission or signal."
+                if (source != SosTriggerSource.SMS_KEYWORD_AUTO_REPLY) {
+                    _progress.value = SosSendProgress.Error(errFa, errEn)
+                }
+                showStatusNotification(
+                    context = context,
+                    title = if (isPersian) "خطا در ارسال پیامک" else "SMS send failed",
+                    body = if (isPersian) errFa else errEn,
+                    openTriggerOnTap = true
                 )
             }
-            val title = if (source == SosTriggerSource.SMS_KEYWORD_AUTO_REPLY) {
-                if (isPersian) "پاسخ خودکار موقعیت ارسال شد" else "Auto location reply sent"
-            } else {
-                statusLabel
+        } finally {
+            if (didAcquireTempGps) {
+                SosGpsController.endTemporaryGpsSession(context, restoreDelayMs = 600L)
             }
-            val msg = if (isPersian) {
-                "برای ${PhoneNumberUtilsExt.toPersianDigits(successCount.toString())} مخاطب ارسال شد."
-            } else {
-                "Sent to $successCount contact(s)."
-            }
-            showStatusNotification(context, title, msg)
-        } else {
-            val errFa = "ارسال پیامک ممکن نشد. مجوز پیامک یا آنتن‌دهی را بررسی کنید."
-            val errEn = "Failed to send SMS. Check SMS permission or signal."
-            if (source != SosTriggerSource.SMS_KEYWORD_AUTO_REPLY) {
-                _progress.value = SosSendProgress.Error(errFa, errEn)
-            }
-            showStatusNotification(
-                context = context,
-                title = if (isPersian) "خطا در ارسال پیامک" else "SMS send failed",
-                body = if (isPersian) errFa else errEn,
-                openTriggerOnTap = true
-            )
         }
     }
 

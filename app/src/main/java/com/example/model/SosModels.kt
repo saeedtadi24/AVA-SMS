@@ -72,6 +72,7 @@ data class SosSettings(
     val cooldownSeconds: Int = 60,
     val customHeaderMessage: String = "",
     val pinLockEnabled: Boolean = false,
+    val autoToggleGps: Boolean = true,
     val medicalCard: MedicalCardInfo = MedicalCardInfo()
 )
 

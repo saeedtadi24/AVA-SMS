@@ -143,7 +143,7 @@ class SosLocationService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "avasms:sos_location").apply {
             setReferenceCounted(false)
-            runCatching { acquire(28_000L) }
+            runCatching { acquire(40_000L) }
         }
     }
 

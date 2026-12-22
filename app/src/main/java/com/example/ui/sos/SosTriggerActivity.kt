@@ -6,10 +6,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.app.Activity
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -70,6 +72,7 @@ import com.example.model.SosSettings
 import com.example.model.SosTriggerSource
 import com.example.sos.SosAppWidgetProvider
 import com.example.sos.SosCoordinator
+import com.example.sos.SosGpsController
 import com.example.sos.SosLocationService
 import com.example.sos.SosPermissionHelper
 import com.example.sos.SosPreferencesRepository
@@ -95,6 +98,7 @@ class SosTriggerActivity : ComponentActivity() {
         SosCoordinator.resetProgress()
 
         val widgetId = intent?.getIntExtra(SosAppWidgetProvider.EXTRA_WIDGET_ID, -1) ?: -1
+        val promptEnableGps = intent?.getBooleanExtra(SosCoordinator.EXTRA_PROMPT_ENABLE_GPS, false) ?: false
         val prefsRepo = PreferencesRepository(this)
         val sosPrefsRepo = SosPreferencesRepository(this)
         val db = AvaSmsDatabase.getInstance(this)
@@ -156,6 +160,7 @@ class SosTriggerActivity : ComponentActivity() {
                         isPersian = isPersian,
                         widgetId = widgetId,
                         widgetTitle = widgetTitle,
+                        promptEnableGpsOnOpen = promptEnableGps,
                         recipients = recipients,
                         allContacts = allContacts.map { it.toDomain() },
                         sosSettings = sosSettings,
@@ -188,6 +193,7 @@ private fun SosTriggerContent(
     isPersian: Boolean,
     widgetId: Int,
     widgetTitle: String,
+    promptEnableGpsOnOpen: Boolean,
     recipients: List<EmergencyContact>,
     allContacts: List<EmergencyContact>,
     sosSettings: SosSettings,
@@ -195,12 +201,62 @@ private fun SosTriggerContent(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
     var permStatus by remember { mutableStateOf(SosPermissionHelper.checkStatus(context)) }
+    var sendAfterGpsEnabled by remember { mutableStateOf(false) }
+
+    val dispatchNow: () -> Unit = {
+        SosLocationService.startManual(
+            context = context,
+            source = if (widgetId > 0) SosTriggerSource.WIDGET_HOLD else SosTriggerSource.IN_APP_HOLD,
+            widgetId = widgetId
+        )
+    }
+
+    val gpsResolutionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        permStatus = SosPermissionHelper.checkStatus(context)
+        val shouldSend = sendAfterGpsEnabled
+        sendAfterGpsEnabled = false
+        if (result.resultCode == Activity.RESULT_OK && shouldSend) {
+            dispatchNow()
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         permStatus = SosPermissionHelper.checkStatus(context)
+    }
+
+    LaunchedEffect(promptEnableGpsOnOpen) {
+        if (promptEnableGpsOnOpen && activity != null && !SosPermissionHelper.isLocationServiceEnabled(context)) {
+            sendAfterGpsEnabled = recipients.isNotEmpty()
+            SosGpsController.promptEnableLocationDialog(
+                activity = activity,
+                onAlreadyEnabled = {
+                    if (sendAfterGpsEnabled) {
+                        sendAfterGpsEnabled = false
+                        dispatchNow()
+                    }
+                },
+                onResolutionRequired = { resolvable ->
+                    runCatching {
+                        gpsResolutionLauncher.launch(
+                            IntentSenderRequest.Builder(resolvable.resolution).build()
+                        )
+                    }.onFailure {
+                        sendAfterGpsEnabled = false
+                        SosPermissionHelper.openLocationSettings(context)
+                    }
+                },
+                onUnavailable = {
+                    sendAfterGpsEnabled = false
+                    SosPermissionHelper.openLocationSettings(context)
+                }
+            )
+        }
     }
 
     val primaryCaregiver = remember(allContacts) {
@@ -219,14 +275,35 @@ private fun SosTriggerContent(
                 }
             }.toTypedArray()
             permissionLauncher.launch(req)
-        } else if (!permStatus.isLocationEnabled) {
-            SosPermissionHelper.openLocationSettings(context)
+        } else if (!permStatus.isLocationEnabled && !(sosSettings.autoToggleGps && permStatus.hasAutoToggleGpsPermission)) {
+            if (activity != null) {
+                sendAfterGpsEnabled = true
+                SosGpsController.promptEnableLocationDialog(
+                    activity = activity,
+                    onAlreadyEnabled = {
+                        sendAfterGpsEnabled = false
+                        dispatchNow()
+                    },
+                    onResolutionRequired = { resolvable ->
+                        runCatching {
+                            gpsResolutionLauncher.launch(
+                                IntentSenderRequest.Builder(resolvable.resolution).build()
+                            )
+                        }.onFailure {
+                            sendAfterGpsEnabled = false
+                            SosPermissionHelper.openLocationSettings(context)
+                        }
+                    },
+                    onUnavailable = {
+                        sendAfterGpsEnabled = false
+                        SosPermissionHelper.openLocationSettings(context)
+                    }
+                )
+            } else {
+                SosPermissionHelper.openLocationSettings(context)
+            }
         } else {
-            SosLocationService.startManual(
-                context = context,
-                source = if (widgetId > 0) SosTriggerSource.WIDGET_HOLD else SosTriggerSource.IN_APP_HOLD,
-                widgetId = widgetId
-            )
+            dispatchNow()
         }
     }
 

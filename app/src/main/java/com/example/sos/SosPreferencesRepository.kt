@@ -29,6 +29,7 @@ class SosPreferencesRepository(private val context: Context) {
         val COOLDOWN_SECONDS = intPreferencesKey("sos_cooldown_seconds")
         val CUSTOM_HEADER = stringPreferencesKey("sos_custom_header")
         val PIN_LOCK_ENABLED = booleanPreferencesKey("sos_pin_lock_enabled")
+        val AUTO_TOGGLE_GPS = booleanPreferencesKey("sos_auto_toggle_gps")
         val PIN_HASH = stringPreferencesKey("sos_pin_hash")
         val PIN_SALT = stringPreferencesKey("sos_pin_salt")
         val MED_FULL_NAME = stringPreferencesKey("med_full_name")
@@ -52,6 +53,7 @@ class SosPreferencesRepository(private val context: Context) {
             cooldownSeconds = (prefs[Keys.COOLDOWN_SECONDS] ?: 60).coerceIn(30, 600),
             customHeaderMessage = prefs[Keys.CUSTOM_HEADER].orEmpty(),
             pinLockEnabled = pinEnabled,
+            autoToggleGps = prefs[Keys.AUTO_TOGGLE_GPS] ?: true,
             medicalCard = MedicalCardInfo(
                 fullName = prefs[Keys.MED_FULL_NAME].orEmpty(),
                 bloodType = prefs[Keys.MED_BLOOD_TYPE].orEmpty(),
@@ -68,6 +70,10 @@ class SosPreferencesRepository(private val context: Context) {
 
     suspend fun updateAutoReply(enabled: Boolean) {
         context.avaSosDataStore.edit { it[Keys.AUTO_REPLY_ENABLED] = enabled }
+    }
+
+    suspend fun updateAutoToggleGps(enabled: Boolean) {
+        context.avaSosDataStore.edit { it[Keys.AUTO_TOGGLE_GPS] = enabled }
     }
 
     suspend fun updateSecretKeyword(keyword: String) {
