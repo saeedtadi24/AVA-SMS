@@ -2112,10 +2112,10 @@ private fun MessageBubbleRow(
                             Icon(
                                 imageVector = statusIcon,
                                 contentDescription = null,
-                                tint = if (message.deliveryStatus == DeliveryStatus.FAILED) {
-                                    MaterialTheme.colorScheme.errorContainer
-                                } else {
-                                    textColor.copy(alpha = 0.85f)
+                                tint = when (message.deliveryStatus) {
+                                    DeliveryStatus.FAILED -> MaterialTheme.colorScheme.errorContainer
+                                    DeliveryStatus.DELIVERED -> textColor
+                                    else -> textColor.copy(alpha = 0.65f)
                                 },
                                 modifier = Modifier.size(14.dp)
                             )

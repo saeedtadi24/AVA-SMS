@@ -396,17 +396,12 @@ private fun SosTriggerContent(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = {
-                                        val url = String.format(
-                                            Locale.US,
-                                            "https://maps.google.com/?q=%.6f,%.6f",
-                                            progress.latitude,
-                                            progress.longitude
+                                        com.example.sos.SosLocationProvider.openInAnyMapApp(
+                                            context = context,
+                                            latitude = progress.latitude,
+                                            longitude = progress.longitude,
+                                            isPersian = isPersian
                                         )
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                            )
-                                        }
                                     }
                                 ) {
                                     Icon(Icons.Filled.Map, contentDescription = null, modifier = Modifier.size(18.dp))

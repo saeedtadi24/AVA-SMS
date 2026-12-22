@@ -224,6 +224,8 @@
             android:label="@string/sos_widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.sos.ACTION_WIDGET_TRIGGER_COUNTDOWN" />
+                <action android:name="com.example.sos.ACTION_WIDGET_CANCEL_COUNTDOWN" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

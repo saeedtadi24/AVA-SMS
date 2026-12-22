@@ -17,6 +17,7 @@ import com.example.model.BankFinanceSummary
 import com.example.model.BlockedRuleItem
 import com.example.model.ConversationThread
 import com.example.model.CustomCategoryRule
+import com.example.model.DeliveryStatus
 import com.example.model.DeviceContact
 import com.example.model.ExpiredOtpMessage
 import com.example.model.InboxSearchFilter
@@ -480,10 +481,33 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun observeSmsSendStatus() {
         viewModelScope.launch {
+            SmsSender.deliveryPatches.collect { patch ->
+                val targetId = patch.messageUri.substringAfterLast('/').toLongOrNull() ?: return@collect
+                val current = _activeMessages.value
+                if (current.any { it.id == targetId && it.deliveryStatus != patch.status }) {
+                    _activeMessages.value = current.map { msg ->
+                        if (msg.id == targetId) {
+                            // Never regress DELIVERED back to SENT in UI
+                            val merged = if (msg.deliveryStatus == DeliveryStatus.DELIVERED &&
+                                patch.status != DeliveryStatus.FAILED
+                            ) {
+                                DeliveryStatus.DELIVERED
+                            } else {
+                                patch.status
+                            }
+                            msg.copy(deliveryStatus = merged)
+                        } else {
+                            msg
+                        }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
             SmsSender.statusEvents.collect { event ->
                 if (DefaultSmsHelper.hasReadSmsPermission(appContext)) {
-                    repository.refreshThreadsOnly()
                     reloadActiveConversationMessages()
+                    repository.refreshThreadsOnly()
                 }
                 if (!event.success) {
                     val reason = event.failureReason ?: SmsSendFailureReason.GENERIC_FAILURE
@@ -517,10 +541,10 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     private fun observeSmsStoreChanges() {
         viewModelScope.launch {
             repository.smsChangesFlow.collectLatest {
-                delay(120L)
+                delay(60L)
                 if (DefaultSmsHelper.hasReadSmsPermission(appContext)) {
-                    repository.refreshThreadsOnly()
                     reloadActiveConversationMessages()
+                    repository.refreshThreadsOnly()
                 }
             }
         }
@@ -538,10 +562,11 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         // Direct store-change events from receivers (Reply, Mark Read, Copy OTP, Delivered, SMS_RECEIVED follow-up)
         viewModelScope.launch {
             IncomingSmsEventBus.storeChangedEvents.collectLatest {
-                delay(80L)
                 if (DefaultSmsHelper.hasReadSmsPermission(appContext)) {
-                    repository.refreshThreadsOnly()
+                    // Refresh active conversation first so checkmarks & replies update immediately
+                    // without waiting for the entire inbox scan.
                     reloadActiveConversationMessages()
+                    repository.refreshThreadsOnly()
                 }
             }
         }

@@ -339,11 +339,40 @@ class SmsStatusReceiver : BroadcastReceiver() {
                         if (code == Activity.RESULT_OK) {
                             if (partIndex >= totalParts - 1) {
                                 if (uri != null) {
+                                    // Never overwrite STATUS_COMPLETE back to STATUS_PENDING when a
+                                    // fast carrier delivery report arrives before the SENT callback.
                                     val values = ContentValues().apply {
                                         put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
                                         put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_PENDING)
                                     }
-                                    runCatching { context.contentResolver.update(uri, values, null, null) }
+                                    val updated = runCatching {
+                                        context.contentResolver.update(
+                                            uri,
+                                            values,
+                                            "${Telephony.Sms.STATUS} != ${Telephony.Sms.STATUS_COMPLETE}",
+                                            null
+                                        )
+                                    }.getOrDefault(0)
+                                    if (updated > 0) {
+                                        SmsSender.emitDeliveryPatch(
+                                            SmsDeliveryStatusPatch(
+                                                messageUri = uri.toString(),
+                                                status = com.example.model.DeliveryStatus.SENT
+                                            )
+                                        )
+                                    } else {
+                                        // Ensure TYPE moves out of OUTBOX without touching STATUS_COMPLETE
+                                        runCatching {
+                                            context.contentResolver.update(
+                                                uri,
+                                                ContentValues().apply {
+                                                    put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
+                                                },
+                                                null,
+                                                null
+                                            )
+                                        }
+                                    }
                                 }
                                 IncomingSmsEventBus.notifyStoreChanged()
                                 SmsSender.emitStatusEvent(
@@ -357,6 +386,12 @@ class SmsStatusReceiver : BroadcastReceiver() {
                                     put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_FAILED)
                                 }
                                 runCatching { context.contentResolver.update(uri, values, null, null) }
+                                SmsSender.emitDeliveryPatch(
+                                    SmsDeliveryStatusPatch(
+                                        messageUri = uri.toString(),
+                                        status = com.example.model.DeliveryStatus.FAILED
+                                    )
+                                )
                             }
                             val reason = mapResultCodeToFailureReason(code)
                             IncomingSmsEventBus.notifyStoreChanged()
@@ -372,18 +407,66 @@ class SmsStatusReceiver : BroadcastReceiver() {
                     }
 
                     SmsSender.ACTION_SMS_DELIVERED -> {
+                        val pdu = intent.getByteArrayExtra("pdu")
+                        val format = intent.getStringExtra("format")
+                        val reportStatus = if (pdu != null) {
+                            runCatching {
+                                @Suppress("DEPRECATION")
+                                val smsMsg = if (format != null) {
+                                    android.telephony.SmsMessage.createFromPdu(pdu, format)
+                                } else {
+                                    android.telephony.SmsMessage.createFromPdu(pdu)
+                                }
+                                smsMsg?.status
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+
+                        val mappedTelephonyStatus = when {
+                            reportStatus == Telephony.Sms.STATUS_COMPLETE -> Telephony.Sms.STATUS_COMPLETE
+                            reportStatus != null && reportStatus >= Telephony.Sms.STATUS_FAILED -> Telephony.Sms.STATUS_FAILED
+                            reportStatus == Telephony.Sms.STATUS_PENDING -> Telephony.Sms.STATUS_PENDING
+                            code == Activity.RESULT_OK -> Telephony.Sms.STATUS_COMPLETE
+                            else -> Telephony.Sms.STATUS_FAILED
+                        }
+
+                        val mappedUiStatus = when (mappedTelephonyStatus) {
+                            Telephony.Sms.STATUS_COMPLETE -> com.example.model.DeliveryStatus.DELIVERED
+                            Telephony.Sms.STATUS_FAILED -> com.example.model.DeliveryStatus.FAILED
+                            else -> com.example.model.DeliveryStatus.SENT
+                        }
+
                         if (uri != null) {
-                            val values = ContentValues().apply {
-                                put(
-                                    Telephony.Sms.STATUS,
-                                    if (code == Activity.RESULT_OK) {
-                                        Telephony.Sms.STATUS_COMPLETE
-                                    } else {
-                                        Telephony.Sms.STATUS_FAILED
-                                    }
+                            // Emit live UI patch immediately before DB write completes so the second
+                            // checkmark appears instantaneously in an open conversation.
+                            if (mappedTelephonyStatus == Telephony.Sms.STATUS_COMPLETE) {
+                                SmsSender.emitDeliveryPatch(
+                                    SmsDeliveryStatusPatch(
+                                        messageUri = uri.toString(),
+                                        status = com.example.model.DeliveryStatus.DELIVERED
+                                    )
                                 )
                             }
-                            runCatching { context.contentResolver.update(uri, values, null, null) }
+                            val values = ContentValues().apply {
+                                put(Telephony.Sms.STATUS, mappedTelephonyStatus)
+                            }
+                            val selection = if (mappedTelephonyStatus == Telephony.Sms.STATUS_COMPLETE) {
+                                null
+                            } else {
+                                "${Telephony.Sms.STATUS} != ${Telephony.Sms.STATUS_COMPLETE}"
+                            }
+                            val updated = runCatching {
+                                context.contentResolver.update(uri, values, selection, null)
+                            }.getOrDefault(0)
+                            if (updated > 0 && mappedTelephonyStatus != Telephony.Sms.STATUS_COMPLETE) {
+                                SmsSender.emitDeliveryPatch(
+                                    SmsDeliveryStatusPatch(
+                                        messageUri = uri.toString(),
+                                        status = mappedUiStatus
+                                    )
+                                )
+                            }
                             IncomingSmsEventBus.notifyStoreChanged()
                         }
                     }

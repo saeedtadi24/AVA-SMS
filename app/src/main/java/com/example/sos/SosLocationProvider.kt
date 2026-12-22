@@ -262,7 +262,12 @@ object SosLocationProvider {
     ): String {
         val latStr = String.format(Locale.US, "%.6f", fix.latitude)
         val lngStr = String.format(Locale.US, "%.6f", fix.longitude)
-        val mapsLink = "https://maps.google.com/?q=$latStr,$lngStr"
+        val geoUri = "geo:$latStr,$lngStr?q=$latStr,$lngStr"
+        val webLink = if (isPersian) {
+            "https://nshn.ir/?lat=$latStr&lng=$lngStr"
+        } else {
+            "https://www.openstreetmap.org/?mlat=$latStr&mlon=$lngStr#map=17/$latStr/$lngStr"
+        }
         val timeFmt = SimpleDateFormat("HH:mm yyyy/MM/dd", Locale.US)
         val timeStr = timeFmt.format(Date(fix.timestampMillis))
 
@@ -287,7 +292,7 @@ object SosLocationProvider {
             } else {
                 ""
             }
-            "$header\n$whoLine$staleNote$mapsLink\nمختصات: $latStr,$lngStr\n$accLine${batteryLine}زمان: ${PhoneNumberUtilsExt.toPersianDigits(timeStr)}"
+            "$header\n$whoLine$staleNote$webLink\n$geoUri\nمختصات: $latStr,$lngStr\n$accLine${batteryLine}زمان: ${PhoneNumberUtilsExt.toPersianDigits(timeStr)}"
         } else {
             val header = when {
                 customHeader.isNotBlank() && !isRemoteQuery -> customHeader
@@ -302,7 +307,40 @@ object SosLocationProvider {
             } else {
                 ""
             }
-            "$header\n$whoLine$staleNote$mapsLink\nCoords: $latStr,$lngStr\n$accLine${batteryLine}Time: $timeStr"
+            "$header\n$whoLine$staleNote$webLink\n$geoUri\nCoords: $latStr,$lngStr\n$accLine${batteryLine}Time: $timeStr"
+        }
+    }
+
+    /**
+     * Opens coordinates using the Google-independent geo: URI so Android lets the user open
+     * Neshan, Balad, OsmAnd, or any installed map app, with OpenStreetMap browser fallback.
+     */
+    fun openInAnyMapApp(context: Context, latitude: Double, longitude: Double, isPersian: Boolean) {
+        val latStr = String.format(Locale.US, "%.6f", latitude)
+        val lngStr = String.format(Locale.US, "%.6f", longitude)
+        val geoIntent = Intent(
+            Intent.ACTION_VIEW,
+            android.net.Uri.parse("geo:$latStr,$lngStr?q=$latStr,$lngStr")
+        )
+        val chooserTitle = if (isPersian) "باز کردن با برنامه نقشه" else "Open with map app"
+        runCatching {
+            val chooser = Intent.createChooser(geoIntent, chooserTitle).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+        }.onFailure {
+            val fallbackUrl = if (isPersian) {
+                "https://nshn.ir/?lat=$latStr&lng=$lngStr"
+            } else {
+                "https://www.openstreetmap.org/?mlat=$latStr&mlon=$lngStr#map=17/$latStr/$lngStr"
+            }
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(fallbackUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
         }
     }
 }

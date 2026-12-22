@@ -1,6 +1,7 @@
 package com.example.sos
 
 import android.app.Service
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -18,8 +19,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Short-lived Foreground Service with foregroundServiceType="location" for acquiring accurate GPS
- * fixes and dispatching SOS SMS messages reliably across Android 8 through Android 16.
+ * Short-lived Foreground Service with foregroundServiceType="location" for running the in-widget
+ * 2-second animated countdown, acquiring accurate GPS fixes, and dispatching SOS SMS messages
+ * reliably across Android 8 through Android 16.
  */
 class SosLocationService : Service() {
 
@@ -34,23 +36,38 @@ class SosLocationService : Service() {
         val requesterAddress = intent?.getStringExtra(EXTRA_REQUESTER_ADDRESS).orEmpty()
         val source = intent?.getStringExtra(EXTRA_TRIGGER_SOURCE)
             ?.let { runCatching { SosTriggerSource.valueOf(it) }.getOrNull() }
-            ?: if (action == ACTION_REMOTE_QUERY) {
-                SosTriggerSource.SMS_KEYWORD_AUTO_REPLY
-            } else {
-                SosTriggerSource.WIDGET_HOLD
+            ?: when (action) {
+                ACTION_REMOTE_QUERY -> SosTriggerSource.SMS_KEYWORD_AUTO_REPLY
+                ACTION_WIDGET_COUNTDOWN -> SosTriggerSource.WIDGET_HOLD
+                else -> SosTriggerSource.IN_APP_HOLD
             }
 
         // Android 14-16 requires location permission granted before calling startForeground(location)
         if (!SosPermissionHelper.hasForegroundLocation(this)) {
             serviceScope.launch {
-                SosCoordinator.executeDispatch(
-                    context = applicationContext,
-                    source = source,
-                    widgetId = widgetId,
-                    requesterAddress = requesterAddress,
-                    useCachedOnly = true
-                )
-                stopSelf(startId)
+                try {
+                    if (action == ACTION_WIDGET_COUNTDOWN && widgetId > 0) {
+                        val completed = SosAppWidgetProvider.runWidgetCountdownAnimation(applicationContext, widgetId)
+                        if (!completed) return@launch
+                    }
+                    SosCoordinator.executeDispatch(
+                        context = applicationContext,
+                        source = source,
+                        widgetId = widgetId,
+                        requesterAddress = requesterAddress,
+                        useCachedOnly = true
+                    )
+                } finally {
+                    if (widgetId > 0) {
+                        SosAppWidgetProvider.clearCountdownState(widgetId)
+                        SosAppWidgetProvider.updateWidget(
+                            applicationContext,
+                            AppWidgetManager.getInstance(applicationContext),
+                            widgetId
+                        )
+                    }
+                    stopSelf(startId)
+                }
             }
             return START_NOT_STICKY
         }
@@ -75,7 +92,6 @@ class SosLocationService : Service() {
 
         serviceScope.launch {
             try {
-                // Keep notification localized to user preference if needed
                 runCatching {
                     val (isPersian, _) = PreferencesRepository(applicationContext).readNotificationConfig()
                     if (!isPersian && startedForeground) {
@@ -86,6 +102,12 @@ class SosLocationService : Service() {
                         )
                     }
                 }
+
+                if (action == ACTION_WIDGET_COUNTDOWN && widgetId > 0) {
+                    val completed = SosAppWidgetProvider.runWidgetCountdownAnimation(applicationContext, widgetId)
+                    if (!completed) return@launch
+                }
+
                 SosCoordinator.executeDispatch(
                     context = applicationContext,
                     source = source,
@@ -94,6 +116,14 @@ class SosLocationService : Service() {
                     useCachedOnly = !startedForeground
                 )
             } finally {
+                if (widgetId > 0) {
+                    SosAppWidgetProvider.clearCountdownState(widgetId)
+                    SosAppWidgetProvider.updateWidget(
+                        applicationContext,
+                        AppWidgetManager.getInstance(applicationContext),
+                        widgetId
+                    )
+                }
                 releaseWakeLock()
                 stopSelf(startId)
             }
@@ -113,7 +143,7 @@ class SosLocationService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "avasms:sos_location").apply {
             setReferenceCounted(false)
-            runCatching { acquire(25_000L) }
+            runCatching { acquire(28_000L) }
         }
     }
 
@@ -126,10 +156,23 @@ class SosLocationService : Service() {
 
     companion object {
         const val ACTION_SEND_MANUAL = "com.example.sos.ACTION_SEND_MANUAL"
+        const val ACTION_WIDGET_COUNTDOWN = "com.example.sos.ACTION_WIDGET_COUNTDOWN"
         const val ACTION_REMOTE_QUERY = "com.example.sos.ACTION_REMOTE_QUERY"
         const val EXTRA_WIDGET_ID = "extra_widget_id"
         const val EXTRA_REQUESTER_ADDRESS = "extra_requester_address"
         const val EXTRA_TRIGGER_SOURCE = "extra_trigger_source"
+
+        fun startWidgetCountdown(context: Context, widgetId: Int): Boolean {
+            val intent = Intent(context, SosLocationService::class.java).apply {
+                action = ACTION_WIDGET_COUNTDOWN
+                putExtra(EXTRA_TRIGGER_SOURCE, SosTriggerSource.WIDGET_HOLD.name)
+                putExtra(EXTRA_WIDGET_ID, widgetId)
+            }
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrDefault(false)
+        }
 
         fun startManual(
             context: Context,

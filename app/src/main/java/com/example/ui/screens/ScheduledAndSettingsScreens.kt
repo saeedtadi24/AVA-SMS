@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
@@ -103,6 +104,7 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SimPillBadge
 import com.example.ui.components.TtsSettingsSection
 import com.example.ui.components.VoiceModelSettingsSection
+import com.example.ui.sos.SosScreen
 import com.example.util.JalaliCalendar
 import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
@@ -319,7 +321,8 @@ enum class SettingsTab {
     GENERAL,
     ALERTS_GESTURES,
     VOICE_TYPING,
-    TTS_PLAYBACK
+    TTS_PLAYBACK,
+    SAFETY_SOS
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -363,6 +366,8 @@ fun SettingsScreen(
     onSwipeEndToStartActionChange: (SwipeRowAction) -> Unit = {},
     initialTab: SettingsTab = SettingsTab.GENERAL,
     initialTabTrigger: Int = 0,
+    deviceContacts: List<Pair<String, String>> = emptyList(),
+    onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -850,6 +855,13 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
+                SettingsTab.SAFETY_SOS -> {
+                    SosScreen(
+                        deviceContacts = deviceContacts,
+                        onFeedback = onFeedback,
+                        embeddedInSettings = true
+                    )
+                }
             }
             }
 
@@ -945,12 +957,13 @@ private fun SettingsTopTabBar(
 ) {
     val strings = LocalAppStrings.current
     val fStrings = remember(strings.isPersian) { com.example.util.smartFeatureStrings(strings.isPersian) }
-    val tabs = remember(fStrings) {
+    val tabs = remember(fStrings, strings.isPersian) {
         listOf(
             Triple(SettingsTab.GENERAL, fStrings.settingsTabGeneral, Icons.Filled.Tune),
             Triple(SettingsTab.ALERTS_GESTURES, fStrings.settingsTabAlertsGestures, Icons.Filled.NotificationsActive),
             Triple(SettingsTab.VOICE_TYPING, fStrings.settingsTabVoiceTyping, Icons.Filled.Mic),
-            Triple(SettingsTab.TTS_PLAYBACK, fStrings.settingsTabReadAloud, Icons.AutoMirrored.Filled.VolumeUp)
+            Triple(SettingsTab.TTS_PLAYBACK, fStrings.settingsTabReadAloud, Icons.AutoMirrored.Filled.VolumeUp),
+            Triple(SettingsTab.SAFETY_SOS, if (strings.isPersian) "ایمنی و SOS" else "Safety / SOS", Icons.Filled.HealthAndSafety)
         )
     }
 

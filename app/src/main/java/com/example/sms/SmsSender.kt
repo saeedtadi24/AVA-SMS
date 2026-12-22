@@ -40,6 +40,11 @@ class SmsSendException(
     message: String
 ) : Exception(message)
 
+data class SmsDeliveryStatusPatch(
+    val messageUri: String,
+    val status: com.example.model.DeliveryStatus
+)
+
 object SmsSender {
 
     const val ACTION_SMS_SENT = "com.example.ava_sms.ACTION_SMS_SENT"
@@ -53,8 +58,15 @@ object SmsSender {
     private val _statusEvents = MutableSharedFlow<SmsSendStatusEvent>(extraBufferCapacity = 16)
     val statusEvents: SharedFlow<SmsSendStatusEvent> = _statusEvents.asSharedFlow()
 
+    private val _deliveryPatches = MutableSharedFlow<SmsDeliveryStatusPatch>(extraBufferCapacity = 32)
+    val deliveryPatches: SharedFlow<SmsDeliveryStatusPatch> = _deliveryPatches.asSharedFlow()
+
     internal fun emitStatusEvent(event: SmsSendStatusEvent) {
         _statusEvents.tryEmit(event)
+    }
+
+    internal fun emitDeliveryPatch(patch: SmsDeliveryStatusPatch) {
+        _deliveryPatches.tryEmit(patch)
     }
 
     fun sendSms(

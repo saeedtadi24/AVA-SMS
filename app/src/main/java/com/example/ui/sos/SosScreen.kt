@@ -94,6 +94,7 @@ import kotlin.math.roundToInt
 fun SosScreen(
     deviceContacts: List<Pair<String, String>>,
     onFeedback: (String) -> Unit,
+    embeddedInSettings: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -154,42 +155,13 @@ fun SosScreen(
         contacts.firstOrNull { it.isPrimary } ?: contacts.firstOrNull()
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.surface,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = if (isPersian) "ایمنی و ارسال موقعیت (SOS)" else "Safety & SOS Location",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (isPersian) {
-                                "ویژه کودکان، سالمندان و مراقبت خانواده"
-                            } else {
-                                "Family protection for kids & seniors"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
-            )
-        }
-    ) { innerPadding ->
+    val bodyContent: @Composable (Modifier) -> Unit = { contentModifier ->
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
+            modifier = contentModifier
                 .fillMaxSize()
-                .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .widthIn(max = 620.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -683,15 +655,12 @@ fun SosScreen(
                                 if (event.latitude != null && event.longitude != null) {
                                     IconButton(
                                         onClick = {
-                                            val url = String.format(
-                                                Locale.US,
-                                                "https://maps.google.com/?q=%.6f,%.6f",
-                                                event.latitude,
-                                                event.longitude
+                                            com.example.sos.SosLocationProvider.openInAnyMapApp(
+                                                context = context,
+                                                latitude = event.latitude,
+                                                longitude = event.longitude,
+                                                isPersian = isPersian
                                             )
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                            }
                                         }
                                     ) {
                                         Icon(
@@ -708,6 +677,42 @@ fun SosScreen(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+
+    if (embeddedInSettings) {
+        bodyContent(modifier)
+    } else {
+        Scaffold(
+            modifier = modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = if (isPersian) "ایمنی و ارسال موقعیت (SOS)" else "Safety & SOS Location",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isPersian) {
+                                    "ویژه کودکان، سالمندان و مراقبت خانواده"
+                                } else {
+                                    "Family protection for kids & seniors"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
+                )
+            }
+        ) { innerPadding ->
+            bodyContent(Modifier.padding(innerPadding))
         }
     }
 
