@@ -173,7 +173,10 @@ import com.example.ui.components.TtsLivePlaybackBar
 import com.example.ui.components.TtsMissingNeuralModelDialog
 import com.example.ui.components.TtsMissingVoiceDialog
 import com.example.ui.components.VoiceDictationOverlay
-import com.example.ui.components.buildHighlightedMessageText
+import com.example.ui.components.MessageTextSelectionDialog
+import com.example.ui.components.SmartEntityActionDialog
+import com.example.ui.components.SmsLinkLauncher
+import com.example.ui.components.buildInteractiveMessageText
 import com.example.ui.theme.Sim1Accent
 import com.example.ui.theme.Sim2Accent
 import com.example.ui.viewmodel.ActiveConversationUiState
@@ -188,6 +191,7 @@ import com.example.util.ReactionKind
 import com.example.util.SmartEntityExtractor
 import com.example.util.SmartEntityType
 import com.example.util.SmartSmsEntity
+import com.example.util.SmartTextSpan
 import com.example.util.SmsClassifier
 import com.example.util.SmsReactionParser
 import com.example.util.SmsTtsController
@@ -285,6 +289,8 @@ fun ConversationScreen(
     var isVoiceCancelZone by remember { mutableStateOf(false) }
     var selectedMessageForActions by remember { mutableStateOf<SmsMessage?>(null) }
     var quickReactionTargetMessage by remember { mutableStateOf<SmsMessage?>(null) }
+    var messageForTextSelection by remember { mutableStateOf<SmsMessage?>(null) }
+    var activeSmartSpanForDialog by remember { mutableStateOf<SmartTextSpan?>(null) }
     // Optimistic per-message reaction override so tapped reactions appear instantly before Telephony reload
     var optimisticMyReactions by remember(state.address) { mutableStateOf<Map<Long, String?>>(emptyMap()) }
 
@@ -1113,20 +1119,62 @@ fun ConversationScreen(
                                     SmartEntityType.BANK_CARD -> "${fStrings.copiedCardToast}: ${entity.displayLabel}"
                                     SmartEntityType.SHEBA -> "${fStrings.copiedShebaToast}: ${entity.displayLabel}"
                                     SmartEntityType.PHONE_NUMBER -> "${fStrings.copiedPhoneToast}: ${entity.cleanValue}"
-                                    SmartEntityType.URL -> "${strings.messageCopied}: ${entity.displayLabel}"
+                                    SmartEntityType.URL,
+                                    SmartEntityType.EMAIL,
+                                    SmartEntityType.GEO_URI,
+                                    SmartEntityType.USSD,
+                                    SmartEntityType.OTP -> "${strings.messageCopied}: ${entity.displayLabel}"
                                 }
                                 onFeedback(toast)
                             },
+                            onSmartSpanClick = { span ->
+                                when (span.type) {
+                                    SmartEntityType.URL -> {
+                                        val ok = SmsLinkLauncher.openWebUrl(context, span.cleanValue, strings.isPersian)
+                                        if (!ok) {
+                                            clipboard.setText(AnnotatedString(span.cleanValue))
+                                            onFeedback(
+                                                if (strings.isPersian) "مرورگری یافت نشد؛ لینک کپی شد"
+                                                else "No browser found; link copied"
+                                            )
+                                        }
+                                    }
+                                    SmartEntityType.GEO_URI -> {
+                                        val ok = SmsLinkLauncher.openGeoUri(context, span.cleanValue, strings.isPersian)
+                                        if (!ok) {
+                                            clipboard.setText(AnnotatedString(span.cleanValue))
+                                            onFeedback(
+                                                if (strings.isPersian) "برنامه نقشه یافت نشد؛ مختصات کپی شد"
+                                                else "No map app found; location copied"
+                                            )
+                                        }
+                                    }
+                                    SmartEntityType.USSD -> {
+                                        SmsLinkLauncher.dialNumberOrUssd(context, span.cleanValue)
+                                    }
+                                    SmartEntityType.PHONE_NUMBER,
+                                    SmartEntityType.EMAIL -> {
+                                        activeSmartSpanForDialog = span
+                                    }
+                                    SmartEntityType.BANK_CARD -> {
+                                        clipboard.setText(AnnotatedString(span.cleanValue))
+                                        onFeedback("${fStrings.copiedCardToast}: ${span.displayLabel}")
+                                    }
+                                    SmartEntityType.SHEBA -> {
+                                        clipboard.setText(AnnotatedString(span.cleanValue))
+                                        onFeedback("${fStrings.copiedShebaToast}: ${span.displayLabel}")
+                                    }
+                                    SmartEntityType.OTP -> {
+                                        clipboard.setText(AnnotatedString(span.cleanValue))
+                                        onFeedback("${strings.codeCopied}: ${span.cleanValue}")
+                                    }
+                                }
+                            },
                             onDialSmartPhone = { phone ->
-                                val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))
-                                runCatching { context.startActivity(dialIntent) }
+                                SmsLinkLauncher.dialNumberOrUssd(context, phone)
                             },
                             onOpenSmartUrl = { url ->
-                                val lower = url.lowercase()
-                                if (lower.startsWith("https://") || lower.startsWith("http://")) {
-                                    val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                    runCatching { context.startActivity(viewIntent) }
-                                }
+                                SmsLinkLauncher.openWebUrl(context, url, strings.isPersian)
                             },
                             onDoubleClick = { quickReactionTargetMessage = message },
                             onReactionBadgeClick = { quickReactionTargetMessage = message },
@@ -1669,6 +1717,11 @@ fun ConversationScreen(
                 onFeedback(strings.messageCopied)
                 selectedMessageForActions = null
             },
+            onSelectText = {
+                messageForTextSelection = msg
+                quickReactionTargetMessage = null
+                selectedMessageForActions = null
+            },
             onDelete = {
                 onDeleteMessage(msg.id)
                 selectedMessageForActions = null
@@ -1677,6 +1730,32 @@ fun ConversationScreen(
                 quickReactionTargetMessage = null
                 selectedMessageForActions = null
             }
+        )
+    }
+
+    messageForTextSelection?.let { msg ->
+        MessageTextSelectionDialog(
+            messageBody = msg.body,
+            otpCode = msg.otpCode,
+            isIncoming = msg.isIncoming,
+            onFeedback = onFeedback,
+            onDismiss = { messageForTextSelection = null }
+        )
+    }
+
+    activeSmartSpanForDialog?.let { span ->
+        SmartEntityActionDialog(
+            span = span,
+            onCopy = { copied ->
+                clipboard.setText(AnnotatedString(copied))
+                val toast = if (span.type == SmartEntityType.PHONE_NUMBER) {
+                    "${fStrings.copiedPhoneToast}: $copied"
+                } else {
+                    if (strings.isPersian) "ایمیل کپی شد: $copied" else "Email copied: $copied"
+                }
+                onFeedback(toast)
+            },
+            onDismiss = { activeSmartSpanForDialog = null }
         )
     }
 }
@@ -1773,6 +1852,7 @@ private fun MessageBubbleRow(
     onToggleSpeak: () -> Unit = {},
     onCopyOtp: (String) -> Unit,
     onCopySmartEntity: (SmartSmsEntity) -> Unit = {},
+    onSmartSpanClick: (SmartTextSpan) -> Unit = {},
     onDialSmartPhone: (String) -> Unit = {},
     onOpenSmartUrl: (String) -> Unit = {},
     onDoubleClick: () -> Unit = {},
@@ -1827,12 +1907,36 @@ private fun MessageBubbleRow(
     } else {
         MaterialTheme.colorScheme.onPrimary
     }
-    val annotatedBody = remember(message.body, searchQuery, matchHighlightBg, matchHighlightFg) {
-        buildHighlightedMessageText(
+    val inlineLinkColor = if (isIncoming) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onPrimary
+    }
+    val secondaryEntityColor = if (isIncoming) {
+        MaterialTheme.colorScheme.tertiary
+    } else {
+        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.92f)
+    }
+    val annotatedBody = remember(
+        message.body,
+        message.otpCode,
+        searchQuery,
+        matchHighlightBg,
+        matchHighlightFg,
+        inlineLinkColor,
+        secondaryEntityColor,
+        isIncoming
+    ) {
+        buildInteractiveMessageText(
             body = message.body,
-            query = searchQuery,
+            otpCode = message.otpCode,
+            searchQuery = searchQuery,
             highlightBackground = matchHighlightBg,
-            highlightForeground = matchHighlightFg
+            highlightForeground = matchHighlightFg,
+            linkColor = inlineLinkColor,
+            secondaryEntityColor = secondaryEntityColor,
+            isIncoming = isIncoming,
+            onSpanClick = onSmartSpanClick
         )
     }
 
@@ -2065,6 +2169,10 @@ private fun MessageBubbleRow(
                                         }
                                     }
                                 }
+                                SmartEntityType.EMAIL,
+                                SmartEntityType.GEO_URI,
+                                SmartEntityType.USSD,
+                                SmartEntityType.OTP -> Unit
                             }
                         }
                     }

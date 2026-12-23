@@ -6,7 +6,11 @@ enum class SmartEntityType {
     BANK_CARD,
     SHEBA,
     PHONE_NUMBER,
-    URL
+    URL,
+    EMAIL,
+    GEO_URI,
+    USSD,
+    OTP
 }
 
 data class SmartSmsEntity(
@@ -15,14 +19,34 @@ data class SmartSmsEntity(
     val displayLabel: String
 )
 
+data class SmartTextSpan(
+    val type: SmartEntityType,
+    val start: Int,
+    val end: Int,
+    val cleanValue: String,
+    val displayLabel: String
+)
+
 /**
  * 100% offline entity extractor for SMS message bubbles:
  * - 16-digit Iranian bank card numbers (Luhn validated, supports Persian/Arabic digits & separators)
  * - Iranian Sheba / IBAN (IR + 24 digits)
- * - Phone numbers (Iranian mobile / landline & international, excluding card/Sheba/OTP digits)
- * - Safe http/https URLs
+ * - Phone numbers (Iranian mobile / landline, 096xx call centers & international)
+ * - Safe http/https URLs, www. links, and common bare domains (e.g. nshn.ir/..., site.com/path)
+ * - Email addresses
+ * - Geo / map coordinate URIs (geo:lat,lng?...)
+ * - USSD codes (*141#, *780*1#)
+ * - OTP codes (when provided by SmsClassifier)
  */
 object SmartEntityExtractor {
+
+    private val GEO_REGEX = Regex(
+        pattern = """(?i)(?<![A-Za-z0-9])(geo:\s*-?[0-9]+(?:\.[0-9]+)?\s*,\s*-?[0-9]+(?:\.[0-9]+)?(?:\?[^\s<>"{}|\\^`\[\]]*)?)"""
+    )
+
+    private val EMAIL_REGEX = Regex(
+        pattern = """(?i)(?<![A-Za-z0-9._%+\-])([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,12})(?![A-Za-z0-9.\-])"""
+    )
 
     private val SHEBA_REGEX = Regex(
         pattern = """(?i)(?<![A-Za-z0-9])IR[\s\-]?((?:[0-9][\s\-]?){24})(?![0-9])"""
@@ -33,117 +57,274 @@ object SmartEntityExtractor {
         pattern = """(?<![0-9A-Za-z])([0-9]{4}[\s\-]?[0-9]{4}[\s\-]?[0-9]{4}[\s\-]?[0-9]{4})(?![0-9])"""
     )
 
-    // Matches Iranian mobile (+989 / 00989 / 09) or landline (0xx-xxxxxxxx) or international (+xxx)
-    private val PHONE_REGEX = Regex(
-        pattern = """(?<![0-9A-Za-z])((?:\+98|0098|0)9[0-9]{2}[\s\-]?[0-9]{3}[\s\-]?[0-9]{4}|0[1-8][0-9][\s\-]?[0-9]{4}[\s\-]?[0-9]{4}|\+[1-9][0-9]{7,13})(?![0-9])"""
+    // Matches USSD codes such as *141#, *780#, *100*10#
+    private val USSD_REGEX = Regex(
+        pattern = """(?<![0-9A-Za-z])(\*[0-9*]{2,18}#)"""
     )
 
-    private val URL_REGEX = Regex(
-        pattern = """(?i)\b(https?://[^\s<>"{}|\\^`\[\]]+)"""
+    // Matches Iranian mobile (+989/00989/09), landline (0xx-xxxxxxxx), 096xx call centers, or international (+xxx)
+    private val PHONE_REGEX = Regex(
+        pattern = """(?<![0-9A-Za-z+])((?:\+98|0098|0)9[0-9]{2}[\s\-]?[0-9]{3}[\s\-]?[0-9]{4}|0[1-8][0-9][\s\-]?[0-9]{4}[\s\-]?[0-9]{4}|0[1-8][0-9][\s\-]?[0-9]{3}[\s\-]?[0-9]{4}|096[0-9]{2}|\+[1-9][0-9]{6,14})(?![0-9])"""
     )
+
+    // Full scheme URLs (http / https)
+    private val FULL_URL_REGEX = Regex(
+        pattern = """(?i)(?<![A-Za-z0-9])(https?://[^\s<>"{}|\\^`\[\]]+)"""
+    )
+
+    // www. or bare domain URLs (e.g. nshn.ir/?lat=..., google.com/maps, example.ir)
+    private val BARE_DOMAIN_REGEX = Regex(
+        pattern = """(?i)(?<![A-Za-z0-9@./])((?:www\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.)+(?:ir|com|net|org|io|app|co|me|info|biz|gov|edu|uk|de|fr|ae|tr|ru|xyz|shop|online|site|store|link|ly|cc|gg|ai|dev|tech|club|news|tv|fm)(?::[0-9]{2,5})?(?:/[^\s<>"{}|\\^`\[\]]*)?)(?![A-Za-z0-9])"""
+    )
+
+    fun isSafeWebUrl(raw: String): Boolean {
+        val lower = raw.trim().lowercase(Locale.US)
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) return false
+        val withoutScheme = lower.removePrefix("https://").removePrefix("http://")
+        return withoutScheme.isNotBlank() && !withoutScheme.startsWith("/") && withoutScheme.contains('.')
+    }
+
+    fun isSafeGeoUri(raw: String): Boolean =
+        raw.trim().lowercase(Locale.US).startsWith("geo:")
 
     fun extract(
         body: String,
         otpCode: String? = null,
         maxItems: Int = 4
     ): List<SmartSmsEntity> {
+        val spans = extractInlineSpans(body = body, otpCode = otpCode)
+        val seen = mutableSetOf<String>()
+        val results = mutableListOf<SmartSmsEntity>()
+        for (span in spans) {
+            if (span.type != SmartEntityType.BANK_CARD &&
+                span.type != SmartEntityType.SHEBA &&
+                span.type != SmartEntityType.PHONE_NUMBER &&
+                span.type != SmartEntityType.URL
+            ) continue
+            if (seen.add(span.cleanValue)) {
+                results.add(
+                    SmartSmsEntity(
+                        type = span.type,
+                        cleanValue = span.cleanValue,
+                        displayLabel = span.displayLabel
+                    )
+                )
+            }
+            if (results.size >= maxItems) break
+        }
+        return results
+    }
+
+    /**
+     * Extracts sorted, non-overlapping clickable spans with exact character offsets inside [body].
+     * Persian/Arabic digits map 1-to-1 to ASCII digits, so ranges stay exact against the original text.
+     */
+    fun extractInlineSpans(
+        body: String,
+        otpCode: String? = null
+    ): List<SmartTextSpan> {
         if (body.isBlank()) return emptyList()
 
         val normalizedBody = normalizeDigitsToLatin(body)
-        val results = mutableListOf<SmartSmsEntity>()
-        val seenValues = mutableSetOf<String>()
-        val consumedRanges = mutableListOf<IntRange>()
         val normalizedOtp = otpCode?.let { normalizeDigitsToLatin(it).filter(Char::isDigit) }
+        val spans = mutableListOf<SmartTextSpan>()
+        val consumedRanges = mutableListOf<IntRange>()
 
         fun isOverlapping(range: IntRange): Boolean =
             consumedRanges.any { existing -> range.first <= existing.last && range.last >= existing.first }
 
-        // 1. Iranian Sheba (IR + 24 digits)
-        for (match in SHEBA_REGEX.findAll(normalizedBody)) {
-            val digits = match.groupValues[1].filter(Char::isDigit)
-            if (digits.length == 24) {
-                val cleanSheba = "IR$digits"
-                if (seenValues.add(cleanSheba)) {
-                    consumedRanges.add(match.range)
-                    val display = "IR${digits.take(4)}••${digits.takeLast(4)}"
-                    results.add(
-                        SmartSmsEntity(
-                            type = SmartEntityType.SHEBA,
-                            cleanValue = cleanSheba,
-                            displayLabel = display
+        fun trimUrlRange(raw: String, start: Int): Pair<String, Int> {
+            val trimmed = raw.trimEnd('.', ',', ')', ']', ';', '!', '?', '،', '؛', '؟', ':', '\'', '"')
+            return trimmed to (start + trimmed.length)
+        }
+
+        // 1. Geo URIs (e.g. geo:35.6892,51.3890?q=...)
+        for (match in GEO_REGEX.findAll(normalizedBody)) {
+            val (cleanGeo, endExclusive) = trimUrlRange(body.substring(match.range.first, match.range.last + 1), match.range.first)
+            if (isSafeGeoUri(cleanGeo)) {
+                val range = match.range.first until endExclusive
+                if (!range.isEmpty() && !isOverlapping(range)) {
+                    consumedRanges.add(range)
+                    spans.add(
+                        SmartTextSpan(
+                            type = SmartEntityType.GEO_URI,
+                            start = range.first,
+                            end = endExclusive,
+                            cleanValue = cleanGeo.replace(" ", ""),
+                            displayLabel = cleanGeo
                         )
                     )
                 }
             }
         }
 
-        // 2. 16-digit Bank Card Number (Luhn verified)
+        // 2. Full http/https URLs
+        for (match in FULL_URL_REGEX.findAll(body)) {
+            val g = match.groups[1] ?: continue
+            val (rawUrl, endExclusive) = trimUrlRange(g.value, g.range.first)
+            if (!isSafeWebUrl(rawUrl)) continue
+            val range = g.range.first until endExclusive
+            if (range.isEmpty() || isOverlapping(range)) continue
+            consumedRanges.add(range)
+            val hostPreview = rawUrl
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .removePrefix("www.")
+                .substringBefore('/')
+                .take(24)
+            spans.add(
+                SmartTextSpan(
+                    type = SmartEntityType.URL,
+                    start = range.first,
+                    end = endExclusive,
+                    cleanValue = rawUrl,
+                    displayLabel = hostPreview.ifBlank { rawUrl.take(24) }
+                )
+            )
+        }
+
+        // 3. Email addresses
+        for (match in EMAIL_REGEX.findAll(body)) {
+            val g = match.groups[1] ?: continue
+            val range = g.range
+            if (isOverlapping(range)) continue
+            consumedRanges.add(range)
+            val email = g.value.trim()
+            spans.add(
+                SmartTextSpan(
+                    type = SmartEntityType.EMAIL,
+                    start = range.first,
+                    end = range.last + 1,
+                    cleanValue = email,
+                    displayLabel = email
+                )
+            )
+        }
+
+        // 4. Bare domains & www. links (never overlaps with emails or full URLs)
+        for (match in BARE_DOMAIN_REGEX.findAll(body)) {
+            val g = match.groups[1] ?: continue
+            val (rawDomain, endExclusive) = trimUrlRange(g.value, g.range.first)
+            val range = g.range.first until endExclusive
+            if (range.isEmpty() || isOverlapping(range)) continue
+            val fullUrl = "https://$rawDomain"
+            if (!isSafeWebUrl(fullUrl)) continue
+            // Skip plain numbers or suspicious single-letter TLDs already filtered by regex
+            val firstLabel = rawDomain.substringBefore('.')
+            if (firstLabel.isEmpty() || firstLabel.all(Char::isDigit)) continue
+            consumedRanges.add(range)
+            val hostPreview = rawDomain.removePrefix("www.").substringBefore('/').take(24)
+            spans.add(
+                SmartTextSpan(
+                    type = SmartEntityType.URL,
+                    start = range.first,
+                    end = endExclusive,
+                    cleanValue = fullUrl,
+                    displayLabel = hostPreview.ifBlank { rawDomain.take(24) }
+                )
+            )
+        }
+
+        // 5. Iranian Sheba (IR + 24 digits)
+        for (match in SHEBA_REGEX.findAll(normalizedBody)) {
+            if (isOverlapping(match.range)) continue
+            val digits = match.groupValues[1].filter(Char::isDigit)
+            if (digits.length == 24) {
+                val cleanSheba = "IR$digits"
+                consumedRanges.add(match.range)
+                spans.add(
+                    SmartTextSpan(
+                        type = SmartEntityType.SHEBA,
+                        start = match.range.first,
+                        end = match.range.last + 1,
+                        cleanValue = cleanSheba,
+                        displayLabel = "IR${digits.take(4)}••${digits.takeLast(4)}"
+                    )
+                )
+            }
+        }
+
+        // 6. 16-digit Bank Card Number (Luhn verified)
         for (match in CARD_REGEX.findAll(normalizedBody)) {
             if (isOverlapping(match.range)) continue
             val digits = match.groupValues[1].filter(Char::isDigit)
             if (digits.length == 16 && isValidLuhn(digits) && isPlausibleCardPrefix(digits)) {
-                if (seenValues.add(digits)) {
-                    consumedRanges.add(match.range)
-                    val display = "${digits.take(4)}-••••-${digits.takeLast(4)}"
-                    results.add(
-                        SmartSmsEntity(
-                            type = SmartEntityType.BANK_CARD,
-                            cleanValue = digits,
-                            displayLabel = display
-                        )
+                consumedRanges.add(match.range)
+                spans.add(
+                    SmartTextSpan(
+                        type = SmartEntityType.BANK_CARD,
+                        start = match.range.first,
+                        end = match.range.last + 1,
+                        cleanValue = digits,
+                        displayLabel = "${digits.take(4)}-••••-${digits.takeLast(4)}"
                     )
-                }
+                )
             }
         }
 
-        // 3. Phone Numbers
+        // 7. USSD codes (*141#, *780*1#)
+        for (match in USSD_REGEX.findAll(normalizedBody)) {
+            val g = match.groups[1] ?: continue
+            if (isOverlapping(g.range)) continue
+            consumedRanges.add(g.range)
+            spans.add(
+                SmartTextSpan(
+                    type = SmartEntityType.USSD,
+                    start = g.range.first,
+                    end = g.range.last + 1,
+                    cleanValue = g.value,
+                    displayLabel = g.value
+                )
+            )
+        }
+
+        // 8. Phone Numbers
         for (match in PHONE_REGEX.findAll(normalizedBody)) {
-            if (isOverlapping(match.range)) continue
-            val raw = match.groupValues[1]
+            val g = match.groups[1] ?: continue
+            if (isOverlapping(g.range)) continue
+            val raw = g.value
             val cleanPhone = buildString {
                 raw.forEachIndexed { index, ch ->
                     if (ch.isDigit() || (index == 0 && ch == '+')) append(ch)
                 }
             }
             val digitsOnly = cleanPhone.filter(Char::isDigit)
-            if (digitsOnly.length < 8) continue
+            if (digitsOnly.length < 5) continue
             if (normalizedOtp != null && digitsOnly == normalizedOtp) continue
 
-            if (seenValues.add(cleanPhone)) {
-                consumedRanges.add(match.range)
-                results.add(
-                    SmartSmsEntity(
-                        type = SmartEntityType.PHONE_NUMBER,
-                        cleanValue = cleanPhone,
-                        displayLabel = cleanPhone
-                    )
+            consumedRanges.add(g.range)
+            spans.add(
+                SmartTextSpan(
+                    type = SmartEntityType.PHONE_NUMBER,
+                    start = g.range.first,
+                    end = g.range.last + 1,
+                    cleanValue = cleanPhone,
+                    displayLabel = cleanPhone
                 )
+            )
+        }
+
+        // 9. OTP Code exact highlight inside text
+        if (!normalizedOtp.isNullOrBlank() && normalizedOtp.length in 4..8) {
+            val idx = normalizedBody.indexOf(normalizedOtp)
+            if (idx >= 0) {
+                val range = idx until (idx + normalizedOtp.length)
+                if (!isOverlapping(range)) {
+                    consumedRanges.add(range)
+                    spans.add(
+                        SmartTextSpan(
+                            type = SmartEntityType.OTP,
+                            start = range.first,
+                            end = range.last + 1,
+                            cleanValue = normalizedOtp,
+                            displayLabel = normalizedOtp
+                        )
+                    )
+                }
             }
         }
 
-        // 4. Safe Web URLs (http / https only)
-        for (match in URL_REGEX.findAll(body)) {
-            val rawUrl = match.groupValues[1].trimEnd('.', ',', ')', ']', ';', '!', '?')
-            val lower = rawUrl.lowercase(Locale.US)
-            if (!lower.startsWith("https://") && !lower.startsWith("http://")) continue
-            if (seenValues.add(rawUrl)) {
-                val hostPreview = rawUrl
-                    .removePrefix("https://")
-                    .removePrefix("http://")
-                    .removePrefix("www.")
-                    .substringBefore('/')
-                    .take(24)
-                results.add(
-                    SmartSmsEntity(
-                        type = SmartEntityType.URL,
-                        cleanValue = rawUrl,
-                        displayLabel = hostPreview.ifBlank { rawUrl.take(24) }
-                    )
-                )
-            }
-        }
-
-        return results.take(maxItems)
+        return spans.sortedBy { it.start }
     }
 
     fun normalizeDigitsToLatin(input: String): String {
@@ -173,10 +354,7 @@ object SmartEntityExtractor {
     }
 
     private fun isPlausibleCardPrefix(digits: String): Boolean {
-        // Avoid all-same digits like 0000000000000000
         if (digits.toSet().size <= 2) return false
-        // Iranian Shetab cards start with 5 or 6 (e.g., 6037, 6104, 6219, 6274, 5892, 5022...)
-        // International Visa/Mastercard/Amex start with 4, 5, 6, or 2
         val first = digits.first()
         return first == '6' || first == '5' || first == '4' || first == '2'
     }

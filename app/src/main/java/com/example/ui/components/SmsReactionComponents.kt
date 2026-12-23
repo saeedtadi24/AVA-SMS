@@ -22,14 +22,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.StarOutline
@@ -403,6 +408,7 @@ fun AppleTapbackSpotlightOverlay(
     onToggleSpeak: () -> Unit,
     onToggleStar: () -> Unit,
     onCopy: () -> Unit,
+    onSelectText: () -> Unit = {},
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -502,13 +508,17 @@ fun AppleTapbackSpotlightOverlay(
                         Column(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            Text(
-                                text = message.body,
-                                style = scaledBodyStyle,
-                                color = textColor,
-                                maxLines = 8,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            SelectionContainer(
+                                modifier = Modifier
+                                    .heightIn(max = 260.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    text = message.body,
+                                    style = scaledBodyStyle,
+                                    color = textColor
+                                )
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = JalaliCalendar.formatFullDateTime(message.dateMillis, strings.isPersian),
@@ -575,6 +585,21 @@ fun AppleTapbackSpotlightOverlay(
                                     )
                                 },
                                 onClick = onCopy
+                            )
+                            SpotlightHairlineDivider()
+
+                            SpotlightActionRow(
+                                label = if (strings.isPersian) "انتخاب متن (جزئی یا کامل)" else "Select Text",
+                                icon = {
+                                    Icon(
+                                        Icons.Filled.SelectAll,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = onSelectText,
+                                modifier = Modifier.testTag("message_dialog_select_text_action")
                             )
                             SpotlightHairlineDivider()
 
