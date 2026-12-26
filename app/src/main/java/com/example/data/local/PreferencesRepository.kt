@@ -57,6 +57,10 @@ class PreferencesRepository(private val context: Context) {
         val BANK_CURRENCY_UNIT = stringPreferencesKey("bank_currency_unit")
         val IGNORED_BANK_MESSAGE_IDS = stringSetPreferencesKey("ignored_bank_message_ids")
         val IGNORED_BANK_SENDERS = stringSetPreferencesKey("ignored_bank_senders")
+        val TRASH_AUTO_DELETE_ENABLED = booleanPreferencesKey("trash_auto_delete_enabled")
+        val TRASH_RETENTION_DAYS = intPreferencesKey("trash_retention_days")
+        val PREVIOUS_DEFAULT_SMS_PACKAGE = stringPreferencesKey("previous_default_sms_package")
+        val GOOGLE_MESSAGES_MIGRATION_HANDLED = booleanPreferencesKey("google_messages_migration_handled")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.avaSmsDataStore.data.map { prefs ->
@@ -138,7 +142,11 @@ class PreferencesRepository(private val context: Context) {
             swipeEndToStartAction = swipeEndToStart,
             bankCurrencyUnit = bankCurrencyUnit,
             ignoredBankMessageIds = ignoredBankMessageIds,
-            ignoredBankSenders = ignoredBankSenders
+            ignoredBankSenders = ignoredBankSenders,
+            trashAutoDeleteEnabled = prefs[Keys.TRASH_AUTO_DELETE_ENABLED] ?: true,
+            trashRetentionDays = (prefs[Keys.TRASH_RETENTION_DAYS] ?: 30).coerceIn(1, 365),
+            previousDefaultSmsPackage = prefs[Keys.PREVIOUS_DEFAULT_SMS_PACKAGE].orEmpty(),
+            googleMessagesMigrationHandled = prefs[Keys.GOOGLE_MESSAGES_MIGRATION_HANDLED] ?: false
         )
     }
 
@@ -263,6 +271,24 @@ class PreferencesRepository(private val context: Context) {
             prefs.remove(Keys.IGNORED_BANK_MESSAGE_IDS)
             prefs.remove(Keys.IGNORED_BANK_SENDERS)
         }
+    }
+
+    suspend fun setTrashAutoDeleteEnabled(enabled: Boolean) {
+        context.avaSmsDataStore.edit { it[Keys.TRASH_AUTO_DELETE_ENABLED] = enabled }
+    }
+
+    suspend fun setTrashRetentionDays(days: Int) {
+        context.avaSmsDataStore.edit { it[Keys.TRASH_RETENTION_DAYS] = days.coerceIn(1, 365) }
+    }
+
+    suspend fun setPreviousDefaultSmsPackage(packageName: String) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        context.avaSmsDataStore.edit { it[Keys.PREVIOUS_DEFAULT_SMS_PACKAGE] = clean }
+    }
+
+    suspend fun setGoogleMessagesMigrationHandled(handled: Boolean) {
+        context.avaSmsDataStore.edit { it[Keys.GOOGLE_MESSAGES_MIGRATION_HANDLED] = handled }
     }
 
     suspend fun readNotificationConfig(): Pair<Boolean, Boolean> {

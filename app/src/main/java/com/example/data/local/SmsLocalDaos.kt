@@ -122,3 +122,33 @@ interface BlockedRuleDao {
     @Query("DELETE FROM blocked_rules WHERE isKeyword = 0 AND value = :value")
     suspend fun deleteBySenderValue(value: String)
 }
+
+@Dao
+interface TrashMessageDao {
+    @Query("SELECT * FROM trash_messages ORDER BY deletedAtMillis DESC, dateMillis DESC, id DESC")
+    fun observeAll(): Flow<List<TrashMessageEntity>>
+
+    @Query("SELECT COUNT(*) FROM trash_messages")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT * FROM trash_messages WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): TrashMessageEntity?
+
+    @Query("SELECT * FROM trash_messages WHERE trashGroupId = :groupId ORDER BY dateMillis ASC")
+    suspend fun getByGroupId(groupId: String): List<TrashMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<TrashMessageEntity>)
+
+    @Query("DELETE FROM trash_messages WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM trash_messages WHERE trashGroupId = :groupId")
+    suspend fun deleteByGroupId(groupId: String)
+
+    @Query("DELETE FROM trash_messages WHERE deletedAtMillis <= :cutoffMillis")
+    suspend fun deleteOlderThan(cutoffMillis: Long): Int
+
+    @Query("DELETE FROM trash_messages")
+    suspend fun clearAll()
+}

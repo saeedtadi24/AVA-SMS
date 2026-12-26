@@ -73,11 +73,13 @@ import com.example.ui.components.SpamBlockerSheet
 import com.example.ui.components.StarredMessagesBottomSheet
 import com.example.ui.screens.ArchivedScreen
 import com.example.ui.screens.ConversationScreen
+import com.example.ui.screens.GoogleMessagesMigrationDialog
 import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.NewMessageScreen
 import com.example.ui.screens.ScheduledScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SettingsTab
+import com.example.ui.screens.TrashScreen
 import com.example.ui.viewmodel.AvaSmsViewModel
 import com.example.util.LocalAppStrings
 import com.example.util.OfflineBackupExporter
@@ -140,6 +142,9 @@ fun AvaSmsApp(
     val incomingBanner by viewModel.incomingBanner.collectAsStateWithLifecycle()
     val pendingExternalShare by viewModel.pendingExternalShare.collectAsStateWithLifecycle()
     val draftThreadsCount by viewModel.draftThreadsCount.collectAsStateWithLifecycle()
+    val trashMessages by viewModel.trashMessages.collectAsStateWithLifecycle()
+    val trashCount by viewModel.trashCount.collectAsStateWithLifecycle()
+    val showGoogleMessagesMigrationPrompt by viewModel.showGoogleMessagesMigrationPrompt.collectAsStateWithLifecycle()
 
     // Hoisted LazyListState so returning from any conversation preserves exact scroll position
     val inboxListState = rememberLazyListState()
@@ -159,6 +164,7 @@ fun AvaSmsApp(
     var showSpamBlocker by rememberSaveable { mutableStateOf(false) }
     var showOtpCleaner by rememberSaveable { mutableStateOf(false) }
     var showBankInsights by rememberSaveable { mutableStateOf(false) }
+    var showTrashScreen by rememberSaveable { mutableStateOf(false) }
 
     var archiveBannerState by remember { mutableStateOf<ArchiveFeedbackBannerState?>(null) }
     var highlightedInboxThreadId by remember { mutableStateOf<Long?>(null) }
@@ -270,6 +276,7 @@ fun AvaSmsApp(
     }
 
     val requestDefaultSms: () -> Unit = {
+        viewModel.rememberCurrentDefaultSmsPackageBeforeSwitch()
         val intent = DefaultSmsHelper.createSetDefaultSmsIntent(context)
         if (intent != null) {
             runCatching { defaultSmsLauncher.launch(intent) }
@@ -303,6 +310,40 @@ fun AvaSmsApp(
                 }
             },
             onBack = { showBankInsights = false },
+            modifier = modifier
+        )
+        return
+    }
+
+    if (showTrashScreen) {
+        TrashScreen(
+            items = trashMessages,
+            autoDeleteEnabled = preferences.trashAutoDeleteEnabled,
+            retentionDays = preferences.trashRetentionDays,
+            isDefaultSmsApp = isDefaultSmsApp,
+            onAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
+            onRetentionDaysChange = viewModel::setTrashRetentionDays,
+            onRestoreItem = { item ->
+                viewModel.restoreTrashItem(
+                    item = item,
+                    successMsg = if (strings.isPersian) "پیامک بازیابی شد" else "Message restored",
+                    failedMsg = strings.defaultSmsRequiredAction
+                )
+            },
+            onRestoreGroup = { groupId ->
+                viewModel.restoreTrashGroup(
+                    groupId = groupId,
+                    successFormat = if (strings.isPersian) "%s پیامک بازیابی شد" else "Restored %s message(s)",
+                    failedMsg = strings.defaultSmsRequiredAction
+                )
+            },
+            onDeleteForever = viewModel::permanentlyDeleteTrashItem,
+            onEmptyTrash = {
+                viewModel.emptyTrash(
+                    doneMsg = if (strings.isPersian) "سطل زباله خالی شد" else "Trash emptied"
+                )
+            },
+            onBack = { showTrashScreen = false },
             modifier = modifier
         )
         return
@@ -442,7 +483,9 @@ fun AvaSmsApp(
                                 archivedCount = archivedThreads.size,
                                 latestArchivedSender = archivedThreads.firstOrNull()?.displayName.orEmpty(),
                                 highlightedThreadId = highlightedInboxThreadId,
-                                onOpenArchived = { currentDestination = MainDestination.ARCHIVED }
+                                onOpenArchived = { currentDestination = MainDestination.ARCHIVED },
+                                trashCount = trashCount,
+                                onOpenTrash = { showTrashScreen = true }
                             )
                             currentDestination == MainDestination.ARCHIVED -> ArchivedScreen(
                                 archivedThreads = archivedThreads,
@@ -508,6 +551,11 @@ fun AvaSmsApp(
                                 initialTab = requestedSettingsTab,
                                 initialTabTrigger = requestedSettingsTabTrigger,
                                 deviceContacts = remember(contacts) { contacts.map { it.name to it.phoneNumber } },
+                                trashCount = trashCount,
+                                onTrashAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
+                                onTrashRetentionDaysChange = viewModel::setTrashRetentionDays,
+                                onOpenTrash = { showTrashScreen = true },
+                                onOpenGoogleMessagesMigration = viewModel::triggerGoogleMessagesMigrationPrompt,
                                 onFeedback = viewModel::emitFeedback
                             )
                         }
@@ -697,7 +745,9 @@ fun AvaSmsApp(
                             archivedCount = archivedThreads.size,
                             latestArchivedSender = archivedThreads.firstOrNull()?.displayName.orEmpty(),
                             highlightedThreadId = highlightedInboxThreadId,
-                            onOpenArchived = { currentDestination = MainDestination.ARCHIVED }
+                            onOpenArchived = { currentDestination = MainDestination.ARCHIVED },
+                            trashCount = trashCount,
+                            onOpenTrash = { showTrashScreen = true }
                         )
                         currentDestination == MainDestination.SCHEDULED -> ScheduledScreen(
                             scheduledItems = scheduledMessages,
@@ -763,6 +813,11 @@ fun AvaSmsApp(
                             initialTab = requestedSettingsTab,
                             initialTabTrigger = requestedSettingsTabTrigger,
                             deviceContacts = remember(contacts) { contacts.map { it.name to it.phoneNumber } },
+                            trashCount = trashCount,
+                            onTrashAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
+                            onTrashRetentionDaysChange = viewModel::setTrashRetentionDays,
+                            onOpenTrash = { showTrashScreen = true },
+                            onOpenGoogleMessagesMigration = viewModel::triggerGoogleMessagesMigrationPrompt,
                             onFeedback = viewModel::emitFeedback
                         )
                     }
@@ -932,6 +987,18 @@ fun AvaSmsApp(
         onDismiss = viewModel::closeModelShare,
         onFeedback = viewModel::emitFeedback
     )
+
+    if (showGoogleMessagesMigrationPrompt) {
+        GoogleMessagesMigrationDialog(
+            onConfirmImport = { applySwipeDefaults ->
+                viewModel.runGoogleMessagesMigration(
+                    applySwipeDefaults = applySwipeDefaults,
+                    isPersian = strings.isPersian
+                )
+            },
+            onDismiss = viewModel::dismissGoogleMessagesMigrationPrompt
+        )
+    }
 }
 
 @Composable

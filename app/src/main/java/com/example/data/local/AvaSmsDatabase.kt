@@ -24,9 +24,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CustomBankRuleEntity::class,
         EmergencyContactEntity::class,
         SosWidgetEntity::class,
-        SosHistoryEntity::class
+        SosHistoryEntity::class,
+        TrashMessageEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AvaSmsDatabase : RoomDatabase() {
@@ -46,6 +47,7 @@ abstract class AvaSmsDatabase : RoomDatabase() {
     abstract fun emergencyContactDao(): EmergencyContactDao
     abstract fun sosWidgetDao(): SosWidgetDao
     abstract fun sosHistoryDao(): SosHistoryDao
+    abstract fun trashMessageDao(): TrashMessageDao
 
     companion object {
         @Volatile
@@ -281,6 +283,31 @@ abstract class AvaSmsDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trash_messages` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `originalMessageId` INTEGER NOT NULL,
+                        `threadId` INTEGER NOT NULL,
+                        `address` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `body` TEXT NOT NULL,
+                        `dateMillis` INTEGER NOT NULL,
+                        `isIncoming` INTEGER NOT NULL,
+                        `subscriptionId` INTEGER NOT NULL DEFAULT -1,
+                        `deletedAtMillis` INTEGER NOT NULL,
+                        `smsType` INTEGER NOT NULL DEFAULT 1,
+                        `wasStarred` INTEGER NOT NULL DEFAULT 0,
+                        `trashGroupId` TEXT NOT NULL DEFAULT '',
+                        `wasFromThreadDelete` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AvaSmsDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -288,7 +315,7 @@ abstract class AvaSmsDatabase : RoomDatabase() {
                     AvaSmsDatabase::class.java,
                     "ava_sms_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

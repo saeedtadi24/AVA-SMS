@@ -166,7 +166,11 @@ data class UserPreferences(
     val swipeEndToStartAction: SwipeRowAction = SwipeRowAction.DELETE,
     val bankCurrencyUnit: BankCurrencyUnit = BankCurrencyUnit.TOMAN,
     val ignoredBankMessageIds: Set<Long> = emptySet(),
-    val ignoredBankSenders: Set<String> = emptySet()
+    val ignoredBankSenders: Set<String> = emptySet(),
+    val trashAutoDeleteEnabled: Boolean = true,
+    val trashRetentionDays: Int = 30,
+    val previousDefaultSmsPackage: String = "",
+    val googleMessagesMigrationHandled: Boolean = false
 )
 
 enum class ScheduledSmsStatus {
@@ -203,6 +207,23 @@ data class StarredMessageItem(
     val dateMillis: Long,
     val isIncoming: Boolean,
     val starredAtMillis: Long
+)
+
+data class TrashMessageItem(
+    val id: Long,
+    val originalMessageId: Long,
+    val threadId: Long,
+    val address: String,
+    val displayName: String,
+    val body: String,
+    val dateMillis: Long,
+    val isIncoming: Boolean,
+    val subscriptionId: Int,
+    val deletedAtMillis: Long,
+    val smsType: Int,
+    val wasStarred: Boolean,
+    val trashGroupId: String,
+    val wasFromThreadDelete: Boolean
 )
 
 data class MessageReaction(

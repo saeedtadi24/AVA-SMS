@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoDelete
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Swipe
+import androidx.compose.material.icons.filled.SyncAlt
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Schedule
@@ -367,6 +369,11 @@ fun SettingsScreen(
     initialTab: SettingsTab = SettingsTab.GENERAL,
     initialTabTrigger: Int = 0,
     deviceContacts: List<Pair<String, String>> = emptyList(),
+    trashCount: Int = 0,
+    onTrashAutoDeleteChange: (Boolean) -> Unit = {},
+    onTrashRetentionDaysChange: (Int) -> Unit = {},
+    onOpenTrash: () -> Unit = {},
+    onOpenGoogleMessagesMigration: () -> Unit = {},
     onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -675,6 +682,114 @@ fun SettingsScreen(
                                         label = { Text(label) },
                                         modifier = Modifier.testTag("default_sim_chip_${sim.slotIndex}")
                                     )
+                                }
+                            }
+                        }
+
+                        // Trash & Auto-Delete Section
+                        SettingsSectionCard(
+                            title = if (strings.isPersian) "سطل زباله و حذف خودکار" else "Trash & Auto-Delete",
+                            icon = Icons.Filled.AutoDelete
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (strings.isPersian) "حذف خودکار پیام‌های قدیمی" else "Auto-delete old messages",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (strings.isPersian) {
+                                            "پیام‌های حذف‌شده ابتدا به سطل زباله منتقل می‌شوند."
+                                        } else {
+                                            "Deleted messages move to Trash before permanent removal."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Switch(
+                                    checked = preferences.trashAutoDeleteEnabled,
+                                    onCheckedChange = onTrashAutoDeleteChange,
+                                    modifier = Modifier.testTag("settings_trash_auto_delete_switch")
+                                )
+                            }
+                            if (preferences.trashAutoDeleteEnabled) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = if (strings.isPersian) "مدت نگهداری در سطل زباله:" else "Keep deleted messages for:",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    TRASH_RETENTION_DAY_OPTIONS.forEach { days ->
+                                        val label = if (strings.isPersian) {
+                                            val d = PhoneNumberUtilsExt.localizeDigits(days.toString(), true)
+                                            if (days == 30) "$d روز (پیش‌فرض)" else "$d روز"
+                                        } else {
+                                            if (days == 30) "$days d (Default)" else "$days days"
+                                        }
+                                        FilterChip(
+                                            selected = preferences.trashRetentionDays == days,
+                                            onClick = { onTrashRetentionDaysChange(days) },
+                                            label = { Text(label) },
+                                            modifier = Modifier.testTag("trash_retention_chip_$days")
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            FilledTonalButton(
+                                onClick = onOpenTrash,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_open_trash_button")
+                            ) {
+                                Icon(Icons.Filled.AutoDelete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                val cnt = PhoneNumberUtilsExt.localizeDigits(trashCount.toString(), strings.isPersian)
+                                Text(
+                                    if (strings.isPersian) "باز کردن سطل زباله ($cnt)" else "Open Trash ($cnt)"
+                                )
+                            }
+                        }
+
+                        if (isDefaultSmsApp) {
+                            SettingsSectionCard(
+                                title = if (strings.isPersian) "انتقال از Google Messages" else "Google Messages Import",
+                                icon = Icons.Filled.SyncAlt
+                            ) {
+                                Text(
+                                    text = if (strings.isPersian) {
+                                        "بازخوانی شماره‌های مسدودشده، پیش‌نویس‌ها، سیم‌کارت پیش‌فرض و ژست‌های سوایپ سازگار."
+                                    } else {
+                                        "Import system blocked numbers, SMS drafts, default SIM, and matching swipe gestures."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                FilledTonalButton(
+                                    onClick = onOpenGoogleMessagesMigration,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_google_migration_button")
+                                ) {
+                                    Icon(Icons.Filled.SyncAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(if (strings.isPersian) "انتقال تنظیمات قابل دسترس" else "Import Available Settings")
                                 }
                             }
                         }

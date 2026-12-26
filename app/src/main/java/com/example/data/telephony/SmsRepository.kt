@@ -1,12 +1,14 @@
 package com.example.data.telephony
 
 import android.content.Context
+import android.provider.Telephony
 import com.example.data.local.AvaSmsDatabase
 import com.example.data.local.BlockedRuleEntity
 import com.example.data.local.QuickTemplateEntity
 import com.example.data.local.ScheduledSmsEntity
 import com.example.data.local.StarredMessageEntity
 import com.example.data.local.ThreadMetadataEntity
+import com.example.data.local.TrashMessageEntity
 import com.example.model.BankFinanceSummary
 import com.example.model.BlockedRuleItem
 import com.example.model.ConversationThread
@@ -20,6 +22,7 @@ import com.example.model.SimInfo
 import com.example.model.SmsCategory
 import com.example.model.SmsMessage
 import com.example.model.StarredMessageItem
+import com.example.model.TrashMessageItem
 import com.example.sms.ScheduledSmsScheduler
 import com.example.sms.SmsNotificationHelper
 import com.example.sms.SmsSender
@@ -49,6 +52,7 @@ class SmsRepository(private val context: Context) {
     private val starredMessageDao = database.starredMessageDao()
     private val categoryRuleDao = database.categoryRuleDao()
     private val blockedRuleDao = database.blockedRuleDao()
+    private val trashMessageDao = database.trashMessageDao()
     private val telephonyDataSource = TelephonySmsDataSource(context)
 
     private val contactsCache = MutableStateFlow<List<DeviceContact>>(emptyList())
@@ -105,6 +109,29 @@ class SmsRepository(private val context: Context) {
     }
 
     val starredMessageIdsFlow: Flow<Set<Long>> = starredMessageDao.observeStarredIds().map { it.toSet() }
+
+    val trashMessagesFlow: Flow<List<TrashMessageItem>> = trashMessageDao.observeAll().map { list ->
+        list.map { entity ->
+            TrashMessageItem(
+                id = entity.id,
+                originalMessageId = entity.originalMessageId,
+                threadId = entity.threadId,
+                address = entity.address,
+                displayName = entity.displayName,
+                body = entity.body,
+                dateMillis = entity.dateMillis,
+                isIncoming = entity.isIncoming,
+                subscriptionId = entity.subscriptionId,
+                deletedAtMillis = entity.deletedAtMillis,
+                smsType = entity.smsType,
+                wasStarred = entity.wasStarred,
+                trashGroupId = entity.trashGroupId,
+                wasFromThreadDelete = entity.wasFromThreadDelete
+            )
+        }
+    }
+
+    val trashCountFlow: Flow<Int> = trashMessageDao.observeCount()
 
     val categoryRulesFlow: Flow<List<CustomCategoryRule>> = categoryRuleDao.observeAll().map { list ->
         val effective = if (list.isEmpty()) OfflineSmsAnalyzer.defaultBuiltInRuleEntities() else list
@@ -430,8 +457,33 @@ class SmsRepository(private val context: Context) {
     }
 
     suspend fun deleteExpiredOtps(messageIds: List<Long>): Int {
+        if (messageIds.isEmpty()) return 0
+        val snapshots = telephonyDataSource.loadSmsSnapshotsByIds(messageIds)
+        val now = System.currentTimeMillis()
+        val contactsMap = contactsByKeyCache.value
+        val trashEntities = snapshots.map { snap ->
+            val key = PhoneNumberUtilsExt.matchKey(snap.address)
+            TrashMessageEntity(
+                originalMessageId = snap.originalMessageId,
+                threadId = snap.threadId,
+                address = snap.address,
+                displayName = contactsMap[key]?.name ?: snap.address.ifBlank { "Unknown" },
+                body = snap.body,
+                dateMillis = snap.dateMillis,
+                isIncoming = snap.smsType == Telephony.Sms.MESSAGE_TYPE_INBOX,
+                subscriptionId = snap.subscriptionId,
+                deletedAtMillis = now,
+                smsType = snap.smsType,
+                wasStarred = starredMessageDao.getByMessageId(snap.originalMessageId) != null,
+                trashGroupId = "otp_$now",
+                wasFromThreadDelete = false
+            )
+        }
         val deleted = telephonyDataSource.deleteMessagesBatch(messageIds)
         if (deleted > 0) {
+            if (trashEntities.isNotEmpty()) {
+                trashMessageDao.insertAll(trashEntities)
+            }
             refreshThreadsOnly()
         }
         return deleted
@@ -597,21 +649,194 @@ class SmsRepository(private val context: Context) {
     }
 
     suspend fun deleteThread(thread: ConversationThread): Boolean {
+        val snapshots = telephonyDataSource.loadSmsSnapshotsByThread(thread.threadId)
+        val now = System.currentTimeMillis()
+        val groupId = "thread_${thread.threadId}_$now"
+        val trashEntities = snapshots.map { snap ->
+            TrashMessageEntity(
+                originalMessageId = snap.originalMessageId,
+                threadId = snap.threadId,
+                address = snap.address.ifBlank { thread.address },
+                displayName = thread.displayName.ifBlank { snap.address },
+                body = snap.body,
+                dateMillis = snap.dateMillis,
+                isIncoming = snap.smsType == Telephony.Sms.MESSAGE_TYPE_INBOX,
+                subscriptionId = snap.subscriptionId,
+                deletedAtMillis = now,
+                smsType = snap.smsType,
+                wasStarred = starredMessageDao.getByMessageId(snap.originalMessageId) != null,
+                trashGroupId = groupId,
+                wasFromThreadDelete = true
+            )
+        }
         val deleted = telephonyDataSource.deleteThread(thread.threadId)
         if (deleted) {
+            if (trashEntities.isNotEmpty()) {
+                trashMessageDao.insertAll(trashEntities)
+            }
+            snapshots.forEach { starredMessageDao.deleteByMessageId(it.originalMessageId) }
             metadataDao.deleteByKey(threadKey(thread.address, thread.threadId))
             refreshThreadsOnly()
         }
         return deleted
     }
 
-    suspend fun deleteMessage(messageId: Long): Boolean {
+    suspend fun deleteMessage(messageId: Long, fallbackDisplayName: String = ""): Boolean {
+        val snap = telephonyDataSource.loadSmsSnapshotById(messageId)
+        val wasStarred = starredMessageDao.getByMessageId(messageId) != null
         val deleted = telephonyDataSource.deleteMessage(messageId)
         if (deleted) {
+            if (snap != null) {
+                val key = PhoneNumberUtilsExt.matchKey(snap.address)
+                val resolvedName = fallbackDisplayName.ifBlank {
+                    contactsByKeyCache.value[key]?.name ?: snap.address.ifBlank { "Unknown" }
+                }
+                trashMessageDao.insertAll(
+                    listOf(
+                        TrashMessageEntity(
+                            originalMessageId = snap.originalMessageId,
+                            threadId = snap.threadId,
+                            address = snap.address,
+                            displayName = resolvedName,
+                            body = snap.body,
+                            dateMillis = snap.dateMillis,
+                            isIncoming = snap.smsType == Telephony.Sms.MESSAGE_TYPE_INBOX,
+                            subscriptionId = snap.subscriptionId,
+                            deletedAtMillis = System.currentTimeMillis(),
+                            smsType = snap.smsType,
+                            wasStarred = wasStarred,
+                            trashGroupId = "msg_${messageId}_${System.currentTimeMillis()}",
+                            wasFromThreadDelete = false
+                        )
+                    )
+                )
+            }
             starredMessageDao.deleteByMessageId(messageId)
             refreshThreadsOnly()
         }
         return deleted
+    }
+
+    suspend fun restoreTrashItem(item: TrashMessageItem): Boolean {
+        val restored = telephonyDataSource.restoreSmsToProvider(
+            address = item.address,
+            body = item.body,
+            dateMillis = item.dateMillis,
+            smsType = item.smsType,
+            subscriptionId = item.subscriptionId
+        ) ?: return false
+        val (newMsgId, newThreadId) = restored
+        if (item.wasStarred) {
+            starredMessageDao.upsert(
+                StarredMessageEntity(
+                    messageId = newMsgId,
+                    threadId = newThreadId,
+                    address = item.address,
+                    displayName = item.displayName,
+                    body = item.body,
+                    dateMillis = item.dateMillis,
+                    isIncoming = item.isIncoming,
+                    starredAtMillis = System.currentTimeMillis()
+                )
+            )
+        }
+        trashMessageDao.deleteById(item.id)
+        refreshThreadsOnly()
+        return true
+    }
+
+    suspend fun restoreTrashGroup(groupId: String): Int {
+        if (groupId.isBlank()) return 0
+        val entities = trashMessageDao.getByGroupId(groupId)
+        var restoredCount = 0
+        entities.forEach { entity ->
+            val restored = telephonyDataSource.restoreSmsToProvider(
+                address = entity.address,
+                body = entity.body,
+                dateMillis = entity.dateMillis,
+                smsType = entity.smsType,
+                subscriptionId = entity.subscriptionId
+            )
+            if (restored != null) {
+                restoredCount++
+                val (newMsgId, newThreadId) = restored
+                if (entity.wasStarred) {
+                    starredMessageDao.upsert(
+                        StarredMessageEntity(
+                            messageId = newMsgId,
+                            threadId = newThreadId,
+                            address = entity.address,
+                            displayName = entity.displayName,
+                            body = entity.body,
+                            dateMillis = entity.dateMillis,
+                            isIncoming = entity.isIncoming,
+                            starredAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                }
+                trashMessageDao.deleteById(entity.id)
+            }
+        }
+        if (restoredCount > 0) {
+            refreshThreadsOnly()
+        }
+        return restoredCount
+    }
+
+    suspend fun permanentlyDeleteTrashItem(id: Long) {
+        trashMessageDao.deleteById(id)
+    }
+
+    suspend fun emptyTrash() {
+        trashMessageDao.clearAll()
+    }
+
+    suspend fun purgeExpiredTrash(autoDeleteEnabled: Boolean, retentionDays: Int): Int {
+        if (!autoDeleteEnabled || retentionDays <= 0) return 0
+        val cutoffMillis = System.currentTimeMillis() - (retentionDays.toLong() * 24L * 60L * 60L * 1000L)
+        return trashMessageDao.deleteOlderThan(cutoffMillis)
+    }
+
+    suspend fun getBlockedRulesSync(): List<BlockedRuleEntity> = blockedRuleDao.getAllSync()
+
+    suspend fun importSystemDraftsAndBlocks(
+        blockedNumbers: List<String>,
+        drafts: List<Triple<Long, String, String>>
+    ): Pair<Int, Int> {
+        val existingBlocked = blockedRuleDao.getAllSync()
+        val existingKeys = existingBlocked
+            .filter { !it.isKeyword }
+            .map { PhoneNumberUtilsExt.matchKey(it.value).ifBlank { it.value.trim() } }
+            .toMutableSet()
+
+        var addedBlocks = 0
+        blockedNumbers.forEach { rawNum ->
+            val clean = rawNum.trim()
+            if (clean.isEmpty()) return@forEach
+            val key = PhoneNumberUtilsExt.matchKey(clean).ifBlank { clean }
+            if (existingKeys.add(key)) {
+                blockedRuleDao.insert(
+                    BlockedRuleEntity(
+                        value = clean,
+                        isKeyword = false,
+                        createdAtMillis = System.currentTimeMillis()
+                    )
+                )
+                addedBlocks++
+            }
+        }
+
+        var addedDrafts = 0
+        drafts.forEach { (threadId, address, body) ->
+            val cleanBody = body.trim()
+            if (cleanBody.isEmpty()) return@forEach
+            val existing = metadataDao.getByKey(threadKey(address, threadId))
+            if (existing?.draftText.isNullOrBlank()) {
+                saveDraft(address = address, threadId = threadId, draftText = cleanBody)
+                addedDrafts++
+            }
+        }
+        return addedBlocks to addedDrafts
     }
 
     suspend fun scheduleSms(

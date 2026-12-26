@@ -71,3 +71,21 @@ data class BlockedRuleEntity(
     val isKeyword: Boolean = false,
     val createdAtMillis: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "trash_messages")
+data class TrashMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val originalMessageId: Long,
+    val threadId: Long,
+    val address: String,
+    val displayName: String,
+    val body: String,
+    val dateMillis: Long,
+    val isIncoming: Boolean,
+    val subscriptionId: Int = -1,
+    val deletedAtMillis: Long = System.currentTimeMillis(),
+    val smsType: Int = 1,
+    val wasStarred: Boolean = false,
+    val trashGroupId: String = "",
+    val wasFromThreadDelete: Boolean = false
+)

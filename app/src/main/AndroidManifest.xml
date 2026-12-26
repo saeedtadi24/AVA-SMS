@@ -45,6 +45,7 @@
         tools:targetApi="s" />
 
     <queries>
+        <package android:name="com.google.android.apps.messaging" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>

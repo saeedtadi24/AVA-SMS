@@ -548,6 +548,146 @@ class TelephonySmsDataSource(private val context: Context) {
         totalDeleted
     }
 
+    data class SmsSnapshot(
+        val originalMessageId: Long,
+        val threadId: Long,
+        val address: String,
+        val body: String,
+        val dateMillis: Long,
+        val smsType: Int,
+        val subscriptionId: Int
+    )
+
+    suspend fun loadSmsSnapshotsByThread(threadId: Long): List<SmsSnapshot> =
+        withContext(Dispatchers.IO) {
+            if (threadId <= 0L || !DefaultSmsHelper.hasReadSmsPermission(context)) return@withContext emptyList()
+            querySmsSnapshots(
+                selection = "${Telephony.Sms.THREAD_ID} = ?",
+                selectionArgs = arrayOf(threadId.toString())
+            )
+        }
+
+    suspend fun loadSmsSnapshotById(messageId: Long): SmsSnapshot? =
+        withContext(Dispatchers.IO) {
+            if (messageId <= 0L || !DefaultSmsHelper.hasReadSmsPermission(context)) return@withContext null
+            querySmsSnapshots(
+                selection = "${Telephony.Sms._ID} = ?",
+                selectionArgs = arrayOf(messageId.toString())
+            ).firstOrNull()
+        }
+
+    suspend fun loadSmsSnapshotsByIds(messageIds: List<Long>): List<SmsSnapshot> =
+        withContext(Dispatchers.IO) {
+            if (messageIds.isEmpty() || !DefaultSmsHelper.hasReadSmsPermission(context)) return@withContext emptyList()
+            val out = mutableListOf<SmsSnapshot>()
+            messageIds.chunked(80).forEach { batch ->
+                val placeholders = batch.joinToString(",") { "?" }
+                val args = batch.map { it.toString() }.toTypedArray()
+                out.addAll(
+                    querySmsSnapshots(
+                        selection = "${Telephony.Sms._ID} IN ($placeholders)",
+                        selectionArgs = args
+                    )
+                )
+            }
+            out
+        }
+
+    private fun querySmsSnapshots(selection: String, selectionArgs: Array<String>): List<SmsSnapshot> {
+        val projection = arrayOf(
+            Telephony.Sms._ID,
+            Telephony.Sms.THREAD_ID,
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE,
+            Telephony.Sms.TYPE,
+            Telephony.Sms.SUBSCRIPTION_ID
+        )
+        val result = mutableListOf<SmsSnapshot>()
+        runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                "${Telephony.Sms.DATE} ASC"
+            )?.use { cursor ->
+                val idxId = cursor.getColumnIndex(Telephony.Sms._ID)
+                val idxThread = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
+                val idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                val idxBody = cursor.getColumnIndex(Telephony.Sms.BODY)
+                val idxDate = cursor.getColumnIndex(Telephony.Sms.DATE)
+                val idxType = cursor.getColumnIndex(Telephony.Sms.TYPE)
+                val idxSub = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+                while (cursor.moveToNext()) {
+                    result.add(
+                        SmsSnapshot(
+                            originalMessageId = if (idxId >= 0) cursor.getLong(idxId) else 0L,
+                            threadId = if (idxThread >= 0) cursor.getLong(idxThread) else -1L,
+                            address = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else "",
+                            body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else "",
+                            dateMillis = if (idxDate >= 0) cursor.getLong(idxDate) else System.currentTimeMillis(),
+                            smsType = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX,
+                            subscriptionId = if (idxSub >= 0) cursor.getInt(idxSub) else -1
+                        )
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Re-inserts a trashed SMS back into Android's Telephony SMS provider so it reappears
+     * inside its original conversation across AVA SMS and any other SMS client.
+     */
+    suspend fun restoreSmsToProvider(
+        address: String,
+        body: String,
+        dateMillis: Long,
+        smsType: Int,
+        subscriptionId: Int
+    ): Pair<Long, Long>? = withContext(Dispatchers.IO) {
+        if (!DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext null
+        runCatching {
+            val resolvedType = when (smsType) {
+                Telephony.Sms.MESSAGE_TYPE_SENT,
+                Telephony.Sms.MESSAGE_TYPE_DRAFT,
+                Telephony.Sms.MESSAGE_TYPE_OUTBOX,
+                Telephony.Sms.MESSAGE_TYPE_FAILED,
+                Telephony.Sms.MESSAGE_TYPE_QUEUED,
+                Telephony.Sms.MESSAGE_TYPE_INBOX -> smsType
+                else -> Telephony.Sms.MESSAGE_TYPE_INBOX
+            }
+            val values = android.content.ContentValues().apply {
+                put(Telephony.Sms.ADDRESS, address)
+                put(Telephony.Sms.BODY, body)
+                put(Telephony.Sms.DATE, dateMillis)
+                put(Telephony.Sms.DATE_SENT, dateMillis)
+                put(Telephony.Sms.TYPE, resolvedType)
+                put(Telephony.Sms.READ, 1)
+                put(Telephony.Sms.SEEN, 1)
+                if (subscriptionId > 0) {
+                    put(Telephony.Sms.SUBSCRIPTION_ID, subscriptionId)
+                }
+            }
+            val insertedUri = context.contentResolver.insert(Telephony.Sms.CONTENT_URI, values)
+                ?: return@runCatching null
+            val newId = insertedUri.lastPathSegment?.toLongOrNull() ?: return@runCatching null
+            var newThreadId = -1L
+            context.contentResolver.query(
+                insertedUri,
+                arrayOf(Telephony.Sms.THREAD_ID),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) newThreadId = c.getLong(0)
+            }
+            newId to newThreadId
+        }.getOrNull()
+    }
+
     suspend fun loadRecentInboxMessagesForAnalysis(maxCount: Int = 800): List<SmsMessage> =
         withContext(Dispatchers.IO) {
             if (!DefaultSmsHelper.hasReadSmsPermission(context)) return@withContext emptyList()

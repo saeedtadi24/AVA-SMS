@@ -29,11 +29,13 @@ import com.example.model.SmsCategory
 import com.example.model.SmsMessage
 import com.example.model.SmsMessageType
 import com.example.model.StarredMessageItem
+import com.example.model.TrashMessageItem
 import com.example.model.TtsEngineType
 import com.example.model.TtsVoiceGenderPreference
 import com.example.model.TtsVoicePersona
 import com.example.model.SwipeRowAction
 import com.example.model.UserPreferences
+import com.example.util.GoogleMessagesMigrationHelper
 import com.example.util.OfflineBackupExporter
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
@@ -261,6 +263,23 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             initialValue = emptySet()
         )
 
+    val trashMessages: StateFlow<List<TrashMessageItem>> = repository.trashMessagesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val trashCount: StateFlow<Int> = repository.trashCountFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = 0
+        )
+
+    private val _showGoogleMessagesMigrationPrompt = MutableStateFlow(false)
+    val showGoogleMessagesMigrationPrompt: StateFlow<Boolean> = _showGoogleMessagesMigrationPrompt.asStateFlow()
+
     val categoryRules: StateFlow<List<CustomCategoryRule>> = repository.categoryRulesFlow
         .stateIn(
             scope = viewModelScope,
@@ -457,6 +476,8 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         observeSmsSendStatus()
         seedOfflineQuickTemplates()
         seedDefaultCategoryRules()
+        purgeExpiredTrash()
+        checkGoogleMessagesMigrationEligibility()
     }
 
     private fun seedDefaultCategoryRules() {
@@ -674,9 +695,22 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshSystemState(forceReload: Boolean = false) {
         val hadReadPerm = _hasReadSmsPermission.value
+        val wasDefault = _isDefaultSmsApp.value
         val hasReadNow = DefaultSmsHelper.hasReadSmsPermission(appContext)
-        _isDefaultSmsApp.value = DefaultSmsHelper.isDefaultSmsApp(appContext)
+        val isDefaultNow = DefaultSmsHelper.isDefaultSmsApp(appContext)
+        if (!isDefaultNow) {
+            val currentDefaultPkg = GoogleMessagesMigrationHelper.getCurrentDefaultSmsPackage(appContext)
+            if (currentDefaultPkg.isNotBlank() && currentDefaultPkg != appContext.packageName) {
+                viewModelScope.launch {
+                    preferencesRepository.setPreviousDefaultSmsPackage(currentDefaultPkg)
+                }
+            }
+        }
+        _isDefaultSmsApp.value = isDefaultNow
         _hasReadSmsPermission.value = hasReadNow
+        if (isDefaultNow && !wasDefault) {
+            checkGoogleMessagesMigrationEligibility()
+        }
         val sims = repository.getActiveSims()
         _activeSims.value = sims
         if (_selectedSimId.value <= 0 && sims.isNotEmpty()) {
@@ -1371,25 +1405,180 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun isCurrentLocalePersian(): Boolean {
+        return when (preferences.value.language) {
+            AppLanguage.PERSIAN -> true
+            AppLanguage.ENGLISH -> false
+            AppLanguage.SYSTEM -> {
+                val lang = Locale.getDefault().language.lowercase(Locale.US)
+                lang == "fa" || lang == "per" || lang == "fas"
+            }
+        }
+    }
+
     fun deleteThread(thread: ConversationThread, defaultSmsRequiredMsg: String) {
         viewModelScope.launch {
             val deleted = repository.deleteThread(thread)
             if (!deleted) {
                 _uiEvent.tryEmit(defaultSmsRequiredMsg)
-            } else if (_activeConversationKey.value?.threadId == thread.threadId) {
-                closeConversation()
+            } else {
+                if (_activeConversationKey.value?.threadId == thread.threadId) {
+                    closeConversation()
+                }
+                _uiEvent.tryEmit(if (isCurrentLocalePersian()) "گفتگو به سطل زباله منتقل شد" else "Moved conversation to Trash")
             }
         }
     }
 
     fun deleteMessage(messageId: Long, defaultSmsRequiredMsg: String) {
         viewModelScope.launch {
-            val deleted = repository.deleteMessage(messageId)
+            val displayName = activeConversation.value?.displayName.orEmpty()
+            val deleted = repository.deleteMessage(messageId, fallbackDisplayName = displayName)
             if (!deleted) {
                 _uiEvent.tryEmit(defaultSmsRequiredMsg)
             } else {
                 reloadActiveConversationMessages()
+                _uiEvent.tryEmit(if (isCurrentLocalePersian()) "پیامک به سطل زباله منتقل شد" else "Moved message to Trash")
             }
+        }
+    }
+
+    fun setTrashAutoDeleteEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setTrashAutoDeleteEnabled(enabled)
+            if (enabled) {
+                repository.purgeExpiredTrash(true, preferencesRepository.preferencesFlow.first().trashRetentionDays)
+            }
+        }
+    }
+
+    fun setTrashRetentionDays(days: Int) {
+        val safeDays = days.coerceIn(1, 365)
+        viewModelScope.launch {
+            preferencesRepository.setTrashRetentionDays(safeDays)
+            val prefs = preferencesRepository.preferencesFlow.first()
+            repository.purgeExpiredTrash(prefs.trashAutoDeleteEnabled, safeDays)
+        }
+    }
+
+    fun purgeExpiredTrash() {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferencesFlow.first()
+            repository.purgeExpiredTrash(prefs.trashAutoDeleteEnabled, prefs.trashRetentionDays)
+        }
+    }
+
+    fun restoreTrashItem(item: TrashMessageItem, successMsg: String, failedMsg: String) {
+        viewModelScope.launch {
+            val ok = repository.restoreTrashItem(item)
+            _uiEvent.tryEmit(if (ok) successMsg else failedMsg)
+            if (ok) reloadActiveConversationMessages()
+        }
+    }
+
+    fun restoreTrashGroup(groupId: String, successFormat: String, failedMsg: String) {
+        viewModelScope.launch {
+            val count = repository.restoreTrashGroup(groupId)
+            if (count > 0) {
+                val countText = PhoneNumberUtilsExt.localizeDigits(count.toString(), isCurrentLocalePersian())
+                _uiEvent.tryEmit(String.format(successFormat, countText))
+                reloadActiveConversationMessages()
+            } else {
+                _uiEvent.tryEmit(failedMsg)
+            }
+        }
+    }
+
+    fun permanentlyDeleteTrashItem(id: Long) {
+        viewModelScope.launch {
+            repository.permanentlyDeleteTrashItem(id)
+        }
+    }
+
+    fun emptyTrash(doneMsg: String) {
+        viewModelScope.launch {
+            repository.emptyTrash()
+            _uiEvent.tryEmit(doneMsg)
+        }
+    }
+
+    fun rememberCurrentDefaultSmsPackageBeforeSwitch() {
+        val pkg = GoogleMessagesMigrationHelper.getCurrentDefaultSmsPackage(appContext)
+        if (pkg.isNotBlank() && pkg != appContext.packageName) {
+            viewModelScope.launch {
+                preferencesRepository.setPreviousDefaultSmsPackage(pkg)
+            }
+        }
+    }
+
+    fun checkGoogleMessagesMigrationEligibility() {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferencesFlow.first()
+            val isDefaultNow = DefaultSmsHelper.isDefaultSmsApp(appContext)
+            val shouldOffer = GoogleMessagesMigrationHelper.shouldOfferMigration(
+                context = appContext,
+                isDefaultSmsApp = isDefaultNow,
+                previousDefaultPackage = prefs.previousDefaultSmsPackage,
+                alreadyHandled = prefs.googleMessagesMigrationHandled
+            )
+            if (shouldOffer) {
+                _showGoogleMessagesMigrationPrompt.value = true
+            }
+        }
+    }
+
+    fun triggerGoogleMessagesMigrationPrompt() {
+        _showGoogleMessagesMigrationPrompt.value = true
+    }
+
+    fun dismissGoogleMessagesMigrationPrompt() {
+        _showGoogleMessagesMigrationPrompt.value = false
+        viewModelScope.launch {
+            preferencesRepository.setGoogleMessagesMigrationHandled(true)
+        }
+    }
+
+    fun runGoogleMessagesMigration(applySwipeDefaults: Boolean, isPersian: Boolean) {
+        _showGoogleMessagesMigrationPrompt.value = false
+        viewModelScope.launch {
+            val blocked = GoogleMessagesMigrationHelper.readSystemBlockedNumbers(appContext)
+            val drafts = GoogleMessagesMigrationHelper.readSystemDrafts(appContext)
+            val defaultSimId = GoogleMessagesMigrationHelper.readSystemDefaultSmsSubscriptionId()
+            val (blocksAdded, draftsAdded) = repository.importSystemDraftsAndBlocks(
+                blockedNumbers = blocked,
+                drafts = drafts
+            )
+            var simApplied = false
+            if (defaultSimId > 0) {
+                preferencesRepository.setDefaultSimSubscriptionId(defaultSimId)
+                simApplied = true
+            }
+            if (applySwipeDefaults) {
+                preferencesRepository.setSwipeStartToEndAction(SwipeRowAction.ARCHIVE)
+                preferencesRepository.setSwipeEndToStartAction(SwipeRowAction.DELETE)
+            }
+            preferencesRepository.setGoogleMessagesMigrationHandled(true)
+            refreshSystemState(forceReload = true)
+            val bText = PhoneNumberUtilsExt.localizeDigits(blocksAdded.toString(), isPersian)
+            val dText = PhoneNumberUtilsExt.localizeDigits(draftsAdded.toString(), isPersian)
+            val summary = if (isPersian) {
+                buildString {
+                    append("انتقال انجام شد: ")
+                    append("$bText شماره مسدود، ")
+                    append("$dText پیش‌نویس")
+                    if (simApplied) append("، سیم‌کارت پیش‌فرض")
+                    if (applySwipeDefaults) append(" و ژست‌های سوایپ")
+                }
+            } else {
+                buildString {
+                    append("Imported: ")
+                    append("$bText blocked, ")
+                    append("$dText drafts")
+                    if (simApplied) append(", default SIM")
+                    if (applySwipeDefaults) append(" & swipe gestures")
+                }
+            }
+            _uiEvent.tryEmit(summary)
         }
     }
 
@@ -1430,13 +1619,22 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         if (selected.isEmpty()) return
         viewModelScope.launch {
             var anyFailed = false
+            var movedCount = 0
             selected.forEach { thread ->
                 if (!repository.deleteThread(thread)) {
                     anyFailed = true
+                } else {
+                    movedCount++
                 }
             }
             if (anyFailed) {
                 _uiEvent.tryEmit(defaultSmsRequiredMsg)
+            } else if (movedCount > 0) {
+                val c = PhoneNumberUtilsExt.localizeDigits(movedCount.toString(), isCurrentLocalePersian())
+                _uiEvent.tryEmit(
+                    if (isCurrentLocalePersian()) "$c گفتگو به سطل زباله منتقل شد"
+                    else "$c conversation(s) moved to Trash"
+                )
             }
             clearSelection()
         }
