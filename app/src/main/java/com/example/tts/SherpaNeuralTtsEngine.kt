@@ -1,5 +1,6 @@
 package com.example.tts
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -71,6 +72,19 @@ class SherpaNeuralTtsEngine private constructor() {
     @Volatile
     private var activeCancelFlag: AtomicBoolean? = null
 
+    @Volatile
+    private var audioCache: TtsAudioCache? = null
+
+    fun initCache(context: Context) {
+        if (audioCache == null) {
+            synchronized(playbackLock) {
+                if (audioCache == null) {
+                    audioCache = TtsAudioCache(context.applicationContext)
+                }
+            }
+        }
+    }
+
     fun speak(
         modelFiles: ResolvedTtsModelFiles,
         chunks: List<String>,
@@ -97,11 +111,6 @@ class SherpaNeuralTtsEngine private constructor() {
         val job = scope.launch {
             var track: AudioTrack? = null
             try {
-                onSynthesizing()
-
-                val tts = getOrLoadTts(modelFiles, persona, profile)
-                if (sessionCancelled.get() || !isActive) return@launch
-
                 val chunkPairs = chunks
                     .map { raw ->
                         raw.trim() to PersianSpeechNormalizer.normalize(
@@ -118,7 +127,28 @@ class SherpaNeuralTtsEngine private constructor() {
                     return@launch
                 }
 
-                var sampleRate = tts.sampleRate().takeIf { it > 0 } ?: 22050
+                val cache = audioCache
+                val modelId = modelFiles.spec.id
+                val chunkKeys = chunkPairs.map { (rawChunk, normalizedChunk) ->
+                    val primaryInput = normalizedChunk.ifBlank { rawChunk }
+                    cache?.buildKey(
+                        modelId = modelId,
+                        personaName = persona.name,
+                        conversationalMode = conversationalMode,
+                        localeName = locale.name,
+                        effectiveRate = effectiveRate,
+                        normalizedText = primaryInput
+                    )
+                }
+
+                // Check if the first chunk is already cached so we don't even show synthesizing spinner
+                val firstCached = chunkKeys.firstOrNull()?.let { key -> cache?.get(modelId, key) }
+                if (firstCached == null) {
+                    onSynthesizing()
+                }
+
+                var loadedTts: OfflineTts? = null
+                var sampleRate = firstCached?.sampleRate ?: 22050
                 var playbackNotified = false
                 var totalFramesWritten = 0L
                 val totalChunks = chunkPairs.size
@@ -127,23 +157,60 @@ class SherpaNeuralTtsEngine private constructor() {
                     if (sessionCancelled.get() || !isActive) break
                     val (rawChunk, normalizedChunk) = pair
                     val primaryInput = normalizedChunk.ifBlank { rawChunk }
+                    val chunkHash = chunkKeys[index]
 
-                    var audio = engineMutex.withLock {
-                        if (sessionCancelled.get() || !isActive) null
-                        else tts.generate(text = primaryInput, sid = 0, speed = effectiveRate)
-                    } ?: break
-
-                    if (audio.samples.isEmpty() && rawChunk.isNotBlank() && rawChunk != primaryInput) {
-                        audio = engineMutex.withLock {
-                            if (sessionCancelled.get() || !isActive) null
-                            else tts.generate(text = rawChunk, sid = 0, speed = effectiveRate)
-                        } ?: break
+                    val cachedChunk = if (index == 0 && firstCached != null) {
+                        firstCached
+                    } else if (chunkHash != null) {
+                        cache?.get(modelId, chunkHash)
+                    } else {
+                        null
                     }
 
-                    if (sessionCancelled.get() || !isActive) break
-                    if (audio.samples.isEmpty()) continue
+                    val chunkSampleRate: Int
+                    val pcm16: ShortArray
 
-                    val chunkSampleRate = audio.sampleRate.takeIf { it > 0 } ?: sampleRate
+                    if (cachedChunk != null) {
+                        chunkSampleRate = cachedChunk.sampleRate
+                        pcm16 = cachedChunk.pcm16
+                    } else {
+                        if (!playbackNotified) {
+                            onSynthesizing()
+                        }
+                        val tts = loadedTts ?: getOrLoadTts(modelFiles, persona, profile).also {
+                            loadedTts = it
+                            if (sampleRate <= 0) {
+                                sampleRate = it.sampleRate().takeIf { sr -> sr > 0 } ?: 22050
+                            }
+                        }
+                        if (sessionCancelled.get() || !isActive) break
+
+                        var audio = engineMutex.withLock {
+                            if (sessionCancelled.get() || !isActive) null
+                            else tts.generate(text = primaryInput, sid = 0, speed = effectiveRate)
+                        } ?: break
+
+                        if (audio.samples.isEmpty() && rawChunk.isNotBlank() && rawChunk != primaryInput) {
+                            audio = engineMutex.withLock {
+                                if (sessionCancelled.get() || !isActive) null
+                                else tts.generate(text = rawChunk, sid = 0, speed = effectiveRate)
+                            } ?: break
+                        }
+
+                        if (sessionCancelled.get() || !isActive) break
+                        if (audio.samples.isEmpty()) continue
+
+                        chunkSampleRate = audio.sampleRate.takeIf { it > 0 }
+                            ?: tts.sampleRate().takeIf { it > 0 }
+                            ?: sampleRate
+                        val polished = polishAudioSamples(audio.samples, chunkSampleRate)
+                        pcm16 = floatToPcm16(polished)
+
+                        if (chunkHash != null && pcm16.isNotEmpty()) {
+                            cache?.put(modelId, chunkHash, CachedTtsChunk(chunkSampleRate, pcm16))
+                        }
+                    }
+
                     if (track == null || chunkSampleRate != sampleRate) {
                         if (track != null && totalFramesWritten > 0L) {
                             awaitTrackDrain(
@@ -172,8 +239,6 @@ class SherpaNeuralTtsEngine private constructor() {
                         track.play()
                     }
 
-                    val polished = polishAudioSamples(audio.samples, sampleRate)
-                    val pcm16 = floatToPcm16(polished)
                     if (!playbackNotified) {
                         playbackNotified = true
                         onPlaybackStarted()
@@ -288,6 +353,7 @@ class SherpaNeuralTtsEngine private constructor() {
 
     fun evictModel(modelId: String) {
         scope.launch {
+            audioCache?.evictModel(modelId)
             engineMutex.withLock {
                 if (cachedModelId == modelId) {
                     stop()

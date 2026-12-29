@@ -172,6 +172,65 @@ fun SosScreen(
     var showKeywordDialog by remember { mutableStateOf(false) }
     var showBgDisclosure by remember { mutableStateOf(false) }
 
+    val autoPickContactLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val picked = parsePickedPhoneContact(context, result.data)
+            if (picked == null) {
+                onFeedback(
+                    if (isPersian) "شماره معتبری از مخاطب انتخاب‌شده دریافت نشد"
+                    else "Could not read a valid phone number"
+                )
+            } else {
+                val (pickedName, pickedPhone) = picked
+                val matchKey = PhoneNumberUtilsExt.matchKey(pickedPhone)
+                scope.launch {
+                    val alreadyExists = withContext(Dispatchers.IO) {
+                        db.emergencyContactDao().getAllSync().any { it.matchKey == matchKey }
+                    }
+                    if (alreadyExists) {
+                        onFeedback(
+                            if (isPersian) "$pickedName قبلاً در لیست وجود دارد"
+                            else "$pickedName is already in the list"
+                        )
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            db.emergencyContactDao().upsert(
+                                EmergencyContact(
+                                    name = pickedName,
+                                    phoneNumber = pickedPhone,
+                                    matchKey = matchKey,
+                                    isPrimary = contacts.isEmpty(),
+                                    includeInManualSos = true,
+                                    allowKeywordRequest = true,
+                                    sortOrder = contacts.size,
+                                    createdAtMillis = System.currentTimeMillis()
+                                ).toEntity()
+                            )
+                        }
+                        SosAppWidgetProvider.updateAllWidgets(context)
+                        onFeedback(
+                            if (isPersian) "$pickedName از مخاطبین گوشی به لیست اضافه شد"
+                            else "$pickedName added from contacts"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val launchAutoPickContact: () -> Unit = {
+        runProtected {
+            runCatching {
+                autoPickContactLauncher.launch(createSystemPhoneContactPickIntent())
+            }.onFailure {
+                editingContact = null
+                showContactDialog = true
+            }
+        }
+    }
+
     val primaryCaregiver = remember(contacts) {
         contacts.firstOrNull { it.isPrimary } ?: contacts.firstOrNull()
     }
@@ -399,17 +458,12 @@ fun SosScreen(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
-                            onClick = {
-                                runProtected {
-                                    editingContact = null
-                                    showContactDialog = true
-                                }
-                            },
+                            onClick = launchAutoPickContact,
                             modifier = Modifier.testTag("add_emergency_contact_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.PersonAdd,
-                                contentDescription = if (isPersian) "افزودن مخاطب" else "Add contact"
+                                contentDescription = if (isPersian) "افزودن از مخاطبین گوشی" else "Add from contacts"
                             )
                         }
                     }
@@ -417,15 +471,27 @@ fun SosScreen(
                     if (contacts.isEmpty()) {
                         Text(
                             text = if (isPersian) {
-                                "هنوز شماره‌ای اضافه نشده است. دکمه افزودن را بزنید."
+                                "هنوز شماره‌ای اضافه نشده است. با زدن دکمه افزودن، نام و شماره به‌صورت خودکار از مخاطبین گوشی گرفته می‌شود."
                             } else {
-                                "No contacts added yet. Tap + to add trusted family members."
+                                "No contacts added yet. Tap Add to pick name and number straight from your phone contacts."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 8.dp)
                         )
-                        OutlinedButton(
+                        Button(
+                            onClick = launchAutoPickContact,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("add_first_contact_btn")
+                        ) {
+                            Icon(Icons.Filled.PersonAdd, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isPersian) "افزودن از مخاطبین گوشی" else "Add from Phone Contacts")
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextButton(
                             onClick = {
                                 runProtected {
                                     editingContact = null
@@ -434,9 +500,9 @@ fun SosScreen(
                             },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (isPersian) "افزودن اولین مخاطب" else "Add First Contact")
+                            Text(if (isPersian) "وارد کردن دستی شماره" else "Enter number manually")
                         }
                     } else {
                         contacts.forEachIndexed { idx, contact ->
@@ -516,6 +582,31 @@ fun SosScreen(
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = launchAutoPickContact,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isPersian) "افزودن از مخاطبین" else "From Contacts")
+                            }
+                            TextButton(
+                                onClick = {
+                                    runProtected {
+                                        editingContact = null
+                                        showContactDialog = true
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(if (isPersian) "ورود دستی" else "Manual")
                             }
                         }
                     }

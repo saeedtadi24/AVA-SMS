@@ -53,6 +53,7 @@ fun IncomingSmsHeadsUpBanner(
     onOpenConversation: (IncomingSmsLiveEvent) -> Unit,
     onCopyOtp: (IncomingSmsLiveEvent, String) -> Unit,
     onDismiss: () -> Unit,
+    lockedConversationKeys: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -77,6 +78,8 @@ fun IncomingSmsHeadsUpBanner(
             exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut()
         ) {
             event?.let { incoming ->
+                val isLockedChat = com.example.util.PhoneNumberUtilsExt.matchKey(incoming.address)
+                    .let { it.isNotEmpty() && it in lockedConversationKeys }
                 Surface(
                     modifier = Modifier
                         .widthIn(max = 560.dp)
@@ -121,7 +124,11 @@ fun IncomingSmsHeadsUpBanner(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = incoming.senderName.ifBlank { incoming.address },
+                                    text = if (isLockedChat) {
+                                        if (strings.isPersian) "گفتگوی قفل‌شده" else "Locked chat"
+                                    } else {
+                                        incoming.senderName.ifBlank { incoming.address }
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -143,7 +150,12 @@ fun IncomingSmsHeadsUpBanner(
                                 }
                             }
                             Text(
-                                text = incoming.body.replace('\n', ' '),
+                                text = if (isLockedChat) {
+                                    if (strings.isPersian) "پیامک جدید دریافت شد (محتوا مخفی است)"
+                                    else "New message (content hidden)"
+                                } else {
+                                    incoming.body.replace('\n', ' ')
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -151,7 +163,7 @@ fun IncomingSmsHeadsUpBanner(
                             )
                         }
 
-                        val otp = incoming.otpCode
+                        val otp = if (isLockedChat) null else incoming.otpCode
                         if (!otp.isNullOrBlank()) {
                             val localizedOtp = PhoneNumberUtilsExt.localizeDigits(otp, strings.isPersian)
                             FilledTonalButton(

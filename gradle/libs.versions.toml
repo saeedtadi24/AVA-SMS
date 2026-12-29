@@ -44,6 +44,7 @@ voskAndroid = "0.3.75"
 jna = "5.13.0"
 sherpaOnnx = "1.12.28"
 commonsCompress = "1.27.1"
+biometric = "1.1.0"
 
 
 [libraries]
@@ -102,6 +103,7 @@ vosk-android = { group = "com.alphacephei", name = "vosk-android", version.ref =
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 sherpa-onnx = { group = "com.k2fsa.sherpa.onnx", name = "sherpa-onnx", version.ref = "sherpaOnnx" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
+androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 
 
 [plugins]

@@ -192,9 +192,11 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     val alertMode = matchedRule?.alertMode ?: CategoryAlertMode.NORMAL
                     val customCategoryLabel = matchedRule?.name?.takeIf { it.isNotBlank() }
                     val threadUnreadCount = dataSource.countUnreadInThreadSync(threadId, sender).coerceAtLeast(1)
-                    val badgeEnabled = runCatching {
-                        PreferencesRepository(context).preferencesFlow.first().appIconBadgeEnabled
-                    }.getOrDefault(true)
+                    val privacyConfig = runCatching {
+                        PreferencesRepository(context).readNotificationPrivacyConfig()
+                    }.getOrNull()
+                    val hideAll = privacyConfig?.shouldHideContentFor(sender) ?: false
+                    val badgeEnabled = privacyConfig?.appIconBadgeEnabled ?: true
 
                     SmsNotificationHelper.showIncomingSmsNotification(
                         context = context,
@@ -207,6 +209,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         categoryLabel = customCategoryLabel,
                         isPersian = isPersian,
                         lockScreenPrivacy = lockScreenPrivacy,
+                        hideContentCompletely = hideAll,
                         timestampMillis = timestamp,
                         threadUnreadCount = threadUnreadCount,
                         showBadge = badgeEnabled
@@ -678,15 +681,16 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             .hasUnreadMessagesInThreadSync(threadId, address)
                         val viewingNow = IncomingSmsEventBus.isViewingConversation(threadId, address)
                         if (stillUnread && !viewingNow) {
-                            val (isPersian, lockScreenPrivacy) = runCatching {
-                                PreferencesRepository(context).readNotificationConfig()
-                            }.getOrDefault(true to false)
+                            val privacyConfig = runCatching {
+                                PreferencesRepository(context).readNotificationPrivacyConfig()
+                            }.getOrNull()
+                            val isPersian = privacyConfig?.isPersian ?: true
+                            val lockScreenPrivacy = privacyConfig?.lockScreenPrivacy ?: false
+                            val hideAll = privacyConfig?.shouldHideContentFor(address) ?: false
                             val threadUnreadCount = TelephonySmsDataSource(context)
                                 .countUnreadInThreadSync(threadId, address)
                                 .coerceAtLeast(1)
-                            val badgeEnabled = runCatching {
-                                PreferencesRepository(context).preferencesFlow.first().appIconBadgeEnabled
-                            }.getOrDefault(true)
+                            val badgeEnabled = privacyConfig?.appIconBadgeEnabled ?: true
                             SmsNotificationHelper.showIncomingSmsNotification(
                                 context = context,
                                 senderName = senderName,
@@ -698,6 +702,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 categoryLabel = categoryLabel,
                                 isPersian = isPersian,
                                 lockScreenPrivacy = lockScreenPrivacy,
+                                hideContentCompletely = hideAll,
                                 isReminder = true,
                                 threadUnreadCount = threadUnreadCount,
                                 showBadge = badgeEnabled
@@ -741,6 +746,12 @@ class ScheduledSmsReceiver : BroadcastReceiver() {
                     body = item.body,
                     subscriptionId = item.subscriptionId
                 )
+                val privacyConfig = runCatching {
+                    PreferencesRepository(context).readNotificationPrivacyConfig()
+                }.getOrNull()
+                val hideContent = privacyConfig?.shouldHideContentFor(item.recipientAddress) ?: false
+                val isPersian = privacyConfig?.isPersian ?: true
+
                 if (sendResult.isSuccess) {
                     dao.updateStatus(scheduledId, ScheduledSmsStatus.SENT.name)
                     IncomingSmsEventBus.notifyStoreChanged()
@@ -748,7 +759,9 @@ class ScheduledSmsReceiver : BroadcastReceiver() {
                         context = context,
                         recipientName = item.recipientName.ifBlank { item.recipientAddress },
                         body = item.body,
-                        success = true
+                        success = true,
+                        hideContent = hideContent,
+                        isPersian = isPersian
                     )
                 } else {
                     dao.updateStatus(scheduledId, ScheduledSmsStatus.FAILED.name)
@@ -756,7 +769,9 @@ class ScheduledSmsReceiver : BroadcastReceiver() {
                         context = context,
                         recipientName = item.recipientName.ifBlank { item.recipientAddress },
                         body = item.body,
-                        success = false
+                        success = false,
+                        hideContent = hideContent,
+                        isPersian = isPersian
                     )
                 }
             } finally {

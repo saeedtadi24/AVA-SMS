@@ -405,6 +405,7 @@ fun NewMessageScreen(
 fun ArchivedScreen(
     archivedThreads: List<ConversationThread>,
     activeSims: List<SimInfo>,
+    lockedConversationKeys: Set<String> = emptySet(),
     onThreadClick: (ConversationThread) -> Unit,
     onUnarchive: (ConversationThread) -> Unit,
     modifier: Modifier = Modifier
@@ -476,6 +477,7 @@ fun ArchivedScreen(
                     SwipeableArchivedRow(
                         thread = thread,
                         simInfo = if (activeSims.size > 1) simsById[thread.lastSubscriptionId] else null,
+                        isLocked = PhoneNumberUtilsExt.matchKey(thread.address) in lockedConversationKeys,
                         restoreLabel = fStrings.swipeUnarchiveLabel,
                         onClick = { onThreadClick(thread) },
                         onUnarchive = { onUnarchive(thread) },
@@ -491,6 +493,7 @@ fun ArchivedScreen(
 private fun SwipeableArchivedRow(
     thread: ConversationThread,
     simInfo: SimInfo?,
+    isLocked: Boolean = false,
     restoreLabel: String,
     onClick: () -> Unit,
     onUnarchive: () -> Unit,
@@ -669,6 +672,7 @@ private fun SwipeableArchivedRow(
                     thread = thread,
                     simInfo = simInfo,
                     isSelected = false,
+                    isLocked = isLocked,
                     onClick = onClick,
                     onLongClick = onUnarchive
                 )

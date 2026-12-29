@@ -2,20 +2,29 @@ package com.example
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
+import com.example.security.BiometricCapability
+import com.example.security.BiometricLockManager
 import com.example.sms.SmsNotificationHelper
 import com.example.ui.AvaSmsApp
+import com.example.ui.components.AppBiometricLockScreen
 import com.example.ui.theme.AvaSmsTheme
 import com.example.ui.viewmodel.AvaSmsViewModel
 import com.example.util.EnStrings
@@ -23,9 +32,15 @@ import com.example.util.FaStrings
 import com.example.util.LocalAppStrings
 import java.util.Locale
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val viewModel: AvaSmsViewModel by viewModels()
+    private val isAppUnlockedState = mutableStateOf(false)
+    private val lockErrorState = mutableStateOf<String?>(null)
+    private val lockNotEnrolledState = mutableStateOf(false)
+    private val lockResumeTrigger = mutableLongStateOf(0L)
+    private var lastBackgroundedAtMillis: Long = 0L
+    private var shouldRelockOnNextStart: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,6 +50,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            val activeConv by viewModel.activeConversation.collectAsStateWithLifecycle()
 
             val isPersian = when (prefs.language) {
                 AppLanguage.PERSIAN -> true
@@ -54,6 +70,61 @@ class MainActivity : ComponentActivity() {
             val strings = if (isPersian) FaStrings else EnStrings
             val layoutDirection = if (isPersian) LayoutDirection.Rtl else LayoutDirection.Ltr
 
+            val isActiveConvLocked = activeConv != null && prefs.isAddressLocked(activeConv?.address.orEmpty())
+            LaunchedEffect(prefs.appBiometricLockEnabled, isActiveConvLocked) {
+                if (prefs.appBiometricLockEnabled || isActiveConvLocked) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
+            val isAppUnlocked by isAppUnlockedState
+            val lockError by lockErrorState
+            val lockNotEnrolled by lockNotEnrolledState
+            val resumeTick by lockResumeTrigger
+
+            val triggerAppUnlockPrompt: () -> Unit = remember(isPersian) {
+                {
+                    val cap = BiometricLockManager.checkCapability(this@MainActivity)
+                    if (cap != BiometricCapability.AVAILABLE) {
+                        lockNotEnrolledState.value = true
+                        lockErrorState.value = null
+                    } else {
+                        lockNotEnrolledState.value = false
+                        lockErrorState.value = null
+                        BiometricLockManager.authenticate(
+                            activity = this@MainActivity,
+                            title = if (isPersian) "قفل بیومتریک AVA SMS" else "Unlock AVA SMS",
+                            subtitle = if (isPersian) "برای دسترسی به پیامک‌ها تأیید هویت کنید" else "Verify your identity to view messages",
+                            onSuccess = {
+                                lockErrorState.value = null
+                                isAppUnlockedState.value = true
+                            },
+                            onError = { msg, cancelled ->
+                                if (!cancelled && !msg.isNullOrBlank()) {
+                                    lockErrorState.value = msg
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            val mustShowAppLock = prefs.appBiometricLockEnabled && !isAppUnlocked
+
+            LaunchedEffect(mustShowAppLock, resumeTick) {
+                if (mustShowAppLock) {
+                    val cap = BiometricLockManager.checkCapability(this@MainActivity)
+                    if (cap != BiometricCapability.AVAILABLE) {
+                        lockNotEnrolledState.value = true
+                    } else {
+                        lockNotEnrolledState.value = false
+                        triggerAppUnlockPrompt()
+                    }
+                }
+            }
+
             AvaSmsTheme(
                 darkTheme = darkTheme,
                 dynamicColor = prefs.dynamicColor,
@@ -63,7 +134,21 @@ class MainActivity : ComponentActivity() {
                     LocalLayoutDirection provides layoutDirection,
                     LocalAppStrings provides strings
                 ) {
-                    AvaSmsApp(viewModel = viewModel)
+                    if (mustShowAppLock) {
+                        AppBiometricLockScreen(
+                            errorMessage = lockError,
+                            deviceNotEnrolled = lockNotEnrolled,
+                            onUnlockClick = triggerAppUnlockPrompt,
+                            onOpenSecuritySettings = {
+                                BiometricLockManager.openSecurityEnrollSettings(this@MainActivity)
+                            }
+                        )
+                    } else {
+                        AvaSmsApp(
+                            viewModel = viewModel,
+                            onMarkAppUnlocked = { isAppUnlockedState.value = true }
+                        )
+                    }
                 }
             }
         }
@@ -71,11 +156,37 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        val prefs = viewModel.preferences.value
+        if (prefs.appBiometricLockEnabled && !BiometricLockManager.isAuthenticationInProgress()) {
+            val timeoutMs = prefs.appLockAutoLockTimeoutSeconds * 1000L
+            val elapsed = if (lastBackgroundedAtMillis > 0L) {
+                System.currentTimeMillis() - lastBackgroundedAtMillis
+            } else {
+                Long.MAX_VALUE
+            }
+            if (shouldRelockOnNextStart || (isAppUnlockedState.value && elapsed >= timeoutMs)) {
+                isAppUnlockedState.value = false
+                lockErrorState.value = null
+            }
+            if (!isAppUnlockedState.value) {
+                lockResumeTrigger.longValue += 1L
+            }
+        }
+        shouldRelockOnNextStart = false
         com.example.sms.IncomingSmsEventBus.setAppForeground(true)
     }
 
     override fun onStop() {
         com.example.sms.IncomingSmsEventBus.setAppForeground(false)
+        if (!BiometricLockManager.isAuthenticationInProgress() && !isChangingConfigurations) {
+            lastBackgroundedAtMillis = System.currentTimeMillis()
+            if (viewModel.preferences.value.appBiometricLockEnabled &&
+                viewModel.preferences.value.appLockAutoLockTimeoutSeconds == 0
+            ) {
+                isAppUnlockedState.value = false
+                shouldRelockOnNextStart = true
+            }
+        }
         super.onStop()
     }
 

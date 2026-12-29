@@ -40,10 +40,12 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MarkChatRead
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -95,6 +97,8 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
+import com.example.security.BiometricCapability
+import com.example.security.BiometricLockManager
 import com.example.model.ScheduledSmsItem
 import com.example.model.ScheduledSmsStatus
 import com.example.model.SimInfo
@@ -373,12 +377,17 @@ fun SettingsScreen(
     onSwipeEndToStartActionChange: (SwipeRowAction) -> Unit = {},
     initialTab: SettingsTab = SettingsTab.GENERAL,
     initialTabTrigger: Int = 0,
+    onTabSelected: (SettingsTab) -> Unit = {},
     deviceContacts: List<Pair<String, String>> = emptyList(),
     trashCount: Int = 0,
     onTrashAutoDeleteChange: (Boolean) -> Unit = {},
     onTrashRetentionDaysChange: (Int) -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onOpenGoogleMessagesMigration: () -> Unit = {},
+    onAppBiometricLockChange: (Boolean) -> Unit = {},
+    onAppLockHideAllNotificationsChange: (Boolean) -> Unit = {},
+    onAppLockAutoLockTimeoutChange: (Int) -> Unit = {},
+    onOpenManageLockedChats: () -> Unit = {},
     onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -386,7 +395,7 @@ fun SettingsScreen(
     val fStrings = remember(strings.isPersian) { com.example.util.smartFeatureStrings(strings.isPersian) }
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
 
-    LaunchedEffect(initialTabTrigger) {
+    LaunchedEffect(initialTabTrigger, initialTab) {
         if (initialTabTrigger > 0) {
             selectedTab = initialTab
         }
@@ -502,7 +511,12 @@ fun SettingsScreen(
                 // Clean 4-Section Top Tab Bar
                 SettingsTopTabBar(
                     selectedTab = selectedTab,
-                    onSelectTab = { selectedTab = it }
+                    onSelectTab = { nextTab ->
+                        if (nextTab != selectedTab) {
+                            onTabSelected(nextTab)
+                            selectedTab = nextTab
+                        }
+                    }
                 )
 
                 HorizontalDivider(
@@ -557,6 +571,173 @@ fun SettingsScreen(
                                         Text(strings.setAsDefault)
                                     }
                                 }
+                            }
+                        }
+
+                        // Biometric App Lock & Privacy Section
+                        val biometricContext = LocalContext.current
+                        val biometricCapability = remember(biometricContext) {
+                            BiometricLockManager.checkCapability(biometricContext)
+                        }
+                        SettingsSectionCard(
+                            title = if (strings.isPersian) "قفل بیومتریک و حریم خصوصی" else "Biometric Lock & Privacy",
+                            icon = Icons.Filled.Fingerprint
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (strings.isPersian) "قفل برنامه با اثر انگشت / بیومتریک" else "App lock with biometrics",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = if (strings.isPersian) {
+                                            "هنگام باز کردن AVA SMS تأیید هویت انجام می‌شود و پیش‌نمایش پیام‌ها در اعلان‌ها مخفی می‌گردد."
+                                        } else {
+                                            "Require biometrics to open AVA SMS and hide message previews everywhere."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Switch(
+                                    checked = preferences.appBiometricLockEnabled,
+                                    onCheckedChange = onAppBiometricLockChange,
+                                    modifier = Modifier.testTag("settings_app_biometric_lock_switch")
+                                )
+                            }
+
+                            if (biometricCapability != BiometricCapability.AVAILABLE) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (strings.isPersian) {
+                                                "اثر انگشت یا قفل صفحه روی این گوشی تنظیم نشده است."
+                                            } else {
+                                                "No biometric or device screen lock is enrolled."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                        OutlinedButton(
+                                            onClick = { BiometricLockManager.openSecurityEnrollSettings(biometricContext) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("settings_enroll_biometric_button")
+                                        ) {
+                                            Text(
+                                                if (strings.isPersian) "تنظیم اثر انگشت در گوشی" else "Open Security Settings"
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (preferences.appBiometricLockEnabled) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (strings.isPersian) "مخفی‌سازی کامل متن همه اعلان‌ها" else "Hide all notification content",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (strings.isPersian) {
+                                                "فرستنده، متن پیام و کدهای یک‌بارمصرف در نوار اعلان نشان داده نمی‌شوند."
+                                            } else {
+                                                "Sender, message body, and OTP codes stay hidden in notifications."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Switch(
+                                        checked = preferences.appLockHideAllNotifications,
+                                        onCheckedChange = onAppLockHideAllNotificationsChange,
+                                        modifier = Modifier.testTag("settings_app_lock_hide_notifs_switch")
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = if (strings.isPersian) "قفل خودکار پس از خروج از برنامه" else "Auto-lock timeout",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                val timeoutOptions = listOf(
+                                    0 to if (strings.isPersian) "فوری" else "Immediately",
+                                    30 to if (strings.isPersian) "۳۰ ثانیه" else "30s",
+                                    60 to if (strings.isPersian) "۱ دقیقه" else "1 min",
+                                    300 to if (strings.isPersian) "۵ دقیقه" else "5 min"
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    timeoutOptions.forEach { (seconds, label) ->
+                                        FilterChip(
+                                            selected = preferences.appLockAutoLockTimeoutSeconds == seconds,
+                                            onClick = { onAppLockAutoLockTimeoutChange(seconds) },
+                                            label = { Text(label) },
+                                            modifier = Modifier.testTag("settings_lock_timeout_$seconds")
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Spacer(modifier = Modifier.height(12.dp))
+                            val lockedCountStr = PhoneNumberUtilsExt.localizeDigits(
+                                preferences.lockedConversationKeys.size.toString(),
+                                strings.isPersian
+                            )
+                            OutlinedButton(
+                                onClick = onOpenManageLockedChats,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_manage_locked_chats_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    if (strings.isPersian) {
+                                        "مدیریت گفتگوهای قفل‌شده ($lockedCountStr)"
+                                    } else {
+                                        "Manage locked chats ($lockedCountStr)"
+                                    }
+                                )
                             }
                         }
 

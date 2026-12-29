@@ -78,6 +78,7 @@ fun TrashScreen(
     onDeleteForever: (Long) -> Unit,
     onEmptyTrash: () -> Unit,
     onBack: () -> Unit,
+    lockedConversationKeys: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -290,10 +291,18 @@ fun TrashScreen(
                                     )
                                 }
                             }
+                            val isLockedItem = PhoneNumberUtilsExt.matchKey(item.address)
+                                .let { it.isNotEmpty() && it in lockedConversationKeys }
                             Text(
-                                text = item.body,
+                                text = if (isLockedItem) {
+                                    if (isPersian) "متن پیام به دلیل قفل گفتگو مخفی است"
+                                    else "Message content hidden (locked chat)"
+                                } else {
+                                    item.body
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = if (isLockedItem) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )

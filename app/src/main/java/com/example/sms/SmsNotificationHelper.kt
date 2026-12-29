@@ -137,6 +137,7 @@ object SmsNotificationHelper {
         categoryLabel: String? = null,
         isPersian: Boolean = true,
         lockScreenPrivacy: Boolean = false,
+        hideContentCompletely: Boolean = false,
         isReminder: Boolean = false,
         timestampMillis: Long = System.currentTimeMillis(),
         threadUnreadCount: Int = 1,
@@ -229,17 +230,17 @@ object SmsNotificationHelper {
             .setShowsUserInterface(false)
             .build()
 
-        // Action: Smart 15-Minute Snooze Reminder
+        // Action: Smart 15-Minute Snooze Reminder (scrub sensitive text when locked)
         val snoozeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_SNOOZE_REMINDER
             putExtra(EXTRA_THREAD_ID, threadId)
             putExtra(EXTRA_ADDRESS, address)
-            putExtra(EXTRA_SENDER_NAME, senderName)
-            putExtra(EXTRA_BODY, body)
+            putExtra(EXTRA_SENDER_NAME, if (hideContentCompletely) "" else senderName)
+            putExtra(EXTRA_BODY, if (hideContentCompletely) "" else body)
             putExtra(EXTRA_SUB_ID, subscriptionId)
             putExtra(EXTRA_NOTIFICATION_ID, notificationId)
             putExtra(EXTRA_ALERT_MODE, alertMode.name)
-            putExtra(EXTRA_CATEGORY_LABEL, categoryLabel)
+            putExtra(EXTRA_CATEGORY_LABEL, if (hideContentCompletely) null else categoryLabel)
         }
         val snoozePendingIntent = PendingIntent.getBroadcast(
             context,
@@ -294,9 +295,6 @@ object SmsNotificationHelper {
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_ava_sms)
             .setColor(BRAND_ACCENT_COLOR)
-            .setContentTitle(formattedTitle)
-            .setContentText(body)
-            .setStyle(messagingStyle)
             .setWhen(timestampMillis)
             .setShowWhen(true)
             .setPriority(priority)
@@ -314,55 +312,83 @@ object SmsNotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
 
-        // Lock-Screen Privacy Mode: hide sender & text on locked screen via setPublicVersion
-        if (lockScreenPrivacy) {
+        if (hideContentCompletely) {
+            // Biometric App Lock / Locked Conversation: never expose sender, text, OTP, or inline reply
+            val hiddenText = if (isReminder) {
+                if (isPersian) "یادآوری پیامک قفل‌شده" else "Locked SMS reminder"
+            } else {
+                if (isPersian) "پیامک جدید دریافت شد (قفل‌شده)" else "New locked message"
+            }
             val publicNotification = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_stat_ava_sms)
                 .setColor(BRAND_ACCENT_COLOR)
                 .setContentTitle("AVA SMS")
-                .setContentText(if (isPersian) "پیامک جدید دریافت شد" else "New SMS message")
+                .setContentText(if (isPersian) "پیامک جدید دریافت شد" else "New message")
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
                 .build()
             builder
+                .setContentTitle("AVA SMS")
+                .setContentText(hiddenText)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(publicNotification)
+            builder.addAction(markReadAction)
         } else {
-            builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-        }
+            builder
+                .setContentTitle(formattedTitle)
+                .setContentText(body)
+                .setStyle(messagingStyle)
 
-        // Attach up to 3 most relevant actions:
-        // - OTP SMS: [Copy OTP, Mark read, Snooze 15m]
-        // - Regular SMS: [Direct Reply, Mark read, Snooze 15m]
-        val otpCode = SmsClassifier.extractOtp(body)
-        if (otpCode != null) {
-            val copyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-                action = ACTION_COPY_OTP
-                putExtra(EXTRA_OTP_CODE, otpCode)
-                putExtra(EXTRA_THREAD_ID, threadId)
-                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            // Lock-Screen Privacy Mode: hide sender & text on locked screen via setPublicVersion
+            if (lockScreenPrivacy) {
+                val publicNotification = NotificationCompat.Builder(context, channelId)
+                    .setSmallIcon(R.drawable.ic_stat_ava_sms)
+                    .setColor(BRAND_ACCENT_COLOR)
+                    .setContentTitle("AVA SMS")
+                    .setContentText(if (isPersian) "پیامک جدید دریافت شد" else "New SMS message")
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setAutoCancel(true)
+                    .build()
+                builder
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setPublicVersion(publicNotification)
+            } else {
+                builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             }
-            val copyPendingIntent = PendingIntent.getBroadcast(
-                context,
-                notificationId + 30_000,
-                copyIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val localizedOtp = PhoneNumberUtilsExt.localizeDigits(otpCode, isPersian)
-            val copyLabel = if (isPersian) "کپی $localizedOtp" else "Copy $otpCode"
-            builder.addAction(
-                NotificationCompat.Action.Builder(
-                    android.R.drawable.ic_menu_save,
-                    copyLabel,
-                    copyPendingIntent
-                ).setShowsUserInterface(false).build()
-            )
-            builder.addAction(markReadAction)
-            builder.addAction(snoozeAction)
-        } else {
-            builder.addAction(replyAction)
-            builder.addAction(markReadAction)
-            builder.addAction(snoozeAction)
+
+            // Attach up to 3 most relevant actions:
+            // - OTP SMS: [Copy OTP, Mark read, Snooze 15m]
+            // - Regular SMS: [Direct Reply, Mark read, Snooze 15m]
+            val otpCode = SmsClassifier.extractOtp(body)
+            if (otpCode != null) {
+                val copyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                    action = ACTION_COPY_OTP
+                    putExtra(EXTRA_OTP_CODE, otpCode)
+                    putExtra(EXTRA_THREAD_ID, threadId)
+                    putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+                }
+                val copyPendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    notificationId + 30_000,
+                    copyIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val localizedOtp = PhoneNumberUtilsExt.localizeDigits(otpCode, isPersian)
+                val copyLabel = if (isPersian) "کپی $localizedOtp" else "Copy $otpCode"
+                builder.addAction(
+                    NotificationCompat.Action.Builder(
+                        android.R.drawable.ic_menu_save,
+                        copyLabel,
+                        copyPendingIntent
+                    ).setShowsUserInterface(false).build()
+                )
+                builder.addAction(markReadAction)
+                builder.addAction(snoozeAction)
+            } else {
+                builder.addAction(replyAction)
+                builder.addAction(markReadAction)
+                builder.addAction(snoozeAction)
+            }
         }
 
         when (alertMode) {
@@ -432,7 +458,9 @@ object SmsNotificationHelper {
         context: Context,
         recipientName: String,
         body: String,
-        success: Boolean
+        success: Boolean,
+        hideContent: Boolean = false,
+        isPersian: Boolean = true
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -442,16 +470,26 @@ object SmsNotificationHelper {
             if (!granted) return
         }
         ensureChannels(context)
-        val title = if (success) {
-            "AVA SMS • Scheduled sent to $recipientName"
+        val title = when {
+            hideContent && success -> if (isPersian) "AVA SMS • پیامک زمان‌بندی‌شده ارسال شد" else "AVA SMS • Scheduled SMS sent"
+            hideContent -> if (isPersian) "AVA SMS • خطا در ارسال زمان‌بندی‌شده" else "AVA SMS • Scheduled SMS failed"
+            success -> "AVA SMS • Scheduled sent to $recipientName"
+            else -> "AVA SMS • Scheduled failed ($recipientName)"
+        }
+        val contentText = if (hideContent) {
+            if (isPersian) "محتوای پیام مخفی است" else "Message content hidden"
         } else {
-            "AVA SMS • Scheduled failed ($recipientName)"
+            body
         }
         val notification = NotificationCompat.Builder(context, CHANNEL_SCHEDULED)
             .setSmallIcon(R.drawable.ic_stat_ava_sms)
             .setColor(BRAND_ACCENT_COLOR)
             .setContentTitle(title)
-            .setContentText(body)
+            .setContentText(contentText)
+            .setVisibility(
+                if (hideContent) NotificationCompat.VISIBILITY_PRIVATE
+                else NotificationCompat.VISIBILITY_PUBLIC
+            )
             .setAutoCancel(true)
             .build()
 

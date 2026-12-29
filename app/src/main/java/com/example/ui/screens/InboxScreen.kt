@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Drafts
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkChatRead
 import androidx.compose.material.icons.filled.MarkChatUnread
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -187,6 +188,8 @@ fun InboxScreen(
     onOpenArchived: () -> Unit = {},
     trashCount: Int = 0,
     onOpenTrash: () -> Unit = {},
+    lockedConversationKeys: Set<String> = emptySet(),
+    onBatchToggleLock: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -208,6 +211,20 @@ fun InboxScreen(
         searchQuery.isBlank() &&
         activeSearchFilters.isEmpty() &&
         selectedCategoryKey == SmsCategory.ALL.name
+
+    androidx.activity.compose.BackHandler(
+        enabled = inSelectionMode || isSearchFocused || searchQuery.isNotEmpty() || activeSearchFilters.isNotEmpty()
+    ) {
+        when {
+            inSelectionMode -> onClearSelection()
+            searchQuery.isNotEmpty() || activeSearchFilters.isNotEmpty() || isSearchFocused -> {
+                if (searchQuery.isNotEmpty()) onSearchQueryChange("")
+                if (activeSearchFilters.isNotEmpty()) onClearSearchFilters()
+                isSearchFocused = false
+                focusManager.clearFocus()
+            }
+        }
+    }
 
     LaunchedEffect(highlightedThreadId, threads) {
         val targetId = highlightedThreadId ?: return@LaunchedEffect
@@ -302,6 +319,15 @@ fun InboxScreen(
                             modifier = Modifier.testTag("batch_mark_read_button")
                         ) {
                             Icon(Icons.Filled.MarkChatRead, contentDescription = strings.markAsRead)
+                        }
+                        IconButton(
+                            onClick = onBatchToggleLock,
+                            modifier = Modifier.testTag("batch_lock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = if (strings.isPersian) "قفل / باز کردن گفتگو" else "Lock / Unlock chat"
+                            )
                         }
                         IconButton(
                             onClick = onBatchArchive,
@@ -451,6 +477,7 @@ fun InboxScreen(
                                     isSelected = thread.threadId in selectedThreadIds,
                                     isActivePane = thread.threadId == activeThreadId,
                                     isHighlighted = thread.threadId == highlightedThreadId,
+                                    isLocked = PhoneNumberUtilsExt.matchKey(thread.address) in lockedConversationKeys,
                                     swipeEnabled = !inSelectionMode,
                                     swipeRightAction = swipeRightAction,
                                     swipeLeftAction = swipeLeftAction,
@@ -483,6 +510,7 @@ fun InboxScreen(
                                 isSelected = thread.threadId in selectedThreadIds,
                                 isActivePane = thread.threadId == activeThreadId,
                                 isHighlighted = thread.threadId == highlightedThreadId,
+                                isLocked = PhoneNumberUtilsExt.matchKey(thread.address) in lockedConversationKeys,
                                 swipeEnabled = !inSelectionMode,
                                 swipeRightAction = swipeRightAction,
                                 swipeLeftAction = swipeLeftAction,
@@ -1125,6 +1153,7 @@ private fun SwipeableConversationRow(
     isSelected: Boolean,
     isActivePane: Boolean,
     isHighlighted: Boolean = false,
+    isLocked: Boolean = false,
     swipeEnabled: Boolean,
     swipeRightAction: SwipeRowAction,
     swipeLeftAction: SwipeRowAction,
@@ -1389,6 +1418,7 @@ private fun SwipeableConversationRow(
                 isSelected = isSelected,
                 isActivePane = isActivePane,
                 isHighlighted = isHighlighted,
+                isLocked = isLocked,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
@@ -1404,6 +1434,7 @@ fun ConversationRowItem(
     isSelected: Boolean,
     isActivePane: Boolean = false,
     isHighlighted: Boolean = false,
+    isLocked: Boolean = false,
     customRule: CustomCategoryRule? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -1464,15 +1495,29 @@ fun ConversationRowItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = thread.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f)
-                    )
+                    ) {
+                        if (isLocked) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = if (strings.isPersian) "گفتگوی قفل‌شده" else "Locked chat",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .padding(end = 5.dp)
+                                    .size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = thread.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (hasUnread) FontWeight.Bold else FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = JalaliCalendar.formatConversationTime(thread.dateMillis, strings.isPersian),
@@ -1490,25 +1535,41 @@ fun ConversationRowItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    val hasDraft = thread.draftText.isNotBlank()
+                    val hasDraft = !isLocked && thread.draftText.isNotBlank()
                     val snippetAnnotated = buildAnnotatedString {
-                        if (hasDraft) {
-                            withStyle(
-                                SpanStyle(
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            ) {
-                                append("${strings.draftLabel}: ")
+                        when {
+                            isLocked -> {
+                                withStyle(
+                                    SpanStyle(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                ) {
+                                    append(
+                                        if (strings.isPersian) "گفتگوی قفل‌شده • لمس برای مشاهده با اثر انگشت"
+                                        else "Locked chat • Tap to unlock"
+                                    )
+                                }
                             }
-                            append(thread.draftText.replace('\n', ' '))
-                        } else {
-                            append(
-                                SmsReactionParser.formatSnippetPreview(
-                                    snippet = thread.snippet,
-                                    isPersian = strings.isPersian
+                            hasDraft -> {
+                                withStyle(
+                                    SpanStyle(
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                ) {
+                                    append("${strings.draftLabel}: ")
+                                }
+                                append(thread.draftText.replace('\n', ' '))
+                            }
+                            else -> {
+                                append(
+                                    SmsReactionParser.formatSnippetPreview(
+                                        snippet = thread.snippet,
+                                        isPersian = strings.isPersian
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                     Text(

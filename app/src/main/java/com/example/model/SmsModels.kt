@@ -171,8 +171,17 @@ data class UserPreferences(
     val trashRetentionDays: Int = 30,
     val previousDefaultSmsPackage: String = "",
     val googleMessagesMigrationHandled: Boolean = false,
-    val appIconBadgeEnabled: Boolean = true
-)
+    val appIconBadgeEnabled: Boolean = true,
+    val appBiometricLockEnabled: Boolean = false,
+    val appLockHideAllNotifications: Boolean = true,
+    val appLockAutoLockTimeoutSeconds: Int = 0,
+    val lockedConversationKeys: Set<String> = emptySet()
+) {
+    fun isAddressLocked(address: String): Boolean {
+        val key = com.example.util.PhoneNumberUtilsExt.matchKey(address)
+        return key.isNotEmpty() && key in lockedConversationKeys
+    }
+}
 
 enum class ScheduledSmsStatus {
     PENDING,

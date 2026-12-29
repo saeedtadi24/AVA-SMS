@@ -358,6 +358,7 @@ fun StarredMessagesBottomSheet(
     onCopyText: (String) -> Unit,
     onRemoveStar: (Long) -> Unit,
     onOpenConversation: ((StarredMessageItem) -> Unit)? = null,
+    lockedConversationKeys: Set<String> = emptySet(),
     onDismiss: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -468,10 +469,18 @@ fun StarredMessagesBottomSheet(
 
                                 Spacer(modifier = Modifier.height(6.dp))
 
+                                val isItemLocked = com.example.util.PhoneNumberUtilsExt.matchKey(item.address)
+                                    .let { it.isNotEmpty() && it in lockedConversationKeys }
                                 Text(
-                                    text = item.body,
+                                    text = if (isItemLocked) {
+                                        if (strings.isPersian) "متن پیام به دلیل قفل گفتگو مخفی است"
+                                        else "Message content hidden (locked chat)"
+                                    } else {
+                                        item.body
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = if (isItemLocked) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface
                                 )
 
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -484,16 +493,18 @@ fun StarredMessagesBottomSheet(
                                     horizontalArrangement = Arrangement.End,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    IconButton(
-                                        onClick = { onCopyText(item.body) },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.ContentCopy,
-                                            contentDescription = strings.copyText,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(19.dp)
-                                        )
+                                    if (!isItemLocked) {
+                                        IconButton(
+                                            onClick = { onCopyText(item.body) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentCopy,
+                                                contentDescription = strings.copyText,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
                                     }
                                     if (onOpenConversation != null) {
                                         IconButton(

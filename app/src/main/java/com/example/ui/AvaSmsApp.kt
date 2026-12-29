@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -40,6 +41,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.telephony.DefaultSmsHelper
 import com.example.model.ConversationThread
@@ -63,10 +66,14 @@ import com.example.model.VoiceEngineType
 import com.example.ui.components.ArchiveFeedbackBanner
 import com.example.ui.components.ArchiveFeedbackBannerState
 import com.example.ui.accounting.PersonalAccountingScreen
+import com.example.security.BiometricCapability
+import com.example.security.BiometricLockManager
 import com.example.ui.components.CustomCategoryManagerSheet
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ExpiredOtpCleanerSheet
 import com.example.ui.components.IncomingSmsHeadsUpBanner
+import com.example.ui.components.LockedConversationPlaceholder
+import com.example.ui.components.ManageLockedConversationsDialog
 import com.example.ui.components.ModelShareDialog
 import com.example.ui.components.OfflineToolsHubSheet
 import com.example.ui.components.SpamBlockerSheet
@@ -97,9 +104,31 @@ enum class MainDestination {
     SETTINGS
 }
 
+private enum class NavOverlay {
+    NONE,
+    NEW_MESSAGE,
+    TRASH,
+    BANK_INSIGHTS,
+    OFFLINE_TOOLS,
+    STARRED,
+    CATEGORY_MANAGER,
+    SPAM_BLOCKER,
+    OTP_CLEANER
+}
+
+private data class NavSnapshot(
+    val destination: MainDestination,
+    val settingsTab: SettingsTab,
+    val overlay: NavOverlay = NavOverlay.NONE,
+    val conversationAddress: String? = null,
+    val conversationDisplayName: String? = null,
+    val conversationThreadId: Long? = null
+)
+
 @Composable
 fun AvaSmsApp(
     viewModel: AvaSmsViewModel,
+    onMarkAppUnlocked: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -145,19 +174,14 @@ fun AvaSmsApp(
     val trashMessages by viewModel.trashMessages.collectAsStateWithLifecycle()
     val trashCount by viewModel.trashCount.collectAsStateWithLifecycle()
     val showGoogleMessagesMigrationPrompt by viewModel.showGoogleMessagesMigrationPrompt.collectAsStateWithLifecycle()
+    val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
+    val hostActivity = context as? FragmentActivity
 
     // Hoisted LazyListState so returning from any conversation preserves exact scroll position
     val inboxListState = rememberLazyListState()
 
     var currentDestination by rememberSaveable { mutableStateOf(MainDestination.INBOX) }
     var showNewMessage by rememberSaveable { mutableStateOf(false) }
-
-    LaunchedEffect(pendingExternalShare?.eventId) {
-        if (pendingExternalShare != null) {
-            currentDestination = MainDestination.INBOX
-            showNewMessage = false
-        }
-    }
     var showStarredVault by rememberSaveable { mutableStateOf(false) }
     var showOfflineToolsHub by rememberSaveable { mutableStateOf(false) }
     var showCategoryManager by rememberSaveable { mutableStateOf(false) }
@@ -165,11 +189,327 @@ fun AvaSmsApp(
     var showOtpCleaner by rememberSaveable { mutableStateOf(false) }
     var showBankInsights by rememberSaveable { mutableStateOf(false) }
     var showTrashScreen by rememberSaveable { mutableStateOf(false) }
+    var showManageLockedChats by rememberSaveable { mutableStateOf(false) }
+    val unlockedConversationKeys = remember { mutableStateListOf<String>() }
 
     var archiveBannerState by remember { mutableStateOf<ArchiveFeedbackBannerState?>(null) }
     var highlightedInboxThreadId by remember { mutableStateOf<Long?>(null) }
     var requestedSettingsTab by remember { mutableStateOf(SettingsTab.GENERAL) }
     var requestedSettingsTabTrigger by remember { mutableStateOf(0) }
+    val navBackStack = remember { mutableStateListOf<NavSnapshot>() }
+
+    fun currentOverlay(): NavOverlay = when {
+        showBankInsights -> NavOverlay.BANK_INSIGHTS
+        showTrashScreen -> NavOverlay.TRASH
+        showNewMessage -> NavOverlay.NEW_MESSAGE
+        showCategoryManager -> NavOverlay.CATEGORY_MANAGER
+        showSpamBlocker -> NavOverlay.SPAM_BLOCKER
+        showOtpCleaner -> NavOverlay.OTP_CLEANER
+        showStarredVault -> NavOverlay.STARRED
+        showOfflineToolsHub -> NavOverlay.OFFLINE_TOOLS
+        else -> NavOverlay.NONE
+    }
+
+    fun applyOverlay(overlay: NavOverlay) {
+        showNewMessage = overlay == NavOverlay.NEW_MESSAGE
+        showTrashScreen = overlay == NavOverlay.TRASH
+        showBankInsights = overlay == NavOverlay.BANK_INSIGHTS
+        showOfflineToolsHub = overlay == NavOverlay.OFFLINE_TOOLS
+        showStarredVault = overlay == NavOverlay.STARRED
+        showCategoryManager = overlay == NavOverlay.CATEGORY_MANAGER
+        showSpamBlocker = overlay == NavOverlay.SPAM_BLOCKER
+        showOtpCleaner = overlay == NavOverlay.OTP_CLEANER
+    }
+
+    fun captureSnapshot(): NavSnapshot = NavSnapshot(
+        destination = currentDestination,
+        settingsTab = requestedSettingsTab,
+        overlay = currentOverlay(),
+        conversationAddress = activeConversation?.address,
+        conversationDisplayName = activeConversation?.displayName,
+        conversationThreadId = activeConversation?.threadId
+    )
+
+    fun pushBackSnapshot(snapshot: NavSnapshot = captureSnapshot()) {
+        if (navBackStack.lastOrNull() != snapshot) {
+            if (navBackStack.size >= 40) {
+                navBackStack.removeAt(0)
+            }
+            navBackStack.add(snapshot)
+        }
+    }
+
+    fun clearUnlockedKeyForAddress(address: String?) {
+        if (!address.isNullOrBlank()) {
+            val key = PhoneNumberUtilsExt.matchKey(address)
+            unlockedConversationKeys.removeAll { it == key }
+        }
+    }
+
+    fun markKeyUnlockedForAddress(address: String) {
+        val key = PhoneNumberUtilsExt.matchKey(address)
+        if (key.isNotBlank() && key !in unlockedConversationKeys) {
+            unlockedConversationKeys.add(key)
+        }
+    }
+
+    fun requireBiometric(
+        title: String,
+        subtitle: String,
+        onSuccess: () -> Unit
+    ) {
+        val act = hostActivity
+        if (act == null || BiometricLockManager.checkCapability(context) != BiometricCapability.AVAILABLE) {
+            viewModel.emitFeedback(
+                if (strings.isPersian) {
+                    "ابتدا اثر انگشت یا قفل صفحه گوشی را در تنظیمات سیستم فعال کنید."
+                } else {
+                    "Please enroll biometrics or a screen lock in device settings first."
+                }
+            )
+            return
+        }
+        BiometricLockManager.authenticate(
+            activity = act,
+            title = title,
+            subtitle = subtitle,
+            onSuccess = onSuccess,
+            onError = { msg, cancelled ->
+                if (!cancelled && !msg.isNullOrBlank()) {
+                    viewModel.emitFeedback(msg)
+                }
+            }
+        )
+    }
+
+    fun openConversationWithLockCheck(
+        address: String,
+        displayName: String,
+        openAction: () -> Unit
+    ) {
+        val key = PhoneNumberUtilsExt.matchKey(address)
+        val mustPrompt = address.isNotBlank() &&
+            preferences.isAddressLocked(address) &&
+            key !in unlockedConversationKeys
+        if (mustPrompt) {
+            requireBiometric(
+                title = if (strings.isPersian) "گفتگوی قفل‌شده" else "Locked Conversation",
+                subtitle = if (strings.isPersian) {
+                    "برای مشاهده پیام‌های «$displayName» تأیید هویت کنید"
+                } else {
+                    "Authenticate to view \"$displayName\""
+                },
+                onSuccess = {
+                    markKeyUnlockedForAddress(address)
+                    pushBackSnapshot()
+                    openAction()
+                }
+            )
+        } else {
+            pushBackSnapshot()
+            openAction()
+        }
+    }
+
+    val handleAppBiometricLockChange: (Boolean) -> Unit = { enabled ->
+        if (enabled) {
+            requireBiometric(
+                title = if (strings.isPersian) "فعال‌سازی قفل برنامه" else "Enable App Lock",
+                subtitle = if (strings.isPersian) {
+                    "برای قفل کردن AVA SMS با اثر انگشت تأیید هویت کنید"
+                } else {
+                    "Verify your identity to enable biometric app lock"
+                },
+                onSuccess = {
+                    onMarkAppUnlocked()
+                    viewModel.setAppBiometricLockEnabled(true)
+                    viewModel.emitFeedback(
+                        if (strings.isPersian) {
+                            "قفل برنامه فعال شد و نمایش متن اعلان‌ها مخفی می‌گردد"
+                        } else {
+                            "Biometric app lock enabled; notification previews hidden"
+                        }
+                    )
+                }
+            )
+        } else {
+            requireBiometric(
+                title = if (strings.isPersian) "غیرفعال‌سازی قفل برنامه" else "Disable App Lock",
+                subtitle = if (strings.isPersian) {
+                    "برای برداشتن قفل برنامه تأیید هویت کنید"
+                } else {
+                    "Verify your identity to disable biometric app lock"
+                },
+                onSuccess = {
+                    viewModel.setAppBiometricLockEnabled(false)
+                    viewModel.emitFeedback(
+                        if (strings.isPersian) "قفل برنامه غیرفعال شد" else "Biometric app lock disabled"
+                    )
+                }
+            )
+        }
+    }
+
+    val handleToggleConversationLock: (String, String) -> Unit = { address, _ ->
+        val isLocked = preferences.isAddressLocked(address)
+        if (isLocked) {
+            requireBiometric(
+                title = if (strings.isPersian) "حذف قفل گفتگو" else "Unlock Conversation",
+                subtitle = if (strings.isPersian) {
+                    "برای برداشتن قفل این گفتگو تأیید هویت کنید"
+                } else {
+                    "Verify your identity to remove the lock from this chat"
+                },
+                onSuccess = {
+                    viewModel.setConversationLocked(
+                        address = address,
+                        locked = false,
+                        toastMsg = if (strings.isPersian) "قفل گفتگو برداشته شد" else "Chat unlocked"
+                    )
+                }
+            )
+        } else {
+            markKeyUnlockedForAddress(address)
+            viewModel.setConversationLocked(
+                address = address,
+                locked = true,
+                toastMsg = if (strings.isPersian) {
+                    "گفتگو با اثر انگشت قفل شد"
+                } else {
+                    "Chat locked with biometrics"
+                }
+            )
+        }
+    }
+
+    val handleBatchToggleLock: () -> Unit = {
+        val selected = inboxThreads.filter { it.threadId in selectedThreadIds }
+        val willLock = selected.any { !preferences.isAddressLocked(it.address) }
+        if (willLock || selected.isEmpty()) {
+            viewModel.performBatchToggleLock(strings.isPersian)
+        } else {
+            requireBiometric(
+                title = if (strings.isPersian) "باز کردن گفتگوهای قفل‌شده" else "Unlock Selected Chats",
+                subtitle = if (strings.isPersian) {
+                    "برای برداشتن قفل گفتگوهای انتخاب‌شده تأیید هویت کنید"
+                } else {
+                    "Verify your identity to unlock the selected chats"
+                },
+                onSuccess = {
+                    viewModel.performBatchToggleLock(strings.isPersian)
+                }
+            )
+        }
+    }
+
+    fun navigateToDestination(dest: MainDestination, closeConvIfDifferent: Boolean = false) {
+        val overlay = currentOverlay()
+        if (dest != currentDestination || overlay != NavOverlay.NONE || (closeConvIfDifferent && activeConversation != null)) {
+            pushBackSnapshot()
+            currentDestination = dest
+            applyOverlay(NavOverlay.NONE)
+            if (closeConvIfDifferent && activeConversation != null) {
+                clearUnlockedKeyForAddress(activeConversation?.address)
+                viewModel.closeConversation()
+            }
+        }
+    }
+
+    fun openOverlay(overlay: NavOverlay) {
+        if (currentOverlay() != overlay) {
+            pushBackSnapshot()
+            applyOverlay(overlay)
+        }
+    }
+
+    fun navigateToSettingsTab(tab: SettingsTab) {
+        if (currentDestination == MainDestination.SETTINGS && tab != requestedSettingsTab) {
+            pushBackSnapshot()
+            requestedSettingsTab = tab
+        }
+    }
+
+    val openConversationTracked: (() -> Unit) -> Unit = { openAction ->
+        pushBackSnapshot()
+        openAction()
+    }
+
+    val navigateBack: () -> Unit = {
+        val previousOpenAddress = activeConversation?.address
+        if (pendingExternalShare != null) {
+            viewModel.cancelPendingExternalShare()
+            if (navBackStack.isNotEmpty()) {
+                val prev = navBackStack.removeAt(navBackStack.lastIndex)
+                currentDestination = prev.destination
+                requestedSettingsTab = prev.settingsTab
+                requestedSettingsTabTrigger += 1
+                applyOverlay(prev.overlay)
+                val addr = prev.conversationAddress
+                if (!addr.isNullOrBlank()) {
+                    if (PhoneNumberUtilsExt.matchKey(addr) != PhoneNumberUtilsExt.matchKey(previousOpenAddress.orEmpty())) {
+                        clearUnlockedKeyForAddress(previousOpenAddress)
+                    }
+                    viewModel.openConversationByAddress(
+                        address = addr,
+                        displayName = prev.conversationDisplayName.orEmpty(),
+                        preferredThreadId = prev.conversationThreadId ?: -1L
+                    )
+                } else if (activeConversation != null) {
+                    clearUnlockedKeyForAddress(previousOpenAddress)
+                    viewModel.closeConversation()
+                }
+            } else {
+                applyOverlay(NavOverlay.NONE)
+            }
+        } else if (navBackStack.isNotEmpty()) {
+            val prev = navBackStack.removeAt(navBackStack.lastIndex)
+            currentDestination = prev.destination
+            requestedSettingsTab = prev.settingsTab
+            requestedSettingsTabTrigger += 1
+            applyOverlay(prev.overlay)
+            val addr = prev.conversationAddress
+            if (!addr.isNullOrBlank()) {
+                if (PhoneNumberUtilsExt.matchKey(addr) != PhoneNumberUtilsExt.matchKey(previousOpenAddress.orEmpty())) {
+                    clearUnlockedKeyForAddress(previousOpenAddress)
+                }
+                viewModel.openConversationByAddress(
+                    address = addr,
+                    displayName = prev.conversationDisplayName.orEmpty(),
+                    preferredThreadId = prev.conversationThreadId ?: -1L
+                )
+            } else if (activeConversation != null) {
+                clearUnlockedKeyForAddress(previousOpenAddress)
+                viewModel.closeConversation()
+            }
+        } else {
+            when {
+                currentOverlay() != NavOverlay.NONE -> applyOverlay(NavOverlay.NONE)
+                activeConversation != null -> {
+                    clearUnlockedKeyForAddress(previousOpenAddress)
+                    viewModel.closeConversation()
+                }
+                currentDestination != MainDestination.INBOX -> currentDestination = MainDestination.INBOX
+            }
+        }
+    }
+
+    val canNavigateBack = navBackStack.isNotEmpty() ||
+        currentOverlay() != NavOverlay.NONE ||
+        pendingExternalShare != null ||
+        activeConversation != null ||
+        currentDestination != MainDestination.INBOX
+
+    BackHandler(enabled = canNavigateBack) {
+        navigateBack()
+    }
+
+    LaunchedEffect(pendingExternalShare?.eventId) {
+        if (pendingExternalShare != null) {
+            pushBackSnapshot()
+            currentDestination = MainDestination.INBOX
+            applyOverlay(NavOverlay.NONE)
+        }
+    }
 
     LaunchedEffect(highlightedInboxThreadId) {
         if (highlightedInboxThreadId != null) {
@@ -213,9 +553,11 @@ fun AvaSmsApp(
     }
 
     val openVoiceSettingsTab: (Boolean) -> Unit = { shouldCloseConversation ->
+        pushBackSnapshot()
         if (shouldCloseConversation) {
             viewModel.closeConversation()
         }
+        applyOverlay(NavOverlay.NONE)
         requestedSettingsTab = SettingsTab.VOICE_TYPING
         requestedSettingsTabTrigger += 1
         currentDestination = MainDestination.SETTINGS
@@ -297,19 +639,26 @@ fun AvaSmsApp(
     if (showBankInsights) {
         PersonalAccountingScreen(
             onOpenOriginalSms = { entry ->
-                showBankInsights = false
-                currentDestination = MainDestination.INBOX
                 val addr = entry.smsAddress
+                val label = entry.bankOrAccountName.ifBlank { entry.title }
                 if (!addr.isNullOrBlank()) {
-                    viewModel.openConversationByAddress(
-                        address = addr,
-                        displayName = entry.bankOrAccountName.ifBlank { entry.title },
-                        jumpToMessageId = entry.smsMessageId,
-                        preferredThreadId = entry.smsThreadId ?: -1L
-                    )
+                    openConversationWithLockCheck(addr, label) {
+                        applyOverlay(NavOverlay.NONE)
+                        currentDestination = MainDestination.INBOX
+                        viewModel.openConversationByAddress(
+                            address = addr,
+                            displayName = label,
+                            jumpToMessageId = entry.smsMessageId,
+                            preferredThreadId = entry.smsThreadId ?: -1L
+                        )
+                    }
+                } else {
+                    pushBackSnapshot()
+                    applyOverlay(NavOverlay.NONE)
+                    currentDestination = MainDestination.INBOX
                 }
             },
-            onBack = { showBankInsights = false },
+            onBack = navigateBack,
             modifier = modifier
         )
         return
@@ -321,6 +670,7 @@ fun AvaSmsApp(
             autoDeleteEnabled = preferences.trashAutoDeleteEnabled,
             retentionDays = preferences.trashRetentionDays,
             isDefaultSmsApp = isDefaultSmsApp,
+            lockedConversationKeys = preferences.lockedConversationKeys,
             onAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
             onRetentionDaysChange = viewModel::setTrashRetentionDays,
             onRestoreItem = { item ->
@@ -343,7 +693,7 @@ fun AvaSmsApp(
                     doneMsg = if (strings.isPersian) "سطل زباله خالی شد" else "Trash emptied"
                 )
             },
-            onBack = { showTrashScreen = false },
+            onBack = navigateBack,
             modifier = modifier
         )
         return
@@ -378,8 +728,7 @@ fun AvaSmsApp(
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
-                                    currentDestination = dest
-                                    showNewMessage = false
+                                    navigateToDestination(dest)
                                 },
                                 icon = {
                                     DestinationIcon(
@@ -418,12 +767,9 @@ fun AvaSmsApp(
                                 contacts = contacts,
                                 sharedContent = pendingExternalShare,
                                 recentThreads = inboxThreads,
-                                onBack = {
-                                    showNewMessage = false
-                                    viewModel.cancelPendingExternalShare()
-                                },
+                                onBack = navigateBack,
                                 onSelectRecipient = { addr, name ->
-                                    showNewMessage = false
+                                    applyOverlay(NavOverlay.NONE)
                                     if (pendingExternalShare != null) {
                                         viewModel.applySharedContentToRecipient(addr, name)
                                     } else {
@@ -458,17 +804,21 @@ fun AvaSmsApp(
                                     if (selectedThreadIds.isNotEmpty()) {
                                         viewModel.toggleThreadSelection(thread.threadId)
                                     } else {
-                                        viewModel.openConversation(thread)
+                                        openConversationWithLockCheck(thread.address, thread.displayName) {
+                                            viewModel.openConversation(thread)
+                                        }
                                     }
                                 },
                                 onThreadLongClick = { viewModel.toggleThreadSelection(it.threadId) },
+                                lockedConversationKeys = preferences.lockedConversationKeys,
+                                onBatchToggleLock = handleBatchToggleLock,
                                 swipeRightAction = preferences.swipeStartToEndAction,
                                 swipeLeftAction = preferences.swipeEndToStartAction,
                                 onSwipeArchive = archiveThreadWithBanner,
                                 onSwipeDelete = { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) },
                                 onSwipePin = swipePinWithFeedback,
                                 onSwipeToggleRead = swipeToggleReadWithFeedback,
-                                onNewMessageClick = { showNewMessage = true },
+                                onNewMessageClick = { openOverlay(NavOverlay.NEW_MESSAGE) },
                                 onSetDefaultSmsClick = requestDefaultSms,
                                 onGrantPermissionsClick = requestPermissions,
                                 onClearSelection = viewModel::clearSelection,
@@ -479,21 +829,26 @@ fun AvaSmsApp(
                                 onBatchArchive = batchArchiveWithBanner,
                                 onBatchMarkRead = viewModel::performBatchMarkRead,
                                 onBatchDelete = { viewModel.performBatchDelete(strings.defaultSmsRequiredAction) },
-                                onOpenStarred = { showStarredVault = true },
-                                onOpenOfflineTools = { showOfflineToolsHub = true },
-                                onOpenCategoryManager = { showCategoryManager = true },
-                                onOpenSettings = { currentDestination = MainDestination.SETTINGS },
+                                onOpenStarred = { openOverlay(NavOverlay.STARRED) },
+                                onOpenOfflineTools = { openOverlay(NavOverlay.OFFLINE_TOOLS) },
+                                onOpenCategoryManager = { openOverlay(NavOverlay.CATEGORY_MANAGER) },
+                                onOpenSettings = { navigateToDestination(MainDestination.SETTINGS) },
                                 archivedCount = archivedThreads.size,
                                 latestArchivedSender = archivedThreads.firstOrNull()?.displayName.orEmpty(),
                                 highlightedThreadId = highlightedInboxThreadId,
-                                onOpenArchived = { currentDestination = MainDestination.ARCHIVED },
+                                onOpenArchived = { navigateToDestination(MainDestination.ARCHIVED) },
                                 trashCount = trashCount,
-                                onOpenTrash = { showTrashScreen = true }
+                                onOpenTrash = { openOverlay(NavOverlay.TRASH) }
                             )
                             currentDestination == MainDestination.ARCHIVED -> ArchivedScreen(
                                 archivedThreads = archivedThreads,
                                 activeSims = activeSims,
-                                onThreadClick = { viewModel.openConversation(it) },
+                                lockedConversationKeys = preferences.lockedConversationKeys,
+                                onThreadClick = { thread ->
+                                    openConversationWithLockCheck(thread.address, thread.displayName) {
+                                        viewModel.openConversation(thread)
+                                    }
+                                },
                                 onUnarchive = unarchiveThreadWithBanner
                             )
                             currentDestination == MainDestination.SCHEDULED -> ScheduledScreen(
@@ -554,12 +909,17 @@ fun AvaSmsApp(
                                 onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction,
                                 initialTab = requestedSettingsTab,
                                 initialTabTrigger = requestedSettingsTabTrigger,
+                                onTabSelected = ::navigateToSettingsTab,
                                 deviceContacts = remember(contacts) { contacts.map { it.name to it.phoneNumber } },
                                 trashCount = trashCount,
                                 onTrashAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
                                 onTrashRetentionDaysChange = viewModel::setTrashRetentionDays,
-                                onOpenTrash = { showTrashScreen = true },
+                                onOpenTrash = { openOverlay(NavOverlay.TRASH) },
                                 onOpenGoogleMessagesMigration = viewModel::triggerGoogleMessagesMigrationPrompt,
+                                onAppBiometricLockChange = handleAppBiometricLockChange,
+                                onAppLockHideAllNotificationsChange = viewModel::setAppLockHideAllNotifications,
+                                onAppLockAutoLockTimeoutChange = viewModel::setAppLockAutoLockTimeoutSeconds,
+                                onOpenManageLockedChats = { showManageLockedChats = true },
                                 onFeedback = viewModel::emitFeedback
                             )
                         }
@@ -575,30 +935,54 @@ fun AvaSmsApp(
                         ) {
                             val active = activeConversation
                             if (active != null) {
-                                ConversationPaneHost(
-                                    viewModel = viewModel,
-                                    active = active,
-                                    preferences = preferences,
-                                    categoryRules = categoryRules,
-                                    voiceModelStates = voiceModelStates,
-                                    ttsModelStates = ttsModelStates,
-                                    quickTemplates = quickTemplates,
-                                    starredMessages = starredMessages,
-                                    starredMessageIds = starredMessageIds,
-                                    activeSims = activeSims,
-                                    selectedSimId = selectedSimId,
-                                    showBackButton = false,
-                                    onToggleArchiveThread = { thread ->
-                                        if (thread.isArchived) {
-                                            unarchiveThreadWithBanner(thread)
-                                        } else {
-                                            archiveThreadWithBanner(thread)
+                                val isActiveLocked = preferences.isAddressLocked(active.address)
+                                val isActiveSessionUnlocked = PhoneNumberUtilsExt.matchKey(active.address) in unlockedConversationKeys
+                                if (isActiveLocked && !isActiveSessionUnlocked) {
+                                    LockedConversationPlaceholder(
+                                        displayName = active.displayName,
+                                        onUnlockClick = {
+                                            requireBiometric(
+                                                title = if (strings.isPersian) "گفتگوی قفل‌شده" else "Locked Conversation",
+                                                subtitle = if (strings.isPersian) {
+                                                    "برای مشاهده پیام‌های «${active.displayName}» تأیید هویت کنید"
+                                                } else {
+                                                    "Authenticate to view \"${active.displayName}\""
+                                                },
+                                                onSuccess = { markKeyUnlockedForAddress(active.address) }
+                                            )
                                         }
-                                    },
-                                    onOpenVoiceSettings = {
-                                        openVoiceSettingsTab(false)
-                                    }
-                                )
+                                    )
+                                } else {
+                                    ConversationPaneHost(
+                                        viewModel = viewModel,
+                                        active = active,
+                                        preferences = preferences,
+                                        categoryRules = categoryRules,
+                                        voiceModelStates = voiceModelStates,
+                                        ttsModelStates = ttsModelStates,
+                                        quickTemplates = quickTemplates,
+                                        starredMessages = starredMessages,
+                                        starredMessageIds = starredMessageIds,
+                                        activeSims = activeSims,
+                                        selectedSimId = selectedSimId,
+                                        showBackButton = false,
+                                        isConversationLocked = isActiveLocked,
+                                        onToggleConversationLock = {
+                                            handleToggleConversationLock(active.address, active.displayName)
+                                        },
+                                        onToggleArchiveThread = { thread ->
+                                            if (thread.isArchived) {
+                                                unarchiveThreadWithBanner(thread)
+                                            } else {
+                                                archiveThreadWithBanner(thread)
+                                            }
+                                        },
+                                        onOpenVoiceSettings = {
+                                            openVoiceSettingsTab(false)
+                                        },
+                                        onBack = navigateBack
+                                    )
+                                }
                             } else {
                                 EmptyStateView(
                                     title = strings.appName,
@@ -633,7 +1017,7 @@ fun AvaSmsApp(
                                 val selected = currentDestination == dest
                                 NavigationBarItem(
                                     selected = selected,
-                                    onClick = { currentDestination = dest },
+                                    onClick = { navigateToDestination(dest, closeConvIfDifferent = true) },
                                     icon = {
                                         DestinationIcon(
                                             destination = dest,
@@ -657,40 +1041,63 @@ fun AvaSmsApp(
                         .padding(bottom = innerPadding.calculateBottomPadding())
                 ) {
                     when {
-                        active != null -> ConversationPaneHost(
-                            viewModel = viewModel,
-                            active = active,
-                            preferences = preferences,
-                            categoryRules = categoryRules,
-                            voiceModelStates = voiceModelStates,
-                            ttsModelStates = ttsModelStates,
-                            quickTemplates = quickTemplates,
-                            starredMessages = starredMessages,
-                            starredMessageIds = starredMessageIds,
-                            activeSims = activeSims,
-                            selectedSimId = selectedSimId,
-                            showBackButton = true,
-                            onToggleArchiveThread = { thread ->
-                                if (thread.isArchived) {
-                                    unarchiveThreadWithBanner(thread)
-                                } else {
-                                    archiveThreadWithBanner(thread)
-                                }
-                            },
-                            onOpenVoiceSettings = {
-                                openVoiceSettingsTab(true)
+                        active != null -> {
+                            val isActiveLocked = preferences.isAddressLocked(active.address)
+                            val isActiveSessionUnlocked = PhoneNumberUtilsExt.matchKey(active.address) in unlockedConversationKeys
+                            if (isActiveLocked && !isActiveSessionUnlocked) {
+                                LockedConversationPlaceholder(
+                                    displayName = active.displayName,
+                                    onUnlockClick = {
+                                        requireBiometric(
+                                            title = if (strings.isPersian) "گفتگوی قفل‌شده" else "Locked Conversation",
+                                            subtitle = if (strings.isPersian) {
+                                                "برای مشاهده پیام‌های «${active.displayName}» تأیید هویت کنید"
+                                            } else {
+                                                "Authenticate to view \"${active.displayName}\""
+                                            },
+                                            onSuccess = { markKeyUnlockedForAddress(active.address) }
+                                        )
+                                    }
+                                )
+                            } else {
+                                ConversationPaneHost(
+                                    viewModel = viewModel,
+                                    active = active,
+                                    preferences = preferences,
+                                    categoryRules = categoryRules,
+                                    voiceModelStates = voiceModelStates,
+                                    ttsModelStates = ttsModelStates,
+                                    quickTemplates = quickTemplates,
+                                    starredMessages = starredMessages,
+                                    starredMessageIds = starredMessageIds,
+                                    activeSims = activeSims,
+                                    selectedSimId = selectedSimId,
+                                    showBackButton = true,
+                                    isConversationLocked = isActiveLocked,
+                                    onToggleConversationLock = {
+                                        handleToggleConversationLock(active.address, active.displayName)
+                                    },
+                                    onToggleArchiveThread = { thread ->
+                                        if (thread.isArchived) {
+                                            unarchiveThreadWithBanner(thread)
+                                        } else {
+                                            archiveThreadWithBanner(thread)
+                                        }
+                                    },
+                                    onOpenVoiceSettings = {
+                                        openVoiceSettingsTab(true)
+                                    },
+                                    onBack = navigateBack
+                                )
                             }
-                        )
+                        }
                         showNewMessage || pendingExternalShare != null -> NewMessageScreen(
                             contacts = contacts,
                             sharedContent = pendingExternalShare,
                             recentThreads = inboxThreads,
-                            onBack = {
-                                showNewMessage = false
-                                viewModel.cancelPendingExternalShare()
-                            },
+                            onBack = navigateBack,
                             onSelectRecipient = { addr, name ->
-                                showNewMessage = false
+                                applyOverlay(NavOverlay.NONE)
                                 if (pendingExternalShare != null) {
                                     viewModel.applySharedContentToRecipient(addr, name)
                                 } else {
@@ -724,17 +1131,21 @@ fun AvaSmsApp(
                                 if (selectedThreadIds.isNotEmpty()) {
                                     viewModel.toggleThreadSelection(thread.threadId)
                                 } else {
-                                    viewModel.openConversation(thread)
+                                    openConversationWithLockCheck(thread.address, thread.displayName) {
+                                        viewModel.openConversation(thread)
+                                    }
                                 }
                             },
                             onThreadLongClick = { viewModel.toggleThreadSelection(it.threadId) },
+                            lockedConversationKeys = preferences.lockedConversationKeys,
+                            onBatchToggleLock = handleBatchToggleLock,
                             swipeRightAction = preferences.swipeStartToEndAction,
                             swipeLeftAction = preferences.swipeEndToStartAction,
                             onSwipeArchive = archiveThreadWithBanner,
                             onSwipeDelete = { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) },
                             onSwipePin = swipePinWithFeedback,
                             onSwipeToggleRead = swipeToggleReadWithFeedback,
-                            onNewMessageClick = { showNewMessage = true },
+                            onNewMessageClick = { openOverlay(NavOverlay.NEW_MESSAGE) },
                             onSetDefaultSmsClick = requestDefaultSms,
                             onGrantPermissionsClick = requestPermissions,
                             onClearSelection = viewModel::clearSelection,
@@ -745,16 +1156,16 @@ fun AvaSmsApp(
                             onBatchArchive = batchArchiveWithBanner,
                             onBatchMarkRead = viewModel::performBatchMarkRead,
                             onBatchDelete = { viewModel.performBatchDelete(strings.defaultSmsRequiredAction) },
-                            onOpenStarred = { showStarredVault = true },
-                            onOpenOfflineTools = { showOfflineToolsHub = true },
-                            onOpenCategoryManager = { showCategoryManager = true },
-                            onOpenSettings = { currentDestination = MainDestination.SETTINGS },
+                            onOpenStarred = { openOverlay(NavOverlay.STARRED) },
+                            onOpenOfflineTools = { openOverlay(NavOverlay.OFFLINE_TOOLS) },
+                            onOpenCategoryManager = { openOverlay(NavOverlay.CATEGORY_MANAGER) },
+                            onOpenSettings = { navigateToDestination(MainDestination.SETTINGS) },
                             archivedCount = archivedThreads.size,
                             latestArchivedSender = archivedThreads.firstOrNull()?.displayName.orEmpty(),
                             highlightedThreadId = highlightedInboxThreadId,
-                            onOpenArchived = { currentDestination = MainDestination.ARCHIVED },
+                            onOpenArchived = { navigateToDestination(MainDestination.ARCHIVED) },
                             trashCount = trashCount,
-                            onOpenTrash = { showTrashScreen = true }
+                            onOpenTrash = { openOverlay(NavOverlay.TRASH) }
                         )
                         currentDestination == MainDestination.SCHEDULED -> ScheduledScreen(
                             scheduledItems = scheduledMessages,
@@ -765,7 +1176,12 @@ fun AvaSmsApp(
                         currentDestination == MainDestination.ARCHIVED -> ArchivedScreen(
                             archivedThreads = archivedThreads,
                             activeSims = activeSims,
-                            onThreadClick = { viewModel.openConversation(it) },
+                            lockedConversationKeys = preferences.lockedConversationKeys,
+                            onThreadClick = { thread ->
+                                openConversationWithLockCheck(thread.address, thread.displayName) {
+                                    viewModel.openConversation(thread)
+                                }
+                            },
                             onUnarchive = unarchiveThreadWithBanner
                         )
                         currentDestination == MainDestination.SETTINGS -> SettingsScreen(
@@ -820,12 +1236,17 @@ fun AvaSmsApp(
                             onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction,
                             initialTab = requestedSettingsTab,
                             initialTabTrigger = requestedSettingsTabTrigger,
+                            onTabSelected = ::navigateToSettingsTab,
                             deviceContacts = remember(contacts) { contacts.map { it.name to it.phoneNumber } },
                             trashCount = trashCount,
                             onTrashAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
                             onTrashRetentionDaysChange = viewModel::setTrashRetentionDays,
-                            onOpenTrash = { showTrashScreen = true },
+                            onOpenTrash = { openOverlay(NavOverlay.TRASH) },
                             onOpenGoogleMessagesMigration = viewModel::triggerGoogleMessagesMigrationPrompt,
+                            onAppBiometricLockChange = handleAppBiometricLockChange,
+                            onAppLockHideAllNotificationsChange = viewModel::setAppLockHideAllNotifications,
+                            onAppLockAutoLockTimeoutChange = viewModel::setAppLockAutoLockTimeoutSeconds,
+                            onOpenManageLockedChats = { showManageLockedChats = true },
                             onFeedback = viewModel::emitFeedback
                         )
                     }
@@ -836,10 +1257,13 @@ fun AvaSmsApp(
         // Live In-App Heads-Up Banner for incoming SMS from other conversations while AVA SMS is open
         IncomingSmsHeadsUpBanner(
             event = incomingBanner,
+            lockedConversationKeys = preferences.lockedConversationKeys,
             onOpenConversation = { event ->
-                currentDestination = MainDestination.INBOX
-                showNewMessage = false
-                viewModel.openConversationFromBanner(event)
+                openConversationWithLockCheck(event.address, event.senderName.ifBlank { event.address }) {
+                    currentDestination = MainDestination.INBOX
+                    applyOverlay(NavOverlay.NONE)
+                    viewModel.openConversationFromBanner(event)
+                }
             },
             onCopyOtp = { event, otp ->
                 clipboard.setText(AnnotatedString(otp))
@@ -887,32 +1311,27 @@ fun AvaSmsApp(
             starredCount = starredMessages.size,
             blockedCount = blockedRules.size,
             onOpenCategories = {
-                showOfflineToolsHub = false
-                showCategoryManager = true
+                openOverlay(NavOverlay.CATEGORY_MANAGER)
             },
             onOpenBankInsights = {
-                showOfflineToolsHub = false
-                showBankInsights = true
+                openOverlay(NavOverlay.BANK_INSIGHTS)
             },
             onOpenOtpCleaner = {
-                showOfflineToolsHub = false
-                showOtpCleaner = true
+                openOverlay(NavOverlay.OTP_CLEANER)
             },
             onOpenSpamBlocker = {
-                showOfflineToolsHub = false
-                showSpamBlocker = true
+                openOverlay(NavOverlay.SPAM_BLOCKER)
             },
             onOpenStarred = {
-                showOfflineToolsHub = false
-                showStarredVault = true
+                openOverlay(NavOverlay.STARRED)
             },
             onExportOfflineBackup = {
-                showOfflineToolsHub = false
+                applyOverlay(NavOverlay.NONE)
                 val fileName = OfflineBackupExporter.buildSuggestedBackupFileName()
                 runCatching { offlineBackupLauncher.launch(fileName) }
                     .onFailure { viewModel.emitFeedback(fStrings.offlineBackupError) }
             },
-            onDismiss = { showOfflineToolsHub = false }
+            onDismiss = navigateBack
         )
     }
 
@@ -925,7 +1344,7 @@ fun AvaSmsApp(
             onDeleteCustomRule = { id ->
                 viewModel.deleteCustomCategoryRule(id, fStrings.categoryDeletedToast)
             },
-            onDismiss = { showCategoryManager = false }
+            onDismiss = navigateBack
         )
     }
 
@@ -933,16 +1352,19 @@ fun AvaSmsApp(
         SpamBlockerSheet(
             blockedRules = blockedRules,
             blockedThreads = blockedThreads,
+            lockedConversationKeys = preferences.lockedConversationKeys,
             onAddRule = { value, isKeyword ->
                 viewModel.addBlockedRule(value, isKeyword)
             },
             onRemoveRule = viewModel::removeBlockedRule,
             onOpenBlockedThread = { thread ->
-                showSpamBlocker = false
-                currentDestination = MainDestination.INBOX
-                viewModel.openConversation(thread)
+                openConversationWithLockCheck(thread.address, thread.displayName) {
+                    applyOverlay(NavOverlay.NONE)
+                    currentDestination = MainDestination.INBOX
+                    viewModel.openConversation(thread)
+                }
             },
-            onDismiss = { showSpamBlocker = false }
+            onDismiss = navigateBack
         )
     }
 
@@ -961,7 +1383,7 @@ fun AvaSmsApp(
                     isPersian = strings.isPersian
                 )
             },
-            onDismiss = { showOtpCleaner = false }
+            onDismiss = navigateBack
         )
     }
 
@@ -969,17 +1391,20 @@ fun AvaSmsApp(
         StarredMessagesBottomSheet(
             title = strings.starredMessagesTitle,
             starredItems = starredMessages,
+            lockedConversationKeys = preferences.lockedConversationKeys,
             onCopyText = { body ->
                 clipboard.setText(AnnotatedString(body))
                 viewModel.emitFeedback(strings.messageCopied)
             },
             onRemoveStar = viewModel::removeStarredMessage,
             onOpenConversation = { item ->
-                showStarredVault = false
-                currentDestination = MainDestination.INBOX
-                viewModel.openConversationFromStarred(item)
+                openConversationWithLockCheck(item.address, item.displayName.ifBlank { item.address }) {
+                    applyOverlay(NavOverlay.NONE)
+                    currentDestination = MainDestination.INBOX
+                    viewModel.openConversationFromStarred(item)
+                }
             },
-            onDismiss = { showStarredVault = false }
+            onDismiss = navigateBack
         )
     }
 
@@ -1007,6 +1432,47 @@ fun AvaSmsApp(
             onDismiss = viewModel::dismissGoogleMessagesMigrationPrompt
         )
     }
+
+    if (showManageLockedChats) {
+        ManageLockedConversationsDialog(
+            lockedKeys = preferences.lockedConversationKeys,
+            allThreads = allConversations,
+            onUnlockKey = { key ->
+                requireBiometric(
+                    title = if (strings.isPersian) "حذف قفل گفتگو" else "Unlock Conversation",
+                    subtitle = if (strings.isPersian) {
+                        "برای برداشتن قفل این گفتگو تأیید هویت کنید"
+                    } else {
+                        "Verify your identity to remove this lock"
+                    },
+                    onSuccess = {
+                        viewModel.setConversationLockedByKey(
+                            matchKey = key,
+                            locked = false,
+                            toastMsg = if (strings.isPersian) "قفل گفتگو برداشته شد" else "Chat unlocked"
+                        )
+                    }
+                )
+            },
+            onUnlockAll = {
+                requireBiometric(
+                    title = if (strings.isPersian) "باز کردن همه گفتگوها" else "Unlock All Chats",
+                    subtitle = if (strings.isPersian) {
+                        "برای برداشتن قفل همه گفتگوها تأیید هویت کنید"
+                    } else {
+                        "Verify your identity to unlock all chats"
+                    },
+                    onSuccess = {
+                        viewModel.clearAllLockedConversations(
+                            toastMsg = if (strings.isPersian) "قفل همه گفتگوها برداشته شد" else "All chats unlocked"
+                        )
+                        showManageLockedChats = false
+                    }
+                )
+            },
+            onDismiss = { showManageLockedChats = false }
+        )
+    }
 }
 
 @Composable
@@ -1023,8 +1489,11 @@ private fun ConversationPaneHost(
     activeSims: List<com.example.model.SimInfo>,
     selectedSimId: Int,
     showBackButton: Boolean,
+    isConversationLocked: Boolean = false,
+    onToggleConversationLock: () -> Unit = {},
     onToggleArchiveThread: (ConversationThread) -> Unit,
-    onOpenVoiceSettings: () -> Unit
+    onOpenVoiceSettings: () -> Unit,
+    onBack: () -> Unit = viewModel::closeConversation
 ) {
     val strings = LocalAppStrings.current
     val fStrings = remember(strings.isPersian) { smartFeatureStrings(strings.isPersian) }
@@ -1052,7 +1521,7 @@ private fun ConversationPaneHost(
         activeSims = activeSims,
         selectedSimId = selectedSimId,
         showBackButton = showBackButton,
-        onBack = viewModel::closeConversation,
+        onBack = onBack,
         onSelectSim = viewModel::selectSim,
         onSendMessage = { body ->
             viewModel.sendSms(active.address, body, strings.statusFailed, clearDraft = true)
@@ -1091,6 +1560,8 @@ private fun ConversationPaneHost(
                 unblockedToast = fStrings.senderUnblockedToast
             )
         },
+        isConversationLocked = isConversationLocked,
+        onToggleConversationLock = onToggleConversationLock,
         onDeleteThread = {
             matchingThread?.let { viewModel.deleteThread(it, strings.defaultSmsRequiredAction) }
         },

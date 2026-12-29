@@ -62,6 +62,10 @@ class PreferencesRepository(private val context: Context) {
         val PREVIOUS_DEFAULT_SMS_PACKAGE = stringPreferencesKey("previous_default_sms_package")
         val GOOGLE_MESSAGES_MIGRATION_HANDLED = booleanPreferencesKey("google_messages_migration_handled")
         val APP_ICON_BADGE_ENABLED = booleanPreferencesKey("app_icon_badge_enabled")
+        val APP_BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("app_biometric_lock_enabled")
+        val APP_LOCK_HIDE_ALL_NOTIFICATIONS = booleanPreferencesKey("app_lock_hide_all_notifications")
+        val APP_LOCK_AUTO_LOCK_TIMEOUT_SEC = intPreferencesKey("app_lock_auto_lock_timeout_sec")
+        val LOCKED_CONVERSATION_KEYS = stringSetPreferencesKey("locked_conversation_keys")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.avaSmsDataStore.data.map { prefs ->
@@ -148,7 +152,11 @@ class PreferencesRepository(private val context: Context) {
             trashRetentionDays = (prefs[Keys.TRASH_RETENTION_DAYS] ?: 30).coerceIn(1, 365),
             previousDefaultSmsPackage = prefs[Keys.PREVIOUS_DEFAULT_SMS_PACKAGE].orEmpty(),
             googleMessagesMigrationHandled = prefs[Keys.GOOGLE_MESSAGES_MIGRATION_HANDLED] ?: false,
-            appIconBadgeEnabled = prefs[Keys.APP_ICON_BADGE_ENABLED] ?: true
+            appIconBadgeEnabled = prefs[Keys.APP_ICON_BADGE_ENABLED] ?: true,
+            appBiometricLockEnabled = prefs[Keys.APP_BIOMETRIC_LOCK_ENABLED] ?: false,
+            appLockHideAllNotifications = prefs[Keys.APP_LOCK_HIDE_ALL_NOTIFICATIONS] ?: true,
+            appLockAutoLockTimeoutSeconds = (prefs[Keys.APP_LOCK_AUTO_LOCK_TIMEOUT_SEC] ?: 0).coerceIn(0, 300),
+            lockedConversationKeys = prefs[Keys.LOCKED_CONVERSATION_KEYS] ?: emptySet()
         )
     }
 
@@ -297,7 +305,66 @@ class PreferencesRepository(private val context: Context) {
         context.avaSmsDataStore.edit { it[Keys.APP_ICON_BADGE_ENABLED] = enabled }
     }
 
-    suspend fun readNotificationConfig(): Pair<Boolean, Boolean> {
+    suspend fun setAppBiometricLockEnabled(enabled: Boolean) {
+        context.avaSmsDataStore.edit {
+            it[Keys.APP_BIOMETRIC_LOCK_ENABLED] = enabled
+            if (enabled) {
+                it[Keys.APP_LOCK_HIDE_ALL_NOTIFICATIONS] = true
+                it[Keys.NOTIFICATION_LOCK_SCREEN_PRIVACY] = true
+            }
+        }
+    }
+
+    suspend fun setAppLockHideAllNotifications(enabled: Boolean) {
+        context.avaSmsDataStore.edit { it[Keys.APP_LOCK_HIDE_ALL_NOTIFICATIONS] = enabled }
+    }
+
+    suspend fun setAppLockAutoLockTimeoutSeconds(seconds: Int) {
+        context.avaSmsDataStore.edit { it[Keys.APP_LOCK_AUTO_LOCK_TIMEOUT_SEC] = seconds.coerceIn(0, 300) }
+    }
+
+    suspend fun setConversationLocked(address: String, locked: Boolean) {
+        val key = com.example.util.PhoneNumberUtilsExt.matchKey(address)
+        if (key.isEmpty()) return
+        context.avaSmsDataStore.edit { prefs ->
+            val current = prefs[Keys.LOCKED_CONVERSATION_KEYS] ?: emptySet()
+            prefs[Keys.LOCKED_CONVERSATION_KEYS] = if (locked) current + key else current - key
+        }
+    }
+
+    suspend fun setConversationsLocked(addresses: Collection<String>, locked: Boolean) {
+        val keys = addresses.map { com.example.util.PhoneNumberUtilsExt.matchKey(it) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (keys.isEmpty()) return
+        context.avaSmsDataStore.edit { prefs ->
+            val current = prefs[Keys.LOCKED_CONVERSATION_KEYS] ?: emptySet()
+            prefs[Keys.LOCKED_CONVERSATION_KEYS] = if (locked) current + keys else current - keys
+        }
+    }
+
+    suspend fun clearAllLockedConversations() {
+        context.avaSmsDataStore.edit { prefs ->
+            prefs.remove(Keys.LOCKED_CONVERSATION_KEYS)
+        }
+    }
+
+    data class NotificationPrivacyConfig(
+        val isPersian: Boolean,
+        val lockScreenPrivacy: Boolean,
+        val appBiometricLockEnabled: Boolean,
+        val appLockHideAllNotifications: Boolean,
+        val lockedConversationKeys: Set<String>,
+        val appIconBadgeEnabled: Boolean
+    ) {
+        fun shouldHideContentFor(address: String): Boolean {
+            if (appBiometricLockEnabled && appLockHideAllNotifications) return true
+            val key = com.example.util.PhoneNumberUtilsExt.matchKey(address)
+            return key.isNotEmpty() && key in lockedConversationKeys
+        }
+    }
+
+    suspend fun readNotificationPrivacyConfig(): NotificationPrivacyConfig {
         val prefs = preferencesFlow.first()
         val isPersian = when (prefs.language) {
             AppLanguage.PERSIAN -> true
@@ -307,6 +374,18 @@ class PreferencesRepository(private val context: Context) {
                 lang == "fa" || lang == "per" || lang == "fas"
             }
         }
-        return isPersian to prefs.notificationLockScreenPrivacy
+        return NotificationPrivacyConfig(
+            isPersian = isPersian,
+            lockScreenPrivacy = prefs.notificationLockScreenPrivacy,
+            appBiometricLockEnabled = prefs.appBiometricLockEnabled,
+            appLockHideAllNotifications = prefs.appLockHideAllNotifications,
+            lockedConversationKeys = prefs.lockedConversationKeys,
+            appIconBadgeEnabled = prefs.appIconBadgeEnabled
+        )
+    }
+
+    suspend fun readNotificationConfig(): Pair<Boolean, Boolean> {
+        val cfg = readNotificationPrivacyConfig()
+        return cfg.isPersian to (cfg.lockScreenPrivacy || (cfg.appBiometricLockEnabled && cfg.appLockHideAllNotifications))
     }
 }

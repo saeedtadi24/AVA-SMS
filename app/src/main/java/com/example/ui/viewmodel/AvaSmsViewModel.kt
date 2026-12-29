@@ -310,8 +310,9 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         allConversations,
         _selectedCategoryKey,
         _searchQuery,
-        _activeSearchFilters
-    ) { threads, categoryKey, query, filters ->
+        _activeSearchFilters,
+        preferences
+    ) { threads, categoryKey, query, filters, prefs ->
         val active = threads.filter { !it.isArchived && !it.isBlocked }
         val byCategory = if (categoryKey == SmsCategory.ALL.name) {
             active
@@ -335,9 +336,10 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             byFilters
         } else {
             byFilters.filter { thread ->
+                val isLockedThread = prefs.isAddressLocked(thread.address)
                 thread.displayName.contains(trimmed, ignoreCase = true) ||
                     thread.address.contains(trimmed, ignoreCase = true) ||
-                    thread.snippet.contains(trimmed, ignoreCase = true)
+                    (!isLockedThread && thread.snippet.contains(trimmed, ignoreCase = true))
             }
         }
     }.flowOn(Dispatchers.Default).stateIn(
@@ -681,11 +683,16 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun showIncomingBanner(event: IncomingSmsLiveEvent) {
-        _incomingBanner.value = event
+        val safeEvent = if (preferences.value.isAddressLocked(event.address)) {
+            event.copy(body = "", otpCode = null)
+        } else {
+            event
+        }
+        _incomingBanner.value = safeEvent
         incomingBannerDismissJob?.cancel()
         incomingBannerDismissJob = viewModelScope.launch {
             delay(4_500L)
-            if (_incomingBanner.value == event) {
+            if (_incomingBanner.value == safeEvent) {
                 _incomingBanner.value = null
             }
         }
@@ -1811,6 +1818,56 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setAppIconBadgeEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setAppIconBadgeEnabled(enabled) }
+    }
+
+    fun setAppBiometricLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAppBiometricLockEnabled(enabled) }
+    }
+
+    fun setAppLockHideAllNotifications(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAppLockHideAllNotifications(enabled) }
+    }
+
+    fun setAppLockAutoLockTimeoutSeconds(seconds: Int) {
+        viewModelScope.launch { preferencesRepository.setAppLockAutoLockTimeoutSeconds(seconds) }
+    }
+
+    fun setConversationLocked(address: String, locked: Boolean, toastMsg: String? = null) {
+        viewModelScope.launch {
+            preferencesRepository.setConversationLocked(address, locked)
+            if (!toastMsg.isNullOrBlank()) _uiEvent.tryEmit(toastMsg)
+        }
+    }
+
+    fun setConversationLockedByKey(matchKey: String, locked: Boolean, toastMsg: String? = null) {
+        viewModelScope.launch {
+            preferencesRepository.setConversationLocked(matchKey, locked)
+            if (!toastMsg.isNullOrBlank()) _uiEvent.tryEmit(toastMsg)
+        }
+    }
+
+    fun performBatchToggleLock(isPersian: Boolean) {
+        val selected = selectedThreadsFromInbox()
+        if (selected.isEmpty()) return
+        val prefs = preferences.value
+        val shouldLock = selected.any { !prefs.isAddressLocked(it.address) }
+        viewModelScope.launch {
+            preferencesRepository.setConversationsLocked(selected.map { it.address }, shouldLock)
+            clearSelection()
+            val msg = if (shouldLock) {
+                if (isPersian) "گفتگوهای انتخاب‌شده قفل شدند" else "Selected chats locked"
+            } else {
+                if (isPersian) "قفل گفتگوهای انتخاب‌شده برداشته شد" else "Selected chats unlocked"
+            }
+            _uiEvent.tryEmit(msg)
+        }
+    }
+
+    fun clearAllLockedConversations(toastMsg: String? = null) {
+        viewModelScope.launch {
+            preferencesRepository.clearAllLockedConversations()
+            if (!toastMsg.isNullOrBlank()) _uiEvent.tryEmit(toastMsg)
+        }
     }
 
     fun setSwipeStartToEndAction(action: SwipeRowAction) {

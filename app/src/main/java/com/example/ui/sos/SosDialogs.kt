@@ -1,5 +1,11 @@
 package com.example.ui.sos
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.provider.ContactsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -39,12 +45,41 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.model.EmergencyContact
 import com.example.model.MedicalCardInfo
 import com.example.util.PhoneNumberUtilsExt
+
+/**
+ * Zero-permission system contact picker targeting phone numbers directly.
+ * Works cleanly across Android 8–16 without requiring READ_CONTACTS.
+ */
+fun createSystemPhoneContactPickIntent(): Intent =
+    Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+
+fun parsePickedPhoneContact(context: Context, data: Intent?): Pair<String, String>? {
+    val uri = data?.data ?: return null
+    val projection = arrayOf(
+        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+        ContactsContract.CommonDataKinds.Phone.NUMBER
+    )
+    return runCatching {
+        context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            val rawName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty().trim() else ""
+            val rawNumber = if (numIdx >= 0) cursor.getString(numIdx).orEmpty().trim() else ""
+            val sanitized = PhoneNumberUtilsExt.sanitizeForSmsSend(rawNumber)
+            if (!PhoneNumberUtilsExt.isSendableSmsAddress(sanitized)) return@use null
+            val finalName = rawName.ifBlank { sanitized }
+            finalName to sanitized
+        }
+    }.getOrNull()
+}
 
 @Composable
 fun AddEditEmergencyContactDialog(
@@ -54,6 +89,7 @@ fun AddEditEmergencyContactDialog(
     onSave: (name: String, phone: String, isPrimary: Boolean, includeManual: Boolean, allowKeyword: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var phone by remember { mutableStateOf(initial?.phoneNumber.orEmpty()) }
     var isPrimary by remember { mutableStateOf(initial?.isPrimary ?: false) }
@@ -62,6 +98,21 @@ fun AddEditEmergencyContactDialog(
     var showPicker by remember { mutableStateOf(false) }
     var pickerQuery by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val systemContactPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val picked = parsePickedPhoneContact(context, result.data)
+            if (picked != null) {
+                name = picked.first
+                phone = picked.second
+                errorMsg = null
+            } else {
+                errorMsg = if (isPersian) "شماره معتبری از مخاطب دریافت نشد" else "No valid phone number found"
+            }
+        }
+    }
 
     if (showPicker) {
         val filtered = remember(deviceContacts, pickerQuery) {
@@ -146,15 +197,23 @@ fun AddEditEmergencyContactDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (deviceContacts.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = { showPicker = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Filled.Contacts, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isPersian) "انتخاب از دفترچه تلفن" else "Pick from Contacts")
-                    }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            systemContactPicker.launch(createSystemPhoneContactPickIntent())
+                        }.onFailure {
+                            if (deviceContacts.isNotEmpty()) {
+                                showPicker = true
+                            } else {
+                                errorMsg = if (isPersian) "دسترسی به دفترچه تلفن ممکن نشد" else "Could not open Contacts"
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Filled.Contacts, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isPersian) "انتخاب از مخاطبین گوشی" else "Pick from Phone Contacts")
                 }
                 OutlinedTextField(
                     value = name,

@@ -71,6 +71,8 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PushPin
@@ -238,6 +240,8 @@ fun ConversationScreen(
     categoryRules: List<CustomCategoryRule> = emptyList(),
     onSetCustomCategory: (String?) -> Unit = {},
     onToggleBlockSender: () -> Unit = {},
+    isConversationLocked: Boolean = false,
+    onToggleConversationLock: () -> Unit = {},
     onDeleteThread: () -> Unit,
     onDeleteMessage: (Long) -> Unit,
     onDeleteMessages: (List<Long>) -> Unit = { ids -> ids.forEach(onDeleteMessage) },
@@ -1004,6 +1008,29 @@ fun ConversationScreen(
                                     showOverflowMenu = false
                                     onToggleArchive()
                                 }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (isConversationLocked) {
+                                            if (strings.isPersian) "حذف قفل اثر انگشت گفتگو" else "Unlock chat"
+                                        } else {
+                                            if (strings.isPersian) "قفل گفتگو با اثر انگشت" else "Lock chat with biometrics"
+                                        }
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (isConversationLocked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onToggleConversationLock()
+                                },
+                                modifier = Modifier.testTag("conversation_toggle_lock_menu_item")
                             )
                             DropdownMenuItem(
                                 text = { Text(strings.changeCategory) },

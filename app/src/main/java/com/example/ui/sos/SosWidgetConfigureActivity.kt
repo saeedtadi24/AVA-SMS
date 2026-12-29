@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -196,6 +197,57 @@ private fun WidgetConfigureScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {}
 
+    val autoPickContactLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val picked = parsePickedPhoneContact(context, result.data)
+            if (picked == null) {
+                errorMsg = if (isPersian) "شماره معتبری از مخاطب انتخاب‌شده دریافت نشد" else "No valid phone number found"
+            } else {
+                val (pickedName, pickedPhone) = picked
+                val matchKey = PhoneNumberUtilsExt.matchKey(pickedPhone)
+                scope.launch {
+                    val id = withContext(Dispatchers.IO) {
+                        val existing = db.emergencyContactDao().getAllSync().firstOrNull { it.matchKey == matchKey }
+                        if (existing != null) {
+                            existing.id
+                        } else {
+                            db.emergencyContactDao().upsert(
+                                EmergencyContact(
+                                    name = pickedName,
+                                    phoneNumber = pickedPhone,
+                                    matchKey = matchKey,
+                                    isPrimary = contacts.isEmpty(),
+                                    includeInManualSos = true,
+                                    allowKeywordRequest = true,
+                                    createdAtMillis = System.currentTimeMillis()
+                                ).toEntity()
+                            )
+                        }
+                    }
+                    if (id !in selectedIds) selectedIds.add(id)
+                    newName = ""
+                    newPhone = ""
+                    errorMsg = null
+                    android.widget.Toast.makeText(
+                        context,
+                        if (isPersian) "$pickedName به لیست اضافه شد" else "$pickedName added",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val launchPhoneContactPicker: () -> Unit = {
+        runCatching {
+            autoPickContactLauncher.launch(createSystemPhoneContactPickIntent())
+        }.onFailure {
+            errorMsg = if (isPersian) "باز کردن مخاطبین گوشی ممکن نشد" else "Could not open Contacts"
+        }
+    }
+
     LaunchedEffect(appWidgetId, contacts) {
         if (!initializedSelection) {
             val existing = withContext(Dispatchers.IO) {
@@ -327,15 +379,27 @@ private fun WidgetConfigureScreen(
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
-                        text = if (isPersian) "افزودن سریع شماره جدید" else "Quick add contact",
+                        text = if (isPersian) "افزودن شماره جدید" else "Add new contact",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = launchPhoneContactPicker,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("widget_pick_contact_btn")
+                    ) {
+                        Icon(Icons.Filled.PersonAdd, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isPersian) "افزودن خودکار از مخاطبین گوشی" else "Pick from Phone Contacts")
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it; errorMsg = null },
-                        label = { Text(if (isPersian) "نام (مثلاً مامان)" else "Name (e.g. Mom)") },
+                        label = { Text(if (isPersian) "نام دستی (اختیاری)" else "Name (optional)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -343,7 +407,7 @@ private fun WidgetConfigureScreen(
                     OutlinedTextField(
                         value = newPhone,
                         onValueChange = { newPhone = it; errorMsg = null },
-                        label = { Text(if (isPersian) "شماره تماس" else "Phone number") },
+                        label = { Text(if (isPersian) "شماره تماس دستی" else "Phone number (manual)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         modifier = Modifier.fillMaxWidth()
@@ -351,6 +415,10 @@ private fun WidgetConfigureScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = {
+                            if (newPhone.isBlank()) {
+                                launchPhoneContactPicker()
+                                return@OutlinedButton
+                            }
                             val sanitized = PhoneNumberUtilsExt.sanitizeForSmsSend(newPhone)
                             if (!PhoneNumberUtilsExt.isSendableSmsAddress(sanitized)) {
                                 errorMsg = if (isPersian) "شماره معتبر وارد کنید" else "Enter a valid phone number"
@@ -360,17 +428,22 @@ private fun WidgetConfigureScreen(
                             val matchKey = PhoneNumberUtilsExt.matchKey(sanitized)
                             scope.launch {
                                 val id = withContext(Dispatchers.IO) {
-                                    db.emergencyContactDao().upsert(
-                                        EmergencyContact(
-                                            name = displayName,
-                                            phoneNumber = sanitized,
-                                            matchKey = matchKey,
-                                            isPrimary = contacts.isEmpty(),
-                                            includeInManualSos = true,
-                                            allowKeywordRequest = true,
-                                            createdAtMillis = System.currentTimeMillis()
-                                        ).toEntity()
-                                    )
+                                    val existing = db.emergencyContactDao().getAllSync().firstOrNull { it.matchKey == matchKey }
+                                    if (existing != null) {
+                                        existing.id
+                                    } else {
+                                        db.emergencyContactDao().upsert(
+                                            EmergencyContact(
+                                                name = displayName,
+                                                phoneNumber = sanitized,
+                                                matchKey = matchKey,
+                                                isPrimary = contacts.isEmpty(),
+                                                includeInManualSos = true,
+                                                allowKeywordRequest = true,
+                                                createdAtMillis = System.currentTimeMillis()
+                                            ).toEntity()
+                                        )
+                                    }
                                 }
                                 if (id !in selectedIds) selectedIds.add(id)
                                 newName = ""
@@ -378,11 +451,11 @@ private fun WidgetConfigureScreen(
                                 errorMsg = null
                             }
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isPersian) "افزودن به لیست" else "Add contact")
+                        Text(if (isPersian) "افزودن به لیست" else "Add to list")
                     }
                 }
             }

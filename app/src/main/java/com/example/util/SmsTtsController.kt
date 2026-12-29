@@ -106,6 +106,7 @@ class SmsTtsController(
     val state: StateFlow<TtsPlaybackState> = _state.asStateFlow()
 
     init {
+        neuralEngine.initCache(appContext)
         initSystemTtsEngine()
     }
 

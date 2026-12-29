@@ -261,6 +261,7 @@ fun SpamBlockerSheet(
     onAddRule: (value: String, isKeyword: Boolean) -> Unit,
     onRemoveRule: (Long) -> Unit,
     onOpenBlockedThread: (ConversationThread) -> Unit,
+    lockedConversationKeys: Set<String> = emptySet(),
     onDismiss: () -> Unit
 ) {
     val appStrings = LocalAppStrings.current
@@ -441,8 +442,14 @@ fun SpamBlockerSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val isThreadLocked = com.example.util.PhoneNumberUtilsExt.matchKey(thread.address)
+                                        .let { it.isNotEmpty() && it in lockedConversationKeys }
                                     Text(
-                                        text = thread.snippet.replace('\n', ' '),
+                                        text = if (isThreadLocked) {
+                                            if (appStrings.isPersian) "گفتگوی قفل‌شده" else "Locked chat"
+                                        } else {
+                                            thread.snippet.replace('\n', ' ')
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
