@@ -51,6 +51,7 @@ import com.example.sms.SmsNotificationHelper
 import com.example.sms.SmsSendException
 import com.example.sms.SmsSendFailureReason
 import com.example.sms.SmsSender
+import com.example.sms.UnreadBadgeManager
 import com.example.tts.SherpaNeuralTtsEngine
 import com.example.tts.TtsModelCatalog
 import com.example.tts.TtsModelManager
@@ -478,6 +479,38 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         seedDefaultCategoryRules()
         purgeExpiredTrash()
         checkGoogleMessagesMigrationEligibility()
+        observeAppIconBadgeSync()
+    }
+
+    private fun observeAppIconBadgeSync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(
+                isInitialInboxLoading,
+                _hasReadSmsPermission,
+                categoryUnreadCountsByKey.map { it[SmsCategory.ALL.name] ?: 0 },
+                preferences.map { it.appIconBadgeEnabled to it.language }
+            ) { isLoading, hasPerm, totalUnread, (badgeEnabled, lang) ->
+                if (isLoading || !hasPerm) null
+                else Triple(totalUnread, badgeEnabled, lang)
+            }.collectLatest { state ->
+                if (state == null) return@collectLatest
+                val (totalUnread, badgeEnabled, lang) = state
+                val isFa = when (lang) {
+                    AppLanguage.PERSIAN -> true
+                    AppLanguage.ENGLISH -> false
+                    AppLanguage.SYSTEM -> {
+                        val sysLang = Locale.getDefault().language.lowercase(Locale.US)
+                        sysLang == "fa" || sysLang == "per" || sysLang == "fas"
+                    }
+                }
+                UnreadBadgeManager.applyBadgeCount(
+                    context = appContext,
+                    count = totalUnread,
+                    isPersian = isFa,
+                    enabled = badgeEnabled
+                )
+            }
+        }
     }
 
     private fun seedDefaultCategoryRules() {
@@ -912,6 +945,18 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             current.remove(threadId)
         }
         _selectedThreadIds.value = current
+    }
+
+    fun toggleSelectAllThreads(visibleThreadIds: Collection<Long>) {
+        val visibleSet = visibleThreadIds.toSet()
+        if (visibleSet.isEmpty()) return
+        val current = _selectedThreadIds.value
+        val allSelected = visibleSet.all { it in current }
+        _selectedThreadIds.value = if (allSelected) {
+            current - visibleSet
+        } else {
+            current + visibleSet
+        }
     }
 
     fun clearSelection() {
@@ -1443,6 +1488,44 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun deleteMessages(messageIds: Collection<Long>, defaultSmsRequiredMsg: String) {
+        if (messageIds.isEmpty()) return
+        viewModelScope.launch {
+            val displayName = activeConversation.value?.displayName.orEmpty()
+            val deletedCount = repository.deleteMessages(messageIds, fallbackDisplayName = displayName)
+            if (deletedCount == 0) {
+                _uiEvent.tryEmit(defaultSmsRequiredMsg)
+            } else {
+                reloadActiveConversationMessages()
+                val isFa = isCurrentLocalePersian()
+                val c = PhoneNumberUtilsExt.localizeDigits(deletedCount.toString(), isFa)
+                _uiEvent.tryEmit(
+                    if (isFa) "$c پیامک به سطل زباله منتقل شد"
+                    else "$c message(s) moved to Trash"
+                )
+            }
+        }
+    }
+
+    fun setMessagesStarred(
+        messages: List<SmsMessage>,
+        shouldStar: Boolean,
+        displayName: String,
+        toastMsg: String
+    ) {
+        if (messages.isEmpty()) return
+        viewModelScope.launch {
+            val currentlyStarred = starredMessageIds.value
+            messages.forEach { msg ->
+                val isStarred = msg.id in currentlyStarred
+                if (isStarred != shouldStar) {
+                    repository.toggleStarMessage(msg, displayName)
+                }
+            }
+            _uiEvent.tryEmit(toastMsg)
+        }
+    }
+
     fun setTrashAutoDeleteEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setTrashAutoDeleteEnabled(enabled)
@@ -1620,12 +1703,20 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             var anyFailed = false
             var movedCount = 0
+            val activeThreadId = _activeConversationKey.value?.threadId
+            var deletedActiveThread = false
             selected.forEach { thread ->
                 if (!repository.deleteThread(thread)) {
                     anyFailed = true
                 } else {
                     movedCount++
+                    if (activeThreadId != null && activeThreadId == thread.threadId) {
+                        deletedActiveThread = true
+                    }
                 }
+            }
+            if (deletedActiveThread) {
+                closeConversation()
             }
             if (anyFailed) {
                 _uiEvent.tryEmit(defaultSmsRequiredMsg)
@@ -1716,6 +1807,10 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setNotificationLockScreenPrivacy(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setNotificationLockScreenPrivacy(enabled) }
+    }
+
+    fun setAppIconBadgeEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAppIconBadgeEnabled(enabled) }
     }
 
     fun setSwipeStartToEndAction(action: SwipeRowAction) {

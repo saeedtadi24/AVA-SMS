@@ -59,6 +59,7 @@ object SosCoordinator {
         ).apply {
             description = context.getString(R.string.notification_channel_sos_desc)
             enableVibration(true)
+            setShowBadge(false)
         }
         nm.createNotificationChannel(channel)
     }

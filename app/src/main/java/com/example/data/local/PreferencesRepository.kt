@@ -61,6 +61,7 @@ class PreferencesRepository(private val context: Context) {
         val TRASH_RETENTION_DAYS = intPreferencesKey("trash_retention_days")
         val PREVIOUS_DEFAULT_SMS_PACKAGE = stringPreferencesKey("previous_default_sms_package")
         val GOOGLE_MESSAGES_MIGRATION_HANDLED = booleanPreferencesKey("google_messages_migration_handled")
+        val APP_ICON_BADGE_ENABLED = booleanPreferencesKey("app_icon_badge_enabled")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.avaSmsDataStore.data.map { prefs ->
@@ -146,7 +147,8 @@ class PreferencesRepository(private val context: Context) {
             trashAutoDeleteEnabled = prefs[Keys.TRASH_AUTO_DELETE_ENABLED] ?: true,
             trashRetentionDays = (prefs[Keys.TRASH_RETENTION_DAYS] ?: 30).coerceIn(1, 365),
             previousDefaultSmsPackage = prefs[Keys.PREVIOUS_DEFAULT_SMS_PACKAGE].orEmpty(),
-            googleMessagesMigrationHandled = prefs[Keys.GOOGLE_MESSAGES_MIGRATION_HANDLED] ?: false
+            googleMessagesMigrationHandled = prefs[Keys.GOOGLE_MESSAGES_MIGRATION_HANDLED] ?: false,
+            appIconBadgeEnabled = prefs[Keys.APP_ICON_BADGE_ENABLED] ?: true
         )
     }
 
@@ -289,6 +291,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setGoogleMessagesMigrationHandled(handled: Boolean) {
         context.avaSmsDataStore.edit { it[Keys.GOOGLE_MESSAGES_MIGRATION_HANDLED] = handled }
+    }
+
+    suspend fun setAppIconBadgeEnabled(enabled: Boolean) {
+        context.avaSmsDataStore.edit { it[Keys.APP_ICON_BADGE_ENABLED] = enabled }
     }
 
     suspend fun readNotificationConfig(): Pair<Boolean, Boolean> {

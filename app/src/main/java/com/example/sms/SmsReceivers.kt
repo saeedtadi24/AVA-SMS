@@ -33,6 +33,7 @@ import com.example.util.SmsClassifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -190,6 +191,10 @@ class SmsDeliverReceiver : BroadcastReceiver() {
 
                     val alertMode = matchedRule?.alertMode ?: CategoryAlertMode.NORMAL
                     val customCategoryLabel = matchedRule?.name?.takeIf { it.isNotBlank() }
+                    val threadUnreadCount = dataSource.countUnreadInThreadSync(threadId, sender).coerceAtLeast(1)
+                    val badgeEnabled = runCatching {
+                        PreferencesRepository(context).preferencesFlow.first().appIconBadgeEnabled
+                    }.getOrDefault(true)
 
                     SmsNotificationHelper.showIncomingSmsNotification(
                         context = context,
@@ -202,9 +207,12 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         categoryLabel = customCategoryLabel,
                         isPersian = isPersian,
                         lockScreenPrivacy = lockScreenPrivacy,
-                        timestampMillis = timestamp
+                        timestampMillis = timestamp,
+                        threadUnreadCount = threadUnreadCount,
+                        showBadge = badgeEnabled
                     )
                 }
+                UnreadBadgeManager.syncFromSystem(context)
             } finally {
                 pendingResult.finish()
             }
@@ -278,6 +286,7 @@ class SmsReceivedReceiver : BroadcastReceiver() {
 
                 // Follow-up sync shortly after the system default SMS app commits the row to Telephony DB
                 delay(550L)
+                UnreadBadgeManager.syncFromSystem(context)
                 IncomingSmsEventBus.notifyStoreChanged()
             } finally {
                 pendingResult.finish()
@@ -538,6 +547,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }.getOrDefault(true to false)
                         if (threadId > 0L || address.isNotBlank()) {
                             TelephonySmsDataSource(context).markConversationAsRead(threadId, address)
+                            UnreadBadgeManager.syncFromSystem(context)
                             IncomingSmsEventBus.notifyStoreChanged()
                         }
                         if (otp.isNotBlank()) {
@@ -561,6 +571,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         if (notificationId != -1) {
                             NotificationManagerCompat.from(context).cancel(notificationId)
                         }
+                        UnreadBadgeManager.syncFromSystem(context)
                         IncomingSmsEventBus.notifyStoreChanged()
                     } finally {
                         pendingResult.finish()
@@ -589,6 +600,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             if (notificationId != -1) {
                                 NotificationManagerCompat.from(context).cancel(notificationId)
                             }
+                            UnreadBadgeManager.syncFromSystem(context)
                             IncomingSmsEventBus.notifyStoreChanged()
                             val (isPersian, _) = runCatching {
                                 PreferencesRepository(context).readNotificationConfig()
@@ -669,6 +681,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             val (isPersian, lockScreenPrivacy) = runCatching {
                                 PreferencesRepository(context).readNotificationConfig()
                             }.getOrDefault(true to false)
+                            val threadUnreadCount = TelephonySmsDataSource(context)
+                                .countUnreadInThreadSync(threadId, address)
+                                .coerceAtLeast(1)
+                            val badgeEnabled = runCatching {
+                                PreferencesRepository(context).preferencesFlow.first().appIconBadgeEnabled
+                            }.getOrDefault(true)
                             SmsNotificationHelper.showIncomingSmsNotification(
                                 context = context,
                                 senderName = senderName,
@@ -680,8 +698,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 categoryLabel = categoryLabel,
                                 isPersian = isPersian,
                                 lockScreenPrivacy = lockScreenPrivacy,
-                                isReminder = true
+                                isReminder = true,
+                                threadUnreadCount = threadUnreadCount,
+                                showBadge = badgeEnabled
                             )
+                            UnreadBadgeManager.syncFromSystem(context)
                         }
                     } finally {
                         pendingResult.finish()
@@ -759,6 +780,7 @@ class BootRescheduleReceiver : BroadcastReceiver() {
                 pendingList.forEach { item ->
                     ScheduledSmsScheduler.schedule(context, item.id, item.scheduledAtMillis)
                 }
+                UnreadBadgeManager.syncFromSystem(context)
             } finally {
                 pendingResult.finish()
             }

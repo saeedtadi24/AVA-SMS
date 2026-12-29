@@ -58,10 +58,12 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
@@ -75,10 +77,13 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
@@ -132,6 +137,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -234,6 +240,8 @@ fun ConversationScreen(
     onToggleBlockSender: () -> Unit = {},
     onDeleteThread: () -> Unit,
     onDeleteMessage: (Long) -> Unit,
+    onDeleteMessages: (List<Long>) -> Unit = { ids -> ids.forEach(onDeleteMessage) },
+    onSetMessagesStarred: (List<SmsMessage>, Boolean) -> Unit = { _, _ -> },
     onQuickDownloadVoiceModel: (VoiceModelSpec) -> Unit,
     onCancelVoiceModelDownload: (String) -> Unit,
     onSwitchToStandardVoiceEngine: () -> Unit,
@@ -265,8 +273,20 @@ fun ConversationScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
 
-    if (showBackButton) {
-        BackHandler(onBack = onBack)
+    var isMultiSelectActive by remember(state.address) { mutableStateOf(false) }
+    var selectedMessageIds by remember(state.address) { mutableStateOf<Set<Long>>(emptySet()) }
+    var showBatchDeleteMessagesDialog by remember { mutableStateOf(false) }
+    val inMessageSelectionMode = isMultiSelectActive || selectedMessageIds.isNotEmpty()
+
+    if (showBackButton || inMessageSelectionMode) {
+        BackHandler {
+            if (inMessageSelectionMode) {
+                isMultiSelectActive = false
+                selectedMessageIds = emptySet()
+            } else {
+                onBack()
+            }
+        }
     }
 
     var messageInputValue by rememberSaveable(state.address, stateSaver = TextFieldValue.Saver) {
@@ -743,6 +763,67 @@ fun ConversationScreen(
         containerColor = MaterialTheme.colorScheme.surface,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
+            if (inMessageSelectionMode) {
+                val allVisibleMsgSelected = visibleMessages.isNotEmpty() &&
+                    visibleMessages.all { it.id in selectedMessageIds }
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                isMultiSelectActive = false
+                                selectedMessageIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("conversation_clear_selection_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = strings.cancel)
+                        }
+                    },
+                    title = {
+                        val countStr = PhoneNumberUtilsExt.localizeDigits(
+                            selectedMessageIds.size.toString(),
+                            strings.isPersian
+                        )
+                        Text(
+                            text = if (selectedMessageIds.isEmpty()) {
+                                if (strings.isPersian) "پیام‌ها را انتخاب کنید" else "Select messages"
+                            } else {
+                                "$countStr ${strings.selectedCountSuffix}"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                selectedMessageIds = if (allVisibleMsgSelected) {
+                                    emptySet()
+                                } else {
+                                    visibleMessages.map { it.id }.toSet()
+                                }
+                                if (visibleMessages.isEmpty()) isMultiSelectActive = false
+                            },
+                            modifier = Modifier.testTag("conversation_select_all_button")
+                        ) {
+                            Icon(
+                                imageVector = if (allVisibleMsgSelected) Icons.Filled.Deselect
+                                else Icons.Filled.SelectAll,
+                                contentDescription = if (allVisibleMsgSelected) {
+                                    if (strings.isPersian) "لغو انتخاب همه" else "Deselect all"
+                                } else {
+                                    if (strings.isPersian) "انتخاب همه" else "Select all"
+                                },
+                                tint = if (allVisibleMsgSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                )
+            } else {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -863,6 +944,23 @@ fun ConversationScreen(
                         ) {
                             DropdownMenuItem(
                                 text = {
+                                    Text(if (strings.isPersian) "انتخاب پیام‌ها" else "Select messages")
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    isMultiSelectActive = true
+                                },
+                                modifier = Modifier.testTag("conversation_select_messages_menu_item")
+                            )
+                            DropdownMenuItem(
+                                text = {
                                     val countLabel = if (starredMessagesInChat.isNotEmpty()) {
                                         val c = PhoneNumberUtilsExt.localizeDigits(
                                             starredMessagesInChat.size.toString(),
@@ -977,6 +1075,7 @@ fun ConversationScreen(
                     }
                 }
             )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -1091,6 +1190,14 @@ fun ConversationScreen(
                         val isFocusedHighlight = (currentSearchMatchMessageId == message.id) ||
                             (highlightedMessageId == message.id)
                         val msgReactions = effectiveReactionsByMessageId[message.id].orEmpty()
+                        val isSelectedInBatch = message.id in selectedMessageIds
+                        val toggleThisMessageSelection: () -> Unit = {
+                            val next = selectedMessageIds.toMutableSet()
+                            if (!next.add(message.id)) {
+                                next.remove(message.id)
+                            }
+                            selectedMessageIds = next
+                        }
                         MessageBubbleRow(
                             message = message,
                             simInfo = msgSim,
@@ -1101,6 +1208,9 @@ fun ConversationScreen(
                             reactions = msgReactions,
                             searchQuery = if (isSearchOpen) chatSearchQuery else "",
                             isSearchFocused = isFocusedHighlight,
+                            selectionMode = inMessageSelectionMode,
+                            isSelected = isSelectedInBatch,
+                            onToggleSelect = toggleThisMessageSelection,
                             onToggleSpeak = {
                                 voiceController.cancelListening()
                                 ttsController.toggleMessage(
@@ -1176,9 +1286,18 @@ fun ConversationScreen(
                             onOpenSmartUrl = { url ->
                                 SmsLinkLauncher.openWebUrl(context, url, strings.isPersian)
                             },
-                            onDoubleClick = { quickReactionTargetMessage = message },
-                            onReactionBadgeClick = { quickReactionTargetMessage = message },
-                            onLongClick = { selectedMessageForActions = message }
+                            onDoubleClick = {
+                                if (inMessageSelectionMode) toggleThisMessageSelection()
+                                else quickReactionTargetMessage = message
+                            },
+                            onReactionBadgeClick = {
+                                if (inMessageSelectionMode) toggleThisMessageSelection()
+                                else quickReactionTargetMessage = message
+                            },
+                            onLongClick = {
+                                if (inMessageSelectionMode) toggleThisMessageSelection()
+                                else selectedMessageForActions = message
+                            }
                         )
                     }
                 }
@@ -1283,6 +1402,96 @@ fun ConversationScreen(
 
             val isSpeakingDraft = ttsState.isSpeaking && ttsState.activeSource is TtsPlaybackSource.Draft
 
+            if (inMessageSelectionMode) {
+                val selectedMessagesList = remember(visibleMessages, selectedMessageIds) {
+                    visibleMessages.filter { it.id in selectedMessageIds }
+                }
+                val hasSelection = selectedMessagesList.isNotEmpty()
+                val allSelectedAreStarred = hasSelection && selectedMessagesList.all { it.id in starredMessageIds }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 3.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("conversation_selection_bottom_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val buildFormattedSelectionText: () -> String = {
+                            if (selectedMessagesList.size == 1) {
+                                selectedMessagesList.first().body
+                            } else {
+                                selectedMessagesList.joinToString("\n\n") { it.body }
+                            }
+                        }
+
+                        SelectionBottomActionItem(
+                            icon = Icons.Filled.ContentCopy,
+                            label = if (strings.isPersian) "کپی" else "Copy",
+                            enabled = hasSelection,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            testTag = "conversation_batch_copy_button",
+                            onClick = {
+                                clipboard.setText(AnnotatedString(buildFormattedSelectionText()))
+                                onFeedback(strings.messageCopied)
+                                isMultiSelectActive = false
+                                selectedMessageIds = emptySet()
+                            }
+                        )
+                        SelectionBottomActionItem(
+                            icon = Icons.Filled.Share,
+                            label = if (strings.isPersian) "اشتراک" else "Share",
+                            enabled = hasSelection,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            testTag = "conversation_batch_share_button",
+                            onClick = {
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, buildFormattedSelectionText())
+                                }
+                                runCatching {
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            sendIntent,
+                                            if (strings.isPersian) "اشتراک‌گذاری پیام‌ها" else "Share messages"
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                        SelectionBottomActionItem(
+                            icon = if (allSelectedAreStarred) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                            label = if (allSelectedAreStarred) {
+                                if (strings.isPersian) "بی‌ستاره" else "Unstar"
+                            } else {
+                                if (strings.isPersian) "ستاره" else "Star"
+                            },
+                            enabled = hasSelection,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            testTag = "conversation_batch_star_button",
+                            onClick = {
+                                onSetMessagesStarred(selectedMessagesList, !allSelectedAreStarred)
+                                isMultiSelectActive = false
+                                selectedMessageIds = emptySet()
+                            }
+                        )
+                        SelectionBottomActionItem(
+                            icon = Icons.Filled.Delete,
+                            label = strings.delete,
+                            enabled = hasSelection,
+                            tint = MaterialTheme.colorScheme.error,
+                            testTag = "conversation_batch_delete_button",
+                            onClick = { showBatchDeleteMessagesDialog = true }
+                        )
+                    }
+                }
+            } else {
             // Attached Shared Image Strip (for MMS sending)
             if (attachedImageUris.isNotEmpty()) {
                 Surface(
@@ -1466,6 +1675,7 @@ fun ConversationScreen(
                     }
                 }
             )
+            }
         }
     }
 
@@ -1558,6 +1768,47 @@ fun ConversationScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteThreadDialog = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    if (showBatchDeleteMessagesDialog && selectedMessageIds.isNotEmpty()) {
+        val countStr = PhoneNumberUtilsExt.localizeDigits(selectedMessageIds.size.toString(), strings.isPersian)
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteMessagesDialog = false },
+            title = {
+                Text(
+                    if (strings.isPersian) "حذف $countStr پیامک؟"
+                    else "Delete $countStr message(s)?"
+                )
+            },
+            text = {
+                Text(
+                    if (strings.isPersian) {
+                        "پیامک‌های انتخاب‌شده به سطل زباله منتقل می‌شوند و تا قبل از پاک‌سازی خودکار قابل بازیابی هستند."
+                    } else {
+                        "Selected messages will move to Trash and can be restored before auto-deletion."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val idsToDelete = selectedMessageIds.toList()
+                        showBatchDeleteMessagesDialog = false
+                        isMultiSelectActive = false
+                        selectedMessageIds = emptySet()
+                        onDeleteMessages(idsToDelete)
+                    },
+                    modifier = Modifier.testTag("confirm_batch_delete_messages_button")
+                ) {
+                    Text(strings.delete, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteMessagesDialog = false }) {
                     Text(strings.cancel)
                 }
             }
@@ -1722,6 +1973,12 @@ fun ConversationScreen(
                 quickReactionTargetMessage = null
                 selectedMessageForActions = null
             },
+            onSelectMultiple = {
+                isMultiSelectActive = true
+                selectedMessageIds = selectedMessageIds + msg.id
+                quickReactionTargetMessage = null
+                selectedMessageForActions = null
+            },
             onDelete = {
                 onDeleteMessage(msg.id)
                 selectedMessageForActions = null
@@ -1849,6 +2106,9 @@ private fun MessageBubbleRow(
     reactions: List<MessageReaction> = emptyList(),
     searchQuery: String = "",
     isSearchFocused: Boolean = false,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
     onToggleSpeak: () -> Unit = {},
     onCopyOtp: (String) -> Unit,
     onCopySmartEntity: (SmartSmsEntity) -> Unit = {},
@@ -1936,17 +2196,49 @@ private fun MessageBubbleRow(
             linkColor = inlineLinkColor,
             secondaryEntityColor = secondaryEntityColor,
             isIncoming = isIncoming,
-            onSpanClick = onSmartSpanClick
+            onSpanClick = { span ->
+                if (selectionMode) onToggleSelect() else onSmartSpanClick(span)
+            }
         )
     }
 
     val hasReactions = reactions.isNotEmpty()
-    Box(
+    val rowHighlightBg = if (selectionMode && isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+    } else {
+        Color.Transparent
+    }
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = if (hasReactions) 12.dp else 0.dp),
-        contentAlignment = if (isIncoming) Alignment.CenterStart else Alignment.CenterEnd
+            .clip(RoundedCornerShape(14.dp))
+            .background(rowHighlightBg)
+            .then(
+                if (selectionMode) Modifier.clickable(onClick = onToggleSelect)
+                else Modifier
+            )
+            .padding(top = if (hasReactions) 12.dp else 0.dp, start = 2.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        if (selectionMode) {
+            Icon(
+                imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                contentDescription = if (isSelected) {
+                    if (strings.isPersian) "انتخاب شده" else "Selected"
+                } else {
+                    if (strings.isPersian) "انتخاب نشده" else "Not selected"
+                },
+                tint = if (isSelected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .size(24.dp)
+            )
+        }
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = if (isIncoming) Alignment.CenterStart else Alignment.CenterEnd
+        ) {
         Box {
             Surface(
                 shape = bubbleShape,
@@ -1960,7 +2252,7 @@ private fun MessageBubbleRow(
                     .widthIn(max = 310.dp)
                     .clip(bubbleShape)
                     .combinedClickable(
-                        onClick = {},
+                        onClick = { if (selectionMode) onToggleSelect() },
                         onDoubleClick = onDoubleClick,
                         onLongClick = onLongClick
                     )
@@ -2244,6 +2536,43 @@ private fun MessageBubbleRow(
                 )
             }
         }
+    }
+    }
+}
+
+@Composable
+private fun SelectionBottomActionItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    tint: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val contentAlpha = if (enabled) 1f else 0.38f
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag(testTag)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint.copy(alpha = contentAlpha),
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint.copy(alpha = contentAlpha),
+            maxLines = 1
+        )
     }
 }
 

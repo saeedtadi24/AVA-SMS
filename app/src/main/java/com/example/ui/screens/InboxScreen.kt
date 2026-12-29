@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoDelete
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Drafts
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.PushPin
@@ -170,6 +172,7 @@ fun InboxScreen(
     onSetDefaultSmsClick: () -> Unit,
     onGrantPermissionsClick: () -> Unit,
     onClearSelection: () -> Unit,
+    onToggleSelectAll: () -> Unit = {},
     onBatchPin: () -> Unit,
     onBatchArchive: () -> Unit,
     onBatchMarkRead: () -> Unit,
@@ -270,6 +273,24 @@ fun InboxScreen(
                         )
                     },
                     actions = {
+                        val allVisibleSelected = threads.isNotEmpty() &&
+                            threads.all { it.threadId in selectedThreadIds }
+                        IconButton(
+                            onClick = onToggleSelectAll,
+                            modifier = Modifier.testTag("inbox_select_all_button")
+                        ) {
+                            Icon(
+                                imageVector = if (allVisibleSelected) Icons.Filled.Deselect
+                                else Icons.Filled.SelectAll,
+                                contentDescription = if (allVisibleSelected) {
+                                    if (strings.isPersian) "لغو انتخاب همه" else "Deselect all"
+                                } else {
+                                    if (strings.isPersian) "انتخاب همه" else "Select all"
+                                },
+                                tint = if (allVisibleSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         IconButton(
                             onClick = onBatchPin,
                             modifier = Modifier.testTag("batch_pin_button")

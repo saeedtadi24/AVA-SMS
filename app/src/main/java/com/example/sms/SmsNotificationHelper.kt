@@ -62,6 +62,7 @@ object SmsNotificationHelper {
             ).apply {
                 description = context.getString(R.string.notification_channel_messages_desc)
                 enableVibration(true)
+                setShowBadge(true)
             }
 
             val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -81,6 +82,7 @@ object SmsNotificationHelper {
                 enableVibration(true)
                 vibrationPattern = ALARM_VIBRATION_PATTERN
                 lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+                setShowBadge(true)
             }
 
             val vibrateChannel = NotificationChannel(
@@ -92,6 +94,7 @@ object SmsNotificationHelper {
                 setSound(null, null)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 280L, 120L, 280L)
+                setShowBadge(true)
             }
 
             val silentChannel = NotificationChannel(
@@ -102,6 +105,7 @@ object SmsNotificationHelper {
                 description = "Silent incoming SMS notifications without sound or pop-up"
                 setSound(null, null)
                 enableVibration(false)
+                setShowBadge(true)
             }
 
             val scheduledChannel = NotificationChannel(
@@ -110,6 +114,7 @@ object SmsNotificationHelper {
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = context.getString(R.string.notification_channel_scheduled_desc)
+                setShowBadge(false)
             }
 
             manager.createNotificationChannel(msgChannel)
@@ -117,6 +122,7 @@ object SmsNotificationHelper {
             manager.createNotificationChannel(vibrateChannel)
             manager.createNotificationChannel(silentChannel)
             manager.createNotificationChannel(scheduledChannel)
+            UnreadBadgeManager.ensureBadgeChannel(context)
         }
     }
 
@@ -132,7 +138,9 @@ object SmsNotificationHelper {
         isPersian: Boolean = true,
         lockScreenPrivacy: Boolean = false,
         isReminder: Boolean = false,
-        timestampMillis: Long = System.currentTimeMillis()
+        timestampMillis: Long = System.currentTimeMillis(),
+        threadUnreadCount: Int = 1,
+        showBadge: Boolean = true
     ) {
         if (alertMode == CategoryAlertMode.MUTE && !isReminder) return
 
@@ -295,6 +303,13 @@ object SmsNotificationHelper {
             .setCategory(
                 if (alertMode == CategoryAlertMode.ALARM) NotificationCompat.CATEGORY_ALARM
                 else NotificationCompat.CATEGORY_MESSAGE
+            )
+            .setGroup(UnreadBadgeManager.GROUP_KEY_MESSAGES)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setNumber(if (showBadge) threadUnreadCount.coerceAtLeast(1) else 0)
+            .setBadgeIconType(
+                if (showBadge) NotificationCompat.BADGE_ICON_SMALL
+                else NotificationCompat.BADGE_ICON_NONE
             )
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)

@@ -17,6 +17,9 @@ interface ThreadMetadataDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(metadata: ThreadMetadataEntity)
 
+    @Query("SELECT * FROM thread_metadata WHERE isArchived = 1")
+    suspend fun getAllArchivedSync(): List<ThreadMetadataEntity>
+
     @Query("DELETE FROM thread_metadata WHERE threadKey = :threadKey")
     suspend fun deleteByKey(threadKey: String)
 }

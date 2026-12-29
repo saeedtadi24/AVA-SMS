@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -409,6 +410,7 @@ fun AppleTapbackSpotlightOverlay(
     onToggleStar: () -> Unit,
     onCopy: () -> Unit,
     onSelectText: () -> Unit = {},
+    onSelectMultiple: () -> Unit = {},
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -600,6 +602,21 @@ fun AppleTapbackSpotlightOverlay(
                                 },
                                 onClick = onSelectText,
                                 modifier = Modifier.testTag("message_dialog_select_text_action")
+                            )
+                            SpotlightHairlineDivider()
+
+                            SpotlightActionRow(
+                                label = if (strings.isPersian) "انتخاب چندتایی پیام‌ها" else "Select messages",
+                                icon = {
+                                    Icon(
+                                        Icons.Filled.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = onSelectMultiple,
+                                modifier = Modifier.testTag("message_dialog_select_multiple_action")
                             )
                             SpotlightHairlineDivider()
 

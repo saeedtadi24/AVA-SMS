@@ -472,6 +472,9 @@ fun AvaSmsApp(
                                 onSetDefaultSmsClick = requestDefaultSms,
                                 onGrantPermissionsClick = requestPermissions,
                                 onClearSelection = viewModel::clearSelection,
+                                onToggleSelectAll = {
+                                    viewModel.toggleSelectAllThreads(inboxThreads.map { it.threadId })
+                                },
                                 onBatchPin = viewModel::performBatchPin,
                                 onBatchArchive = batchArchiveWithBanner,
                                 onBatchMarkRead = viewModel::performBatchMarkRead,
@@ -546,6 +549,7 @@ fun AvaSmsApp(
                                 onOpenReceiveModel = viewModel::openReceiveModelSheet,
                                 onSetDefaultSmsClick = requestDefaultSms,
                                 onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy,
+                                onAppIconBadgeChange = viewModel::setAppIconBadgeEnabled,
                                 onSwipeStartToEndActionChange = viewModel::setSwipeStartToEndAction,
                                 onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction,
                                 initialTab = requestedSettingsTab,
@@ -734,6 +738,9 @@ fun AvaSmsApp(
                             onSetDefaultSmsClick = requestDefaultSms,
                             onGrantPermissionsClick = requestPermissions,
                             onClearSelection = viewModel::clearSelection,
+                            onToggleSelectAll = {
+                                viewModel.toggleSelectAllThreads(inboxThreads.map { it.threadId })
+                            },
                             onBatchPin = viewModel::performBatchPin,
                             onBatchArchive = batchArchiveWithBanner,
                             onBatchMarkRead = viewModel::performBatchMarkRead,
@@ -808,6 +815,7 @@ fun AvaSmsApp(
                             onOpenReceiveModel = viewModel::openReceiveModelSheet,
                             onSetDefaultSmsClick = requestDefaultSms,
                             onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy,
+                            onAppIconBadgeChange = viewModel::setAppIconBadgeEnabled,
                             onSwipeStartToEndActionChange = viewModel::setSwipeStartToEndAction,
                             onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction,
                             initialTab = requestedSettingsTab,
@@ -1088,6 +1096,17 @@ private fun ConversationPaneHost(
         },
         onDeleteMessage = { msgId ->
             viewModel.deleteMessage(msgId, strings.defaultSmsRequiredAction)
+        },
+        onDeleteMessages = { ids ->
+            viewModel.deleteMessages(ids, strings.defaultSmsRequiredAction)
+        },
+        onSetMessagesStarred = { msgs, shouldStar ->
+            viewModel.setMessagesStarred(
+                messages = msgs,
+                shouldStar = shouldStar,
+                displayName = active.displayName,
+                toastMsg = if (shouldStar) strings.messageStarredToast else strings.messageUnstarredToast
+            )
         },
         onQuickDownloadVoiceModel = { spec ->
             viewModel.downloadVoiceModel(spec, strings.settingsVoiceModelInstalledToast)

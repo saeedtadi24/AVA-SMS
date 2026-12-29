@@ -170,7 +170,8 @@ data class UserPreferences(
     val trashAutoDeleteEnabled: Boolean = true,
     val trashRetentionDays: Int = 30,
     val previousDefaultSmsPackage: String = "",
-    val googleMessagesMigrationHandled: Boolean = false
+    val googleMessagesMigrationHandled: Boolean = false,
+    val appIconBadgeEnabled: Boolean = true
 )
 
 enum class ScheduledSmsStatus {

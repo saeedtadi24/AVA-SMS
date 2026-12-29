@@ -322,6 +322,7 @@ class ModelDownloadForegroundService : Service() {
                     description = "Shows progress for offline speech and TTS model downloads"
                     setSound(null, null)
                     enableVibration(false)
+                    setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
             }

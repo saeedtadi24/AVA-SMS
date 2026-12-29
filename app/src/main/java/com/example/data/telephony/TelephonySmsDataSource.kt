@@ -821,6 +821,68 @@ class TelephonySmsDataSource(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    data class UnreadSmsRow(
+        val threadId: Long,
+        val address: String,
+        val body: String
+    )
+
+    fun loadUnreadInboxRowsSync(): List<UnreadSmsRow> {
+        if (!DefaultSmsHelper.hasReadSmsPermission(context)) return emptyList()
+        val results = mutableListOf<UnreadSmsRow>()
+        val projection = arrayOf(
+            Telephony.Sms.THREAD_ID,
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY
+        )
+        val selection = "${Telephony.Sms.READ} = 0 AND ${Telephony.Sms.TYPE} = ?"
+        val args = arrayOf(Telephony.Sms.MESSAGE_TYPE_INBOX.toString())
+        runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                projection,
+                selection,
+                args,
+                null
+            )?.use { cursor ->
+                val idxThread = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
+                val idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                val idxBody = cursor.getColumnIndex(Telephony.Sms.BODY)
+                while (cursor.moveToNext()) {
+                    val tId = if (idxThread >= 0) cursor.getLong(idxThread) else -1L
+                    val addr = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else ""
+                    val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else ""
+                    results.add(UnreadSmsRow(threadId = tId, address = addr, body = body))
+                }
+            }
+        }
+        return results
+    }
+
+    fun countUnreadInThreadSync(threadId: Long, address: String = ""): Int {
+        if (!DefaultSmsHelper.hasReadSmsPermission(context)) return 0
+        val selection: String
+        val args: Array<String>
+        if (threadId > 0L) {
+            selection = "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.READ} = 0 AND ${Telephony.Sms.TYPE} = ?"
+            args = arrayOf(threadId.toString(), Telephony.Sms.MESSAGE_TYPE_INBOX.toString())
+        } else if (address.isNotBlank()) {
+            selection = "${Telephony.Sms.ADDRESS} = ? AND ${Telephony.Sms.READ} = 0 AND ${Telephony.Sms.TYPE} = ?"
+            args = arrayOf(address, Telephony.Sms.MESSAGE_TYPE_INBOX.toString())
+        } else {
+            return 0
+        }
+        return runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                arrayOf(Telephony.Sms._ID),
+                selection,
+                args,
+                null
+            )?.use { cursor -> cursor.count } ?: 0
+        }.getOrDefault(0)
+    }
+
     fun lookupContactNameSync(address: String): String {
         if (!DefaultSmsHelper.hasContactsPermission(context) || address.isBlank()) return address
         return runCatching {

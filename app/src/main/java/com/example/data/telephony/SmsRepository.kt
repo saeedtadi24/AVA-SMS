@@ -717,6 +717,61 @@ class SmsRepository(private val context: Context) {
         return deleted
     }
 
+    suspend fun deleteMessages(messageIds: Collection<Long>, fallbackDisplayName: String = ""): Int {
+        val uniqueIds = messageIds.filter { it > 0L }.distinct()
+        if (uniqueIds.isEmpty()) return 0
+        val snapsById = telephonyDataSource.loadSmsSnapshotsByIds(uniqueIds)
+            .associateBy { it.originalMessageId }
+        val groupId = "sel_${System.currentTimeMillis()}"
+        val deletedAt = System.currentTimeMillis()
+        val trashEntities = mutableListOf<TrashMessageEntity>()
+        val deletedIds = mutableListOf<Long>()
+
+        uniqueIds.forEach { messageId ->
+            val wasStarred = starredMessageDao.getByMessageId(messageId) != null
+            if (telephonyDataSource.deleteMessage(messageId)) {
+                deletedIds.add(messageId)
+                val snap = snapsById[messageId]
+                if (snap != null) {
+                    val key = PhoneNumberUtilsExt.matchKey(snap.address)
+                    val resolvedName = fallbackDisplayName.ifBlank {
+                        contactsByKeyCache.value[key]?.name ?: snap.address.ifBlank { "Unknown" }
+                    }
+                    trashEntities.add(
+                        TrashMessageEntity(
+                            originalMessageId = snap.originalMessageId,
+                            threadId = snap.threadId,
+                            address = snap.address,
+                            displayName = resolvedName,
+                            body = snap.body,
+                            dateMillis = snap.dateMillis,
+                            isIncoming = snap.smsType == Telephony.Sms.MESSAGE_TYPE_INBOX,
+                            subscriptionId = snap.subscriptionId,
+                            deletedAtMillis = deletedAt,
+                            smsType = snap.smsType,
+                            wasStarred = wasStarred,
+                            trashGroupId = groupId,
+                            wasFromThreadDelete = uniqueIds.size > 1
+                        )
+                    )
+                }
+            }
+        }
+        if (deletedIds.isNotEmpty()) {
+            if (trashEntities.isNotEmpty()) {
+                val finalized = if (trashEntities.size > 1) {
+                    trashEntities
+                } else {
+                    trashEntities.map { it.copy(wasFromThreadDelete = false) }
+                }
+                trashMessageDao.insertAll(finalized)
+            }
+            deletedIds.forEach { starredMessageDao.deleteByMessageId(it) }
+            refreshThreadsOnly()
+        }
+        return deletedIds.size
+    }
+
     suspend fun restoreTrashItem(item: TrashMessageItem): Boolean {
         val restored = telephonyDataSource.restoreSmsToProvider(
             address = item.address,

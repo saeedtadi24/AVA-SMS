@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -65,6 +67,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -83,6 +86,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -364,6 +368,7 @@ fun SettingsScreen(
     onOpenReceiveModel: () -> Unit,
     onSetDefaultSmsClick: () -> Unit,
     onNotificationLockScreenPrivacyChange: (Boolean) -> Unit = {},
+    onAppIconBadgeChange: (Boolean) -> Unit = {},
     onSwipeStartToEndActionChange: (SwipeRowAction) -> Unit = {},
     onSwipeEndToStartActionChange: (SwipeRowAction) -> Unit = {},
     initialTab: SettingsTab = SettingsTab.GENERAL,
@@ -847,6 +852,63 @@ fun SettingsScreen(
                                     checked = preferences.notificationLockScreenPrivacy,
                                     onCheckedChange = onNotificationLockScreenPrivacyChange,
                                     modifier = Modifier.testTag("settings_lock_screen_privacy_switch")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Spacer(modifier = Modifier.height(12.dp))
+                            val settingsContext = LocalContext.current
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (strings.isPersian) "شمارنده پیام روی آیکون برنامه" else "App icon unread badge",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = if (strings.isPersian) {
+                                            "نمایش دقیق تعداد پیام‌های خوانده‌نشده کنار آیکون AVA SMS"
+                                        } else {
+                                            "Show exact unread SMS count on the launcher icon"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Switch(
+                                    checked = preferences.appIconBadgeEnabled,
+                                    onCheckedChange = onAppIconBadgeChange,
+                                    modifier = Modifier.testTag("settings_app_icon_badge_switch")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(Settings.EXTRA_APP_PACKAGE, settingsContext.packageName)
+                                        }
+                                    } else {
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = android.net.Uri.parse("package:${settingsContext.packageName}")
+                                        }
+                                    }
+                                    runCatching { settingsContext.startActivity(intent) }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_system_badge_button")
+                            ) {
+                                Text(
+                                    if (strings.isPersian) "تنظیمات نشانگر در سیستم گوشی" else "System notification badge settings"
                                 )
                             }
                             Spacer(modifier = Modifier.height(10.dp))
