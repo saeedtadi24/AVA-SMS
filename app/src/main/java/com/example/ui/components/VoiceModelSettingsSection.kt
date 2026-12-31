@@ -100,6 +100,7 @@ fun VoiceModelSettingsSection(
     onDeleteModel: (VoiceModelSpec) -> Unit,
     onShareModel: (VoiceModelSpec) -> Unit,
     onOpenReceiveModel: () -> Unit,
+    onImportTinyAsrZip: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -288,6 +289,17 @@ fun VoiceModelSettingsSection(
                     testTag = "voice_engine_vosk"
                 )
                 VoiceEngineOptionCard(
+                    title = if (strings.isPersian) "تلگرام TinyASR (متن‌باز آفلاین)" else "Telegram TinyASR (Open-Source Offline)",
+                    subtitle = if (strings.isPersian) {
+                        "روش تشخیص گفتار متن‌باز تلگرام (موتور sherpa-onnx). نسخه انگلیسی آماده دانلود مستقیم است؛ برای فارسی می‌توانید بسته ZIP را وارد کنید."
+                    } else {
+                        "Telegram's open-source TinyASR running via sherpa-onnx. English downloads directly; import a Persian/bilingual ZIP package anytime."
+                    },
+                    selected = preferences.voiceEngineType == VoiceEngineType.TELEGRAM_TINY_ASR,
+                    onClick = { onEngineChange(VoiceEngineType.TELEGRAM_TINY_ASR) },
+                    testTag = "voice_engine_telegram_tinyasr"
+                )
+                VoiceEngineOptionCard(
                     title = strings.settingsVoiceEngineAndroidOffline,
                     subtitle = strings.settingsVoiceEngineAndroidOfflineDesc,
                     selected = preferences.voiceEngineType == VoiceEngineType.ANDROID_ON_DEVICE,
@@ -444,6 +456,7 @@ fun VoiceModelSettingsSection(
                         installState = installState,
                         isActive = isActiveForLocale && installState is ModelInstallState.Installed,
                         onDownload = { onDownloadModel(spec) },
+                        onImportZip = onImportTinyAsrZip,
                         onPause = { onPauseDownload(spec.id) },
                         onCancel = { onCancelDownload(spec.id) },
                         onActivate = { onActivateModel(spec) },
@@ -603,6 +616,7 @@ private fun VoiceModelItemCard(
     installState: ModelInstallState,
     isActive: Boolean,
     onDownload: () -> Unit,
+    onImportZip: () -> Unit,
     onPause: () -> Unit,
     onCancel: () -> Unit,
     onActivate: () -> Unit,
@@ -704,20 +718,41 @@ private fun VoiceModelItemCard(
             // Dynamic State / Action Footer
             when (installState) {
                 is ModelInstallState.NotInstalled -> {
-                    Button(
-                        onClick = onDownload,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("download_model_${spec.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("${strings.settingsVoiceDownloadFree} ($sizeText)")
+                    if (spec.isLocalImportOnly) {
+                        FilledTonalButton(
+                            onClick = onImportZip,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("import_model_zip_${spec.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                if (strings.isPersian) "انتخاب فایل ZIP مدل فارسی"
+                                else "Import Persian TinyASR ZIP"
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = onDownload,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("download_model_${spec.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("${strings.settingsVoiceDownloadFree} ($sizeText)")
+                        }
                     }
                 }
 

@@ -100,6 +100,7 @@ enum class AppThemeMode {
 
 enum class VoiceEngineType {
     VOSK_OFFLINE,
+    TELEGRAM_TINY_ASR,
     ANDROID_ON_DEVICE,
     ANDROID_STANDARD
 }

@@ -61,7 +61,9 @@ import com.example.util.EnStrings
 import com.example.util.FaStrings
 import com.example.util.OfflineSmsAnalyzer
 import com.example.util.PhoneNumberUtilsExt
+import com.example.ui.components.BatchOperationProgress
 import com.example.util.VoiceLocale
+import com.example.voice.ModelEngineFormat
 import com.example.voice.ModelInstallState
 import com.example.voice.VoiceModelCatalog
 import com.example.voice.VoiceModelManager
@@ -188,6 +190,9 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     private val _isLoadingBankSummary = MutableStateFlow(false)
     val isLoadingBankSummary: StateFlow<Boolean> = _isLoadingBankSummary.asStateFlow()
 
+    private val _batchProgress = MutableStateFlow<BatchOperationProgress?>(null)
+    val batchProgress: StateFlow<BatchOperationProgress?> = _batchProgress.asStateFlow()
+
     private val _activeSims = MutableStateFlow<List<SimInfo>>(emptyList())
     val activeSims: StateFlow<List<SimInfo>> = _activeSims.asStateFlow()
 
@@ -237,6 +242,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         )
 
     val scheduledMessages: StateFlow<List<ScheduledSmsItem>> = repository.scheduledSmsFlow
+        .map { list -> list.filter { it.status != ScheduledSmsStatus.SENT } }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
@@ -480,8 +486,15 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         seedOfflineQuickTemplates()
         seedDefaultCategoryRules()
         purgeExpiredTrash()
+        cleanupSentScheduledSms()
         checkGoogleMessagesMigrationEligibility()
         observeAppIconBadgeSync()
+    }
+
+    private fun cleanupSentScheduledSms() {
+        viewModelScope.launch {
+            repository.cleanupSentScheduledSms()
+        }
     }
 
     private fun observeAppIconBadgeSync() {
@@ -1389,6 +1402,13 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateScheduledSms(id: Long, body: String, scheduledAtMillis: Long, successMessage: String) {
+        viewModelScope.launch {
+            repository.updateScheduledSms(id, body, scheduledAtMillis)
+            _uiEvent.tryEmit(successMessage)
+        }
+    }
+
     fun cancelScheduledSms(id: Long) {
         viewModelScope.launch {
             repository.cancelScheduledSms(id)
@@ -1497,14 +1517,39 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteMessages(messageIds: Collection<Long>, defaultSmsRequiredMsg: String) {
         if (messageIds.isEmpty()) return
+        val idsList = messageIds.toList()
+        val isFa = isCurrentLocalePersian()
         viewModelScope.launch {
             val displayName = activeConversation.value?.displayName.orEmpty()
-            val deletedCount = repository.deleteMessages(messageIds, fallbackDisplayName = displayName)
+            var deletedCount = 0
+            val showProgress = idsList.size >= 2
+            try {
+                if (showProgress) {
+                    _batchProgress.value = BatchOperationProgress(
+                        title = if (isFa) "در حال انتقال پیامک‌ها به سطل زباله..." else "Moving messages to Trash...",
+                        current = 0,
+                        total = idsList.size
+                    )
+                }
+                idsList.forEachIndexed { idx, id ->
+                    if (repository.deleteMessage(id, fallbackDisplayName = displayName)) {
+                        deletedCount++
+                    }
+                    if (showProgress) {
+                        _batchProgress.value = BatchOperationProgress(
+                            title = if (isFa) "در حال انتقال پیامک‌ها به سطل زباله..." else "Moving messages to Trash...",
+                            current = idx + 1,
+                            total = idsList.size
+                        )
+                    }
+                }
+            } finally {
+                if (showProgress) _batchProgress.value = null
+            }
             if (deletedCount == 0) {
                 _uiEvent.tryEmit(defaultSmsRequiredMsg)
             } else {
                 reloadActiveConversationMessages()
-                val isFa = isCurrentLocalePersian()
                 val c = PhoneNumberUtilsExt.localizeDigits(deletedCount.toString(), isFa)
                 _uiEvent.tryEmit(
                     if (isFa) "$c پیامک به سطل زباله منتقل شد"
@@ -1521,13 +1566,30 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         toastMsg: String
     ) {
         if (messages.isEmpty()) return
+        val isFa = isCurrentLocalePersian()
+        val showProgress = messages.size >= 2
         viewModelScope.launch {
-            val currentlyStarred = starredMessageIds.value
-            messages.forEach { msg ->
-                val isStarred = msg.id in currentlyStarred
-                if (isStarred != shouldStar) {
-                    repository.toggleStarMessage(msg, displayName)
+            try {
+                val currentlyStarred = starredMessageIds.value
+                val title = if (shouldStar) {
+                    if (isFa) "در حال نشان‌دار کردن پیامک‌ها..." else "Starring messages..."
+                } else {
+                    if (isFa) "در حال برداشتن نشان پیامک‌ها..." else "Unstarring messages..."
                 }
+                if (showProgress) {
+                    _batchProgress.value = BatchOperationProgress(title = title, current = 0, total = messages.size)
+                }
+                messages.forEachIndexed { idx, msg ->
+                    val isStarred = msg.id in currentlyStarred
+                    if (isStarred != shouldStar) {
+                        repository.toggleStarMessage(msg, displayName)
+                    }
+                    if (showProgress) {
+                        _batchProgress.value = BatchOperationProgress(title = title, current = idx + 1, total = messages.size)
+                    }
+                }
+            } finally {
+                if (showProgress) _batchProgress.value = null
             }
             _uiEvent.tryEmit(toastMsg)
         }
@@ -1567,10 +1629,34 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun restoreTrashGroup(groupId: String, successFormat: String, failedMsg: String) {
+        val isFa = isCurrentLocalePersian()
         viewModelScope.launch {
-            val count = repository.restoreTrashGroup(groupId)
+            val groupItems = trashMessages.value.filter { it.trashGroupId == groupId }
+            val showProgress = groupItems.size >= 2
+            var count = 0
+            try {
+                if (showProgress) {
+                    _batchProgress.value = BatchOperationProgress(
+                        title = if (isFa) "در حال بازیابی پیامک‌ها..." else "Restoring messages...",
+                        current = 0,
+                        total = groupItems.size
+                    )
+                    groupItems.forEachIndexed { idx, item ->
+                        if (repository.restoreTrashItem(item)) count++
+                        _batchProgress.value = BatchOperationProgress(
+                            title = if (isFa) "در حال بازیابی پیامک‌ها..." else "Restoring messages...",
+                            current = idx + 1,
+                            total = groupItems.size
+                        )
+                    }
+                } else {
+                    count = repository.restoreTrashGroup(groupId)
+                }
+            } finally {
+                if (showProgress) _batchProgress.value = null
+            }
             if (count > 0) {
-                val countText = PhoneNumberUtilsExt.localizeDigits(count.toString(), isCurrentLocalePersian())
+                val countText = PhoneNumberUtilsExt.localizeDigits(count.toString(), isFa)
                 _uiEvent.tryEmit(String.format(successFormat, countText))
                 reloadActiveConversationMessages()
             } else {
@@ -1586,8 +1672,31 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun emptyTrash(doneMsg: String) {
+        val isFa = isCurrentLocalePersian()
         viewModelScope.launch {
-            repository.emptyTrash()
+            val snapshot = trashMessages.value
+            val showProgress = snapshot.size >= 2
+            try {
+                if (showProgress) {
+                    _batchProgress.value = BatchOperationProgress(
+                        title = if (isFa) "در حال خالی کردن سطل زباله..." else "Emptying trash...",
+                        current = 0,
+                        total = snapshot.size
+                    )
+                    snapshot.forEachIndexed { idx, item ->
+                        repository.permanentlyDeleteTrashItem(item.id)
+                        _batchProgress.value = BatchOperationProgress(
+                            title = if (isFa) "در حال خالی کردن سطل زباله..." else "Emptying trash...",
+                            current = idx + 1,
+                            total = snapshot.size
+                        )
+                    }
+                } else {
+                    repository.emptyTrash()
+                }
+            } finally {
+                if (showProgress) _batchProgress.value = null
+            }
             _uiEvent.tryEmit(doneMsg)
         }
     }
@@ -1631,44 +1740,87 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     fun runGoogleMessagesMigration(applySwipeDefaults: Boolean, isPersian: Boolean) {
         _showGoogleMessagesMigrationPrompt.value = false
         viewModelScope.launch {
-            val blocked = GoogleMessagesMigrationHelper.readSystemBlockedNumbers(appContext)
-            val drafts = GoogleMessagesMigrationHelper.readSystemDrafts(appContext)
-            val defaultSimId = GoogleMessagesMigrationHelper.readSystemDefaultSmsSubscriptionId()
-            val (blocksAdded, draftsAdded) = repository.importSystemDraftsAndBlocks(
-                blockedNumbers = blocked,
-                drafts = drafts
-            )
-            var simApplied = false
-            if (defaultSimId > 0) {
-                preferencesRepository.setDefaultSimSubscriptionId(defaultSimId)
-                simApplied = true
-            }
-            if (applySwipeDefaults) {
-                preferencesRepository.setSwipeStartToEndAction(SwipeRowAction.ARCHIVE)
-                preferencesRepository.setSwipeEndToStartAction(SwipeRowAction.DELETE)
-            }
-            preferencesRepository.setGoogleMessagesMigrationHandled(true)
-            refreshSystemState(forceReload = true)
-            val bText = PhoneNumberUtilsExt.localizeDigits(blocksAdded.toString(), isPersian)
-            val dText = PhoneNumberUtilsExt.localizeDigits(draftsAdded.toString(), isPersian)
-            val summary = if (isPersian) {
-                buildString {
-                    append("انتقال انجام شد: ")
-                    append("$bText شماره مسدود، ")
-                    append("$dText پیش‌نویس")
-                    if (simApplied) append("، سیم‌کارت پیش‌فرض")
-                    if (applySwipeDefaults) append(" و ژست‌های سوایپ")
+            val title = if (isPersian) "در حال انتقال اطلاعات از Google Messages..." else "Importing from Google Messages..."
+            try {
+                _batchProgress.value = BatchOperationProgress(
+                    title = title,
+                    current = 1,
+                    total = 5,
+                    detail = if (isPersian) "خواندن شماره‌های مسدودشده..." else "Reading blocked numbers..."
+                )
+                val blocked = GoogleMessagesMigrationHelper.readSystemBlockedNumbers(appContext)
+
+                _batchProgress.value = BatchOperationProgress(
+                    title = title,
+                    current = 2,
+                    total = 5,
+                    detail = if (isPersian) "خواندن پیش‌نویس‌ها..." else "Reading drafts..."
+                )
+                val drafts = GoogleMessagesMigrationHelper.readSystemDrafts(appContext)
+
+                _batchProgress.value = BatchOperationProgress(
+                    title = title,
+                    current = 3,
+                    total = 5,
+                    detail = if (isPersian) "بررسی گفتگوهای بایگانی‌شده سیستم..." else "Checking system archived threads..."
+                )
+                val archivedThreads = GoogleMessagesMigrationHelper.readSystemArchivedThreadAddresses(appContext)
+                val defaultSimId = GoogleMessagesMigrationHelper.readSystemDefaultSmsSubscriptionId()
+
+                _batchProgress.value = BatchOperationProgress(
+                    title = title,
+                    current = 4,
+                    total = 5,
+                    detail = if (isPersian) "ذخیره و همگام‌سازی..." else "Applying imported items..."
+                )
+                val (blocksAdded, draftsAdded, archivedAdded) = repository.importSystemDraftsAndBlocks(
+                    blockedNumbers = blocked,
+                    drafts = drafts,
+                    archivedThreads = archivedThreads
+                )
+                var simApplied = false
+                if (defaultSimId > 0) {
+                    preferencesRepository.setDefaultSimSubscriptionId(defaultSimId)
+                    simApplied = true
                 }
-            } else {
-                buildString {
-                    append("Imported: ")
-                    append("$bText blocked, ")
-                    append("$dText drafts")
-                    if (simApplied) append(", default SIM")
-                    if (applySwipeDefaults) append(" & swipe gestures")
+                if (applySwipeDefaults) {
+                    preferencesRepository.setSwipeStartToEndAction(SwipeRowAction.ARCHIVE)
+                    preferencesRepository.setSwipeEndToStartAction(SwipeRowAction.DELETE)
                 }
+                preferencesRepository.setGoogleMessagesMigrationHandled(true)
+                _batchProgress.value = BatchOperationProgress(
+                    title = title,
+                    current = 5,
+                    total = 5,
+                    detail = if (isPersian) "تکمیل همگام‌سازی گفتگوها..." else "Finalizing sync..."
+                )
+                refreshSystemState(forceReload = true)
+                val bText = PhoneNumberUtilsExt.localizeDigits(blocksAdded.toString(), isPersian)
+                val dText = PhoneNumberUtilsExt.localizeDigits(draftsAdded.toString(), isPersian)
+                val aText = PhoneNumberUtilsExt.localizeDigits(archivedAdded.toString(), isPersian)
+                val summary = if (isPersian) {
+                    buildString {
+                        append("انتقال انجام شد: ")
+                        append("$aText بایگانی، ")
+                        append("$bText مسدود، ")
+                        append("$dText پیش‌نویس")
+                        if (simApplied) append("، سیم‌کارت پیش‌فرض")
+                        if (applySwipeDefaults) append(" و ژست‌های سوایپ")
+                    }
+                } else {
+                    buildString {
+                        append("Imported: ")
+                        append("$aText archived, ")
+                        append("$bText blocked, ")
+                        append("$dText drafts")
+                        if (simApplied) append(", default SIM")
+                        if (applySwipeDefaults) append(" & swipe gestures")
+                    }
+                }
+                _uiEvent.tryEmit(summary)
+            } finally {
+                _batchProgress.value = null
             }
-            _uiEvent.tryEmit(summary)
         }
     }
 
@@ -1676,11 +1828,33 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         val selected = selectedThreadsFromInbox()
         if (selected.isEmpty()) return
         val shouldPin = selected.any { !it.isPinned }
+        val isFa = isCurrentLocalePersian()
+        val showProgress = selected.size >= 2
+        val title = if (shouldPin) {
+            if (isFa) "در حال سنجاق کردن گفتگوها..." else "Pinning conversations..."
+        } else {
+            if (isFa) "در حال برداشتن سنجاق..." else "Unpinning conversations..."
+        }
         viewModelScope.launch {
-            selected.forEach { thread ->
-                if (thread.isPinned != shouldPin) {
-                    repository.togglePin(thread)
+            try {
+                if (showProgress) {
+                    _batchProgress.value = BatchOperationProgress(title = title, current = 0, total = selected.size)
                 }
+                selected.forEachIndexed { idx, thread ->
+                    if (thread.isPinned != shouldPin) {
+                        repository.togglePin(thread)
+                    }
+                    if (showProgress) {
+                        _batchProgress.value = BatchOperationProgress(
+                            title = title,
+                            current = idx + 1,
+                            total = selected.size,
+                            detail = thread.displayName
+                        )
+                    }
+                }
+            } finally {
+                if (showProgress) _batchProgress.value = null
             }
             clearSelection()
         }
@@ -1689,8 +1863,28 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     fun performBatchArchive() {
         val selected = selectedThreadsFromInbox()
         if (selected.isEmpty()) return
+        val isFa = isCurrentLocalePersian()
+        val showProgress = selected.size >= 2
+        val title = if (isFa) "در حال بایگانی گفتگوها..." else "Archiving conversations..."
         viewModelScope.launch {
-            selected.forEach { repository.setArchived(it, true) }
+            try {
+                if (showProgress) {
+                    _batchProgress.value = BatchOperationProgress(title = title, current = 0, total = selected.size)
+                }
+                selected.forEachIndexed { idx, thread ->
+                    repository.setArchived(thread, true)
+                    if (showProgress) {
+                        _batchProgress.value = BatchOperationProgress(
+                            title = title,
+                            current = idx + 1,
+                            total = selected.size,
+                            detail = thread.displayName
+                        )
+                    }
+                }
+            } finally {
+                if (showProgress) _batchProgress.value = null
+            }
             clearSelection()
         }
     }
@@ -1698,8 +1892,28 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     fun performBatchMarkRead() {
         val selected = selectedThreadsFromInbox()
         if (selected.isEmpty()) return
+        val isFa = isCurrentLocalePersian()
+        val showProgress = selected.size >= 2
+        val title = if (isFa) "در حال خوانده‌شده کردن گفتگوها..." else "Marking conversations as read..."
         viewModelScope.launch {
-            selected.forEach { repository.markThreadAsRead(it.threadId) }
+            try {
+                if (showProgress) {
+                    _batchProgress.value = BatchOperationProgress(title = title, current = 0, total = selected.size)
+                }
+                selected.forEachIndexed { idx, thread ->
+                    repository.markThreadAsRead(thread.threadId)
+                    if (showProgress) {
+                        _batchProgress.value = BatchOperationProgress(
+                            title = title,
+                            current = idx + 1,
+                            total = selected.size,
+                            detail = thread.displayName
+                        )
+                    }
+                }
+            } finally {
+                if (showProgress) _batchProgress.value = null
+            }
             clearSelection()
         }
     }
@@ -1707,20 +1921,46 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     fun performBatchDelete(defaultSmsRequiredMsg: String) {
         val selected = selectedThreadsFromInbox()
         if (selected.isEmpty()) return
+        val isFa = isCurrentLocalePersian()
+        val showProgress = selected.size >= 2
+        val title = if (isFa) "در حال انتقال گفتگوها به سطل زباله..." else "Moving conversations to Trash..."
         viewModelScope.launch {
             var anyFailed = false
             var movedCount = 0
             val activeThreadId = _activeConversationKey.value?.threadId
             var deletedActiveThread = false
-            selected.forEach { thread ->
-                if (!repository.deleteThread(thread)) {
-                    anyFailed = true
-                } else {
-                    movedCount++
-                    if (activeThreadId != null && activeThreadId == thread.threadId) {
-                        deletedActiveThread = true
+            try {
+                if (showProgress) {
+                    _batchProgress.value = BatchOperationProgress(title = title, current = 0, total = selected.size)
+                }
+                selected.forEachIndexed { idx, thread ->
+                    if (showProgress) {
+                        _batchProgress.value = BatchOperationProgress(
+                            title = title,
+                            current = idx,
+                            total = selected.size,
+                            detail = thread.displayName
+                        )
+                    }
+                    if (!repository.deleteThread(thread)) {
+                        anyFailed = true
+                    } else {
+                        movedCount++
+                        if (activeThreadId != null && activeThreadId == thread.threadId) {
+                            deletedActiveThread = true
+                        }
+                    }
+                    if (showProgress) {
+                        _batchProgress.value = BatchOperationProgress(
+                            title = title,
+                            current = idx + 1,
+                            total = selected.size,
+                            detail = thread.displayName
+                        )
                     }
                 }
+            } finally {
+                if (showProgress) _batchProgress.value = null
             }
             if (deletedActiveThread) {
                 closeConversation()
@@ -1728,9 +1968,9 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             if (anyFailed) {
                 _uiEvent.tryEmit(defaultSmsRequiredMsg)
             } else if (movedCount > 0) {
-                val c = PhoneNumberUtilsExt.localizeDigits(movedCount.toString(), isCurrentLocalePersian())
+                val c = PhoneNumberUtilsExt.localizeDigits(movedCount.toString(), isFa)
                 _uiEvent.tryEmit(
-                    if (isCurrentLocalePersian()) "$c گفتگو به سطل زباله منتقل شد"
+                    if (isFa) "$c گفتگو به سطل زباله منتقل شد"
                     else "$c conversation(s) moved to Trash"
                 )
             }
@@ -1945,8 +2185,33 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     preferencesRepository.setActiveEnglishModelId(spec.id)
                 }
-                preferencesRepository.setVoiceEngineType(VoiceEngineType.VOSK_OFFLINE)
+                val engine = if (spec.format == ModelEngineFormat.TINY_ASR_ONNX) {
+                    VoiceEngineType.TELEGRAM_TINY_ASR
+                } else {
+                    VoiceEngineType.VOSK_OFFLINE
+                }
+                preferencesRepository.setVoiceEngineType(engine)
                 _uiEvent.tryEmit(installedToast)
+            }
+        }
+    }
+
+    fun importTinyAsrZip(uri: Uri, successToast: String, failedToast: String) {
+        voiceModelManager.importTinyAsrZipFromUri(
+            context = appContext,
+            uri = uri,
+            targetModelId = com.example.voice.VoiceModelCatalog.TINY_ASR_FA_LOCAL_MODEL_ID
+        ) { ok ->
+            viewModelScope.launch {
+                if (ok) {
+                    preferencesRepository.setActivePersianModelId(
+                        com.example.voice.VoiceModelCatalog.TINY_ASR_FA_LOCAL_MODEL_ID
+                    )
+                    preferencesRepository.setVoiceEngineType(VoiceEngineType.TELEGRAM_TINY_ASR)
+                    _uiEvent.tryEmit(successToast)
+                } else {
+                    _uiEvent.tryEmit(failedToast)
+                }
             }
         }
     }
@@ -1966,7 +2231,12 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 preferencesRepository.setActiveEnglishModelId(spec.id)
             }
-            preferencesRepository.setVoiceEngineType(VoiceEngineType.VOSK_OFFLINE)
+            val engine = if (spec.format == ModelEngineFormat.TINY_ASR_ONNX) {
+                VoiceEngineType.TELEGRAM_TINY_ASR
+            } else {
+                VoiceEngineType.VOSK_OFFLINE
+            }
+            preferencesRepository.setVoiceEngineType(engine)
             _uiEvent.tryEmit(activatedToast)
         }
     }

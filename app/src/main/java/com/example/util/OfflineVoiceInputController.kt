@@ -15,6 +15,8 @@ import android.speech.SpeechRecognizer
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
+import com.example.voice.ModelEngineFormat
+import com.example.voice.TinyAsrOfflineRecognizer
 import com.example.voice.VoiceModelCatalog
 import com.example.voice.VoiceModelManager
 import com.example.voice.VoskOfflineRecognizer
@@ -68,6 +70,7 @@ class OfflineVoiceInputController(
     private var speechRecognizer: SpeechRecognizer? = null
     private var usingOnDeviceAndroid: Boolean = false
     private var activeSessionUsesVosk: Boolean = false
+    private var activeSessionUsesTinyAsr: Boolean = false
     private var lastCapturedPartial: String = ""
     private var isCancelledByUser: Boolean = false
 
@@ -151,6 +154,79 @@ class OfflineVoiceInputController(
         }
     )
 
+    private val tinyAsrRecognizer = TinyAsrOfflineRecognizer(
+        onLoading = {
+            if (!isCancelledByUser) {
+                _state.update { it.copy(isLoadingModel = true, isListening = false, isFinalizing = false) }
+            }
+        },
+        onReady = {
+            if (!isCancelledByUser) {
+                _state.update { it.copy(isLoadingModel = false, isListening = true, isFinalizing = false) }
+            }
+        },
+        onRmsChanged = { rms ->
+            if (_state.value.isListening) {
+                _state.update { it.copy(rmsDb = rms) }
+            }
+        },
+        onPartialResult = { partial ->
+            if (!isCancelledByUser && partial.isNotEmpty()) {
+                lastCapturedPartial = partial
+                _state.update { it.copy(partialText = partial) }
+            }
+        },
+        onFinalResult = { finalText ->
+            clearFinalizeTimeout()
+            val fallback = lastCapturedPartial.trim().ifEmpty { _state.value.partialText.trim() }
+            val wasCancelled = isCancelledByUser
+            lastCapturedPartial = ""
+            activeSessionUsesTinyAsr = false
+            _state.update {
+                it.copy(
+                    isListening = false,
+                    isLoadingModel = false,
+                    isFinalizing = false,
+                    partialText = "",
+                    rmsDb = 0f
+                )
+            }
+            if (wasCancelled) return@TinyAsrOfflineRecognizer
+            val resolved = finalText.trim().ifEmpty { fallback }
+            if (resolved.isNotEmpty()) {
+                onFinalTranscript(resolved)
+            } else {
+                onError(VoiceErrorType.NO_MATCH)
+            }
+        },
+        onError = { rawError ->
+            clearFinalizeTimeout()
+            val wasCancelled = isCancelledByUser
+            lastCapturedPartial = ""
+            activeSessionUsesTinyAsr = false
+            _state.update {
+                it.copy(
+                    isListening = false,
+                    isLoadingModel = false,
+                    isFinalizing = false,
+                    partialText = "",
+                    rmsDb = 0f
+                )
+            }
+            if (!wasCancelled) {
+                val mappedError = when {
+                    rawError.startsWith("OOM", ignoreCase = true) ||
+                        rawError.contains("OutOfMemory", ignoreCase = true) ->
+                        VoiceErrorType.MODEL_OUT_OF_MEMORY
+                    rawError.startsWith("MODEL_LOAD_FAILED", ignoreCase = true) ->
+                        VoiceErrorType.MODEL_LOAD_FAILED
+                    else -> VoiceErrorType.GENERIC
+                }
+                onError(mappedError)
+            }
+        }
+    )
+
     private val _state = MutableStateFlow(
         VoiceInputState(
             isListening = false,
@@ -220,16 +296,33 @@ class OfflineVoiceInputController(
      * Preloads the active Vosk offline model in the background so holding the microphone starts fast.
      */
     fun preloadActiveModel(localeOverride: VoiceLocale? = null) {
-        if (currentPreferences.voiceEngineType != VoiceEngineType.VOSK_OFFLINE) return
         val targetLocale = localeOverride ?: _state.value.voiceLocale
         val preferredId = if (targetLocale == VoiceLocale.PERSIAN) {
             currentPreferences.activePersianModelId
         } else {
             currentPreferences.activeEnglishModelId
         }
-        val spec = modelManager.findBestInstalledModelForLocale(targetLocale, preferredId) ?: return
-        val modelDir = modelManager.resolveInstalledModelDir(spec.id) ?: return
-        voskRecognizer.preload(spec.id, modelDir)
+        when (currentPreferences.voiceEngineType) {
+            VoiceEngineType.VOSK_OFFLINE -> {
+                val spec = modelManager.findBestInstalledModelForLocale(
+                    targetLocale,
+                    preferredId,
+                    ModelEngineFormat.VOSK_ZIP
+                ) ?: return
+                val modelDir = modelManager.resolveInstalledModelDir(spec.id) ?: return
+                voskRecognizer.preload(spec.id, modelDir)
+            }
+            VoiceEngineType.TELEGRAM_TINY_ASR -> {
+                val spec = modelManager.findBestInstalledModelForLocale(
+                    targetLocale,
+                    preferredId,
+                    ModelEngineFormat.TINY_ASR_ONNX
+                ) ?: return
+                val modelDir = modelManager.resolveInstalledModelDir(spec.id) ?: return
+                tinyAsrRecognizer.preload(spec.id, modelDir)
+            }
+            else -> Unit
+        }
     }
 
     fun startListening(localeOverride: VoiceLocale? = null) {
@@ -240,18 +333,23 @@ class OfflineVoiceInputController(
 
         when (currentPreferences.voiceEngineType) {
             VoiceEngineType.VOSK_OFFLINE -> startVoskListening(targetLocale)
+            VoiceEngineType.TELEGRAM_TINY_ASR -> startTinyAsrListening(targetLocale)
             VoiceEngineType.ANDROID_ON_DEVICE -> startAndroidListening(targetLocale, preferOffline = true)
             VoiceEngineType.ANDROID_STANDARD -> startAndroidListening(targetLocale, preferOffline = false)
         }
     }
 
-    private fun startVoskListening(targetLocale: VoiceLocale) {
+    private fun startTinyAsrListening(targetLocale: VoiceLocale) {
         val preferredId = if (targetLocale == VoiceLocale.PERSIAN) {
             currentPreferences.activePersianModelId
         } else {
             currentPreferences.activeEnglishModelId
         }
-        val spec = modelManager.findBestInstalledModelForLocale(targetLocale, preferredId)
+        val spec = modelManager.findBestInstalledModelForLocale(
+            targetLocale,
+            preferredId,
+            ModelEngineFormat.TINY_ASR_ONNX
+        )
         val modelDir = spec?.let { modelManager.resolveInstalledModelDir(it.id) }
 
         if (spec == null || modelDir == null) {
@@ -260,6 +358,50 @@ class OfflineVoiceInputController(
         }
 
         destroyAndroidRecognizer()
+        voskRecognizer.cancel()
+        activeSessionUsesVosk = false
+        activeSessionUsesTinyAsr = true
+        val modelLabel = if (targetLocale == VoiceLocale.PERSIAN) spec.nameFa else spec.nameEn
+        val alreadyWarm = tinyAsrRecognizer.isModelLoaded(spec.id)
+
+        _state.update {
+            it.copy(
+                isListening = alreadyWarm,
+                isLoadingModel = !alreadyWarm,
+                isFinalizing = false,
+                isOnDeviceMode = true,
+                activeEngine = VoiceEngineType.TELEGRAM_TINY_ASR,
+                activeModelLabel = modelLabel,
+                partialText = "",
+                rmsDb = 0f,
+                voiceLocale = targetLocale
+            )
+        }
+
+        tinyAsrRecognizer.start(spec.id, modelDir)
+    }
+
+    private fun startVoskListening(targetLocale: VoiceLocale) {
+        val preferredId = if (targetLocale == VoiceLocale.PERSIAN) {
+            currentPreferences.activePersianModelId
+        } else {
+            currentPreferences.activeEnglishModelId
+        }
+        val spec = modelManager.findBestInstalledModelForLocale(
+            targetLocale,
+            preferredId,
+            ModelEngineFormat.VOSK_ZIP
+        )
+        val modelDir = spec?.let { modelManager.resolveInstalledModelDir(it.id) }
+
+        if (spec == null || modelDir == null) {
+            onError(VoiceErrorType.OFFLINE_PACK_MISSING)
+            return
+        }
+
+        destroyAndroidRecognizer()
+        tinyAsrRecognizer.cancel()
+        activeSessionUsesTinyAsr = false
         activeSessionUsesVosk = true
         val modelLabel = if (targetLocale == VoiceLocale.PERSIAN) spec.nameFa else spec.nameEn
         val alreadyWarm = voskRecognizer.isModelLoaded(spec.id)
@@ -288,7 +430,9 @@ class OfflineVoiceInputController(
         }
 
         voskRecognizer.cancel()
+        tinyAsrRecognizer.cancel()
         activeSessionUsesVosk = false
+        activeSessionUsesTinyAsr = false
 
         ensureAndroidRecognizer(wantOnDevice = preferOffline)
         val recognizer = speechRecognizer
@@ -353,6 +497,8 @@ class OfflineVoiceInputController(
 
         if (activeSessionUsesVosk) {
             voskRecognizer.stopAndFinalize()
+        } else if (activeSessionUsesTinyAsr) {
+            tinyAsrRecognizer.stopAndFinalize()
         } else {
             runCatching { speechRecognizer?.stopListening() }
         }
@@ -368,6 +514,9 @@ class OfflineVoiceInputController(
                 if (activeSessionUsesVosk) {
                     voskRecognizer.cancel()
                     activeSessionUsesVosk = false
+                } else if (activeSessionUsesTinyAsr) {
+                    tinyAsrRecognizer.cancel()
+                    activeSessionUsesTinyAsr = false
                 } else {
                     runCatching { speechRecognizer?.cancel() }
                 }
@@ -377,7 +526,7 @@ class OfflineVoiceInputController(
             }
         }
         finalizeTimeoutRunnable = timeout
-        mainHandler.postDelayed(timeout, 2200L)
+        mainHandler.postDelayed(timeout, if (activeSessionUsesTinyAsr) 4500L else 2200L)
     }
 
     fun cancelListening() {
@@ -387,6 +536,9 @@ class OfflineVoiceInputController(
         if (activeSessionUsesVosk) {
             voskRecognizer.cancel()
             activeSessionUsesVosk = false
+        } else if (activeSessionUsesTinyAsr) {
+            tinyAsrRecognizer.cancel()
+            activeSessionUsesTinyAsr = false
         } else {
             runCatching { speechRecognizer?.cancel() }
         }
@@ -400,6 +552,7 @@ class OfflineVoiceInputController(
         isCancelledByUser = true
         lastCapturedPartial = ""
         voskRecognizer.release()
+        tinyAsrRecognizer.release()
         destroyAndroidRecognizer()
         _state.update {
             it.copy(isListening = false, isLoadingModel = false, isFinalizing = false, partialText = "", rmsDb = 0f)

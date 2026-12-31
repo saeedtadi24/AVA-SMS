@@ -36,6 +36,11 @@ sealed interface ModelInstallState {
     data class Error(val reason: ModelDownloadError) : ModelInstallState
 }
 
+enum class ModelEngineFormat {
+    VOSK_ZIP,
+    TINY_ASR_ONNX
+}
+
 @Immutable
 data class VoiceModelSpec(
     val id: String,
@@ -51,17 +56,23 @@ data class VoiceModelSpec(
     val accuracyLabelFa: String,
     val accuracyLabelEn: String,
     val downloadUrl: String,
-    val isRecommended: Boolean = false
+    val isRecommended: Boolean = false,
+    val format: ModelEngineFormat = ModelEngineFormat.VOSK_ZIP,
+    val extraFiles: Map<String, String> = emptyMap(),
+    val isLocalImportOnly: Boolean = false
 )
 
 /**
- * Curated catalog of free, open-source (Apache 2.0) official Vosk offline speech recognition models.
- * Users can download, switch between, or remove any model right from Settings.
+ * Curated catalog of free, open-source offline speech recognition models:
+ * - Vosk (Apache 2.0) zip archives for Persian & English
+ * - Telegram open-source TinyASR (sherpa-onnx int8 transducer) for offline dictation
  */
 object VoiceModelCatalog {
 
     const val DEFAULT_PERSIAN_MODEL_ID = "vosk-model-small-fa-0.42"
     const val DEFAULT_ENGLISH_MODEL_ID = "vosk-model-small-en-us-0.15"
+    const val TINY_ASR_EN_MODEL_ID = "tinyasr-en-sherpa-onnx"
+    const val TINY_ASR_FA_LOCAL_MODEL_ID = "tinyasr-fa-local"
 
     val models: List<VoiceModelSpec> = listOf(
         VoiceModelSpec(
@@ -79,6 +90,24 @@ object VoiceModelCatalog {
             accuracyLabelEn = "Great accuracy",
             downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-small-fa-0.42.zip",
             isRecommended = true
+        ),
+        VoiceModelSpec(
+            id = TINY_ASR_FA_LOCAL_MODEL_ID,
+            locale = VoiceLocale.PERSIAN,
+            tier = ModelTier.PRO_HIGH_ACCURACY,
+            nameFa = "تلگرام TinyASR فارسی (وارد کردن ZIP)",
+            nameEn = "Telegram TinyASR Persian (Import ZIP)",
+            descriptionFa = "موتور متن‌باز تلگرام با دقت بالا (sherpa-onnx). بسته ZIP مدل فارسی/دوزبانه شامل فایل‌های encoder/decoder/joiner و tokens.txt را وارد کنید.",
+            descriptionEn = "Telegram's open-source TinyASR (sherpa-onnx). Import a Persian/bilingual ZIP containing encoder, decoder, joiner ONNX files and tokens.txt.",
+            sizeMb = 36,
+            speedLabelFa = "خیلی سریع",
+            speedLabelEn = "Very fast",
+            accuracyLabelFa = "دقت بالا",
+            accuracyLabelEn = "High accuracy",
+            downloadUrl = "",
+            isRecommended = false,
+            format = ModelEngineFormat.TINY_ASR_ONNX,
+            isLocalImportOnly = true
         ),
         VoiceModelSpec(
             id = "vosk-model-small-fa-0.5",
@@ -111,6 +140,29 @@ object VoiceModelCatalog {
             accuracyLabelEn = "Max accuracy",
             downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-fa-0.42.zip",
             isRecommended = false
+        ),
+        VoiceModelSpec(
+            id = TINY_ASR_EN_MODEL_ID,
+            locale = VoiceLocale.ENGLISH,
+            tier = ModelTier.BALANCED,
+            nameFa = "تلگرام TinyASR انگلیسی (متن‌باز)",
+            nameEn = "Telegram TinyASR English (Open-Source)",
+            descriptionFa = "نسخه sherpa-onnx مدل متن‌باز تلگرام با دقت بالا و اجرای ۱۰۰٪ آفلاین روی دستگاه.",
+            descriptionEn = "Open-source Telegram TinyASR exported for sherpa-onnx int8, running 100% offline on device.",
+            sizeMb = 75,
+            speedLabelFa = "خیلی سریع",
+            speedLabelEn = "Very fast",
+            accuracyLabelFa = "دقت بسیار بالا",
+            accuracyLabelEn = "High accuracy",
+            downloadUrl = "https://huggingface.co/JustACluelessKidAtSchool/TinyASR-en-sherpa-onnx/resolve/main/encoder.int8.onnx",
+            isRecommended = true,
+            format = ModelEngineFormat.TINY_ASR_ONNX,
+            extraFiles = mapOf(
+                "encoder.int8.onnx" to "https://huggingface.co/JustACluelessKidAtSchool/TinyASR-en-sherpa-onnx/resolve/main/encoder.int8.onnx",
+                "decoder.int8.onnx" to "https://huggingface.co/JustACluelessKidAtSchool/TinyASR-en-sherpa-onnx/resolve/main/decoder.int8.onnx",
+                "joiner.int8.onnx" to "https://huggingface.co/JustACluelessKidAtSchool/TinyASR-en-sherpa-onnx/resolve/main/joiner.int8.onnx",
+                "tokens.txt" to "https://huggingface.co/JustACluelessKidAtSchool/TinyASR-en-sherpa-onnx/resolve/main/tokens.txt"
+            )
         ),
         VoiceModelSpec(
             id = "vosk-model-small-en-us-0.15",
@@ -150,4 +202,7 @@ object VoiceModelCatalog {
 
     fun modelsForLocale(locale: VoiceLocale): List<VoiceModelSpec> =
         models.filter { it.locale == locale }
+
+    fun modelsForFormat(locale: VoiceLocale, format: ModelEngineFormat): List<VoiceModelSpec> =
+        models.filter { it.locale == locale && it.format == format }
 }

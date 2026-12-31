@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 data class GoogleMessagesMigrationResult(
     val blockedNumbersImported: Int,
     val draftsImported: Int,
+    val archivedThreadsImported: Int,
     val defaultSimApplied: Boolean,
     val appliedSwipeDefaults: Boolean
 )
@@ -20,6 +21,7 @@ data class GoogleMessagesMigrationResult(
 /**
  * Detects when the user switches to AVA SMS from Google Messages and migrates all
  * system-shared SMS data and settings accessible to the Default SMS App on Android 8-16:
+ * - System-exposed archived threads (Telephony.Threads.ARCHIVED when present on ROM/OS)
  * - Android's shared BlockedNumberContract block list (used by Google Messages)
  * - Unsaved SMS drafts stored in Telephony.Sms.Draft
  * - System default SMS SIM subscription ID
@@ -118,6 +120,70 @@ object GoogleMessagesMigrationHelper {
                     }
                 }
             }
+            results
+        }
+
+    /**
+     * Queries `content://mms-sms/conversations?simple=true` for any system-exposed `archived = 1`
+     * thread rows and resolves their addresses via `content://mms-sms/canonical-addresses`.
+     * Note: Google Messages' private `bugle_db` Archive/Trash flags are sandboxed by Android,
+     * so this only returns threads where the OS Telephony provider itself exposes `archived`.
+     */
+    suspend fun readSystemArchivedThreadAddresses(context: Context): List<Pair<Long, String>> =
+        withContext(Dispatchers.IO) {
+            if (!DefaultSmsHelper.hasReadSmsPermission(context)) return@withContext emptyList()
+            val results = mutableListOf<Pair<Long, String>>()
+            val canonicalMap = mutableMapOf<Long, String>()
+
+            runCatching {
+                val canonicalUri = android.net.Uri.parse("content://mms-sms/canonical-addresses")
+                context.contentResolver.query(
+                    canonicalUri,
+                    arrayOf("_id", "address"),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex("_id")
+                    val addrIdx = cursor.getColumnIndex("address")
+                    while (cursor.moveToNext()) {
+                        val id = if (idIdx >= 0) cursor.getLong(idIdx) else continue
+                        val addr = if (addrIdx >= 0) cursor.getString(addrIdx).orEmpty().trim() else ""
+                        if (addr.isNotBlank()) canonicalMap[id] = addr
+                    }
+                }
+            }
+
+            runCatching {
+                val convUri = android.net.Uri.parse("content://mms-sms/conversations?simple=true")
+                context.contentResolver.query(
+                    convUri,
+                    null,
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idxId = cursor.getColumnIndex(Telephony.Threads._ID)
+                    val idxArchived = cursor.getColumnIndex(Telephony.Threads.ARCHIVED)
+                    val idxRecipientIds = cursor.getColumnIndex(Telephony.Threads.RECIPIENT_IDS)
+                    if (idxId < 0 || idxArchived < 0) return@use
+                    while (cursor.moveToNext()) {
+                        val isArchived = cursor.getInt(idxArchived) == 1
+                        if (!isArchived) continue
+                        val threadId = cursor.getLong(idxId)
+                        val recIdsRaw = if (idxRecipientIds >= 0) cursor.getString(idxRecipientIds).orEmpty() else ""
+                        val firstAddr = recIdsRaw
+                            .split(" ")
+                            .mapNotNull { it.trim().toLongOrNull() }
+                            .firstNotNullOfOrNull { canonicalMap[it] }
+                            .orEmpty()
+                        if (threadId > 0L || firstAddr.isNotBlank()) {
+                            results.add(threadId to firstAddr)
+                        }
+                    }
+                }
+            }
+
             results
         }
 

@@ -17,14 +17,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -68,6 +68,7 @@ import com.example.ui.components.ArchiveFeedbackBannerState
 import com.example.ui.accounting.PersonalAccountingScreen
 import com.example.security.BiometricCapability
 import com.example.security.BiometricLockManager
+import com.example.ui.components.BatchProgressDialog
 import com.example.ui.components.CustomCategoryManagerSheet
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.ExpiredOtpCleanerSheet
@@ -101,13 +102,14 @@ enum class MainDestination {
     INBOX,
     SCHEDULED,
     ARCHIVED,
-    SETTINGS
+    TRASH
 }
 
 private enum class NavOverlay {
     NONE,
     NEW_MESSAGE,
     TRASH,
+    SETTINGS,
     BANK_INSIGHTS,
     OFFLINE_TOOLS,
     STARRED,
@@ -175,7 +177,20 @@ fun AvaSmsApp(
     val trashCount by viewModel.trashCount.collectAsStateWithLifecycle()
     val showGoogleMessagesMigrationPrompt by viewModel.showGoogleMessagesMigrationPrompt.collectAsStateWithLifecycle()
     val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
+    val batchProgress by viewModel.batchProgress.collectAsStateWithLifecycle()
     val hostActivity = context as? FragmentActivity
+
+    val tinyAsrZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importTinyAsrZip(
+                uri = uri,
+                successToast = if (strings.isPersian) "مدل تلگرام TinyASR با موفقیت وارد و فعال شد" else "Telegram TinyASR model imported and activated",
+                failedToast = if (strings.isPersian) "فایل ZIP معتبر نبود (نیازمند encoder/decoder/joiner و tokens.txt)" else "Invalid ZIP (needs encoder/decoder/joiner ONNX & tokens.txt)"
+            )
+        }
+    }
 
     // Hoisted LazyListState so returning from any conversation preserves exact scroll position
     val inboxListState = rememberLazyListState()
@@ -189,6 +204,7 @@ fun AvaSmsApp(
     var showOtpCleaner by rememberSaveable { mutableStateOf(false) }
     var showBankInsights by rememberSaveable { mutableStateOf(false) }
     var showTrashScreen by rememberSaveable { mutableStateOf(false) }
+    var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showManageLockedChats by rememberSaveable { mutableStateOf(false) }
     val unlockedConversationKeys = remember { mutableStateListOf<String>() }
 
@@ -199,6 +215,7 @@ fun AvaSmsApp(
     val navBackStack = remember { mutableStateListOf<NavSnapshot>() }
 
     fun currentOverlay(): NavOverlay = when {
+        showSettingsScreen -> NavOverlay.SETTINGS
         showBankInsights -> NavOverlay.BANK_INSIGHTS
         showTrashScreen -> NavOverlay.TRASH
         showNewMessage -> NavOverlay.NEW_MESSAGE
@@ -213,6 +230,7 @@ fun AvaSmsApp(
     fun applyOverlay(overlay: NavOverlay) {
         showNewMessage = overlay == NavOverlay.NEW_MESSAGE
         showTrashScreen = overlay == NavOverlay.TRASH
+        showSettingsScreen = overlay == NavOverlay.SETTINGS
         showBankInsights = overlay == NavOverlay.BANK_INSIGHTS
         showOfflineToolsHub = overlay == NavOverlay.OFFLINE_TOOLS
         showStarredVault = overlay == NavOverlay.STARRED
@@ -423,7 +441,7 @@ fun AvaSmsApp(
     }
 
     fun navigateToSettingsTab(tab: SettingsTab) {
-        if (currentDestination == MainDestination.SETTINGS && tab != requestedSettingsTab) {
+        if (showSettingsScreen && tab != requestedSettingsTab) {
             pushBackSnapshot()
             requestedSettingsTab = tab
         }
@@ -557,10 +575,9 @@ fun AvaSmsApp(
         if (shouldCloseConversation) {
             viewModel.closeConversation()
         }
-        applyOverlay(NavOverlay.NONE)
+        applyOverlay(NavOverlay.SETTINGS)
         requestedSettingsTab = SettingsTab.VOICE_TYPING
         requestedSettingsTabTrigger += 1
-        currentDestination = MainDestination.SETTINGS
     }
 
     val swipePinWithFeedback: (ConversationThread) -> Unit = { thread ->
@@ -636,6 +653,98 @@ fun AvaSmsApp(
         ?: categoryUnreadCounts[SmsCategory.ALL]
         ?: 0
 
+    batchProgress?.let { progress ->
+        BatchProgressDialog(progress = progress)
+    }
+
+    if (showGoogleMessagesMigrationPrompt) {
+        GoogleMessagesMigrationDialog(
+            onConfirmImport = { applySwipeDefaults ->
+                viewModel.runGoogleMessagesMigration(
+                    applySwipeDefaults = applySwipeDefaults,
+                    isPersian = strings.isPersian
+                )
+            },
+            onDismiss = viewModel::dismissGoogleMessagesMigrationPrompt
+        )
+    }
+
+    if (showSettingsScreen) {
+        SettingsScreen(
+            preferences = preferences,
+            activeSims = activeSims,
+            isDefaultSmsApp = isDefaultSmsApp,
+            voiceModelStates = voiceModelStates,
+            voiceModelsStorageBytes = voiceModelsStorageBytes,
+            ttsModelStates = ttsModelStates,
+            ttsModelsStorageBytes = ttsModelsStorageBytes,
+            onLanguageChange = viewModel::setLanguage,
+            onThemeModeChange = viewModel::setThemeMode,
+            onDynamicColorChange = viewModel::setDynamicColor,
+            onDefaultSimChange = viewModel::setDefaultSimSubscriptionId,
+            onVoiceEngineChange = viewModel::setVoiceEngineType,
+            onDefaultVoiceLocaleChange = viewModel::setDefaultVoiceLocale,
+            onDownloadVoiceModel = { spec ->
+                viewModel.downloadVoiceModel(spec, strings.settingsVoiceModelInstalledToast)
+            },
+            onPauseVoiceModelDownload = viewModel::pauseVoiceModelDownload,
+            onCancelVoiceModelDownload = viewModel::cancelVoiceModelDownload,
+            onActivateVoiceModel = { spec ->
+                viewModel.activateVoiceModel(spec, strings.settingsVoiceModelActivatedToast)
+            },
+            onDeleteVoiceModel = { spec ->
+                viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
+            },
+            onShareVoiceModel = viewModel::shareVoiceModel,
+            onTtsEngineChange = viewModel::setTtsEngineType,
+            onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
+            onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
+            onTtsVoiceGenderChange = viewModel::setTtsVoiceGender,
+            onTtsVoicePersonaChange = viewModel::setTtsVoicePersona,
+            onTtsConversationalModeChange = viewModel::setTtsConversationalMode,
+            onDownloadTtsModel = { spec ->
+                viewModel.downloadTtsModel(spec, strings.settingsTtsModelInstalledToast)
+            },
+            onPauseTtsModelDownload = viewModel::pauseTtsModelDownload,
+            onCancelTtsModelDownload = viewModel::cancelTtsModelDownload,
+            onActivateTtsModel = { spec ->
+                viewModel.activateTtsModel(spec, strings.settingsTtsModelActivatedToast)
+            },
+            onDeleteTtsModel = { spec ->
+                viewModel.deleteTtsModel(spec, strings.settingsTtsModelDeletedToast)
+            },
+            onShareTtsModel = viewModel::shareTtsModel,
+            onOpenReceiveModel = viewModel::openReceiveModelSheet,
+            onSetDefaultSmsClick = requestDefaultSms,
+            onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy,
+            onAppIconBadgeChange = viewModel::setAppIconBadgeEnabled,
+            onSwipeStartToEndActionChange = viewModel::setSwipeStartToEndAction,
+            onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction,
+            initialTab = requestedSettingsTab,
+            initialTabTrigger = requestedSettingsTabTrigger,
+            onTabSelected = ::navigateToSettingsTab,
+            deviceContacts = remember(contacts) { contacts.map { it.name to it.phoneNumber } },
+            trashCount = trashCount,
+            onTrashAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
+            onTrashRetentionDaysChange = viewModel::setTrashRetentionDays,
+            onOpenTrash = {
+                applyOverlay(NavOverlay.NONE)
+                currentDestination = MainDestination.TRASH
+            },
+            onOpenGoogleMessagesMigration = viewModel::triggerGoogleMessagesMigrationPrompt,
+            onAppBiometricLockChange = handleAppBiometricLockChange,
+            onAppLockHideAllNotificationsChange = viewModel::setAppLockHideAllNotifications,
+            onAppLockAutoLockTimeoutChange = viewModel::setAppLockAutoLockTimeoutSeconds,
+            onOpenManageLockedChats = { showManageLockedChats = true },
+            onImportTinyAsrZip = { tinyAsrZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
+            showBackButton = true,
+            onBack = navigateBack,
+            onFeedback = viewModel::emitFeedback,
+            modifier = modifier
+        )
+        return
+    }
+
     if (showBankInsights) {
         PersonalAccountingScreen(
             onOpenOriginalSms = { entry ->
@@ -694,6 +803,7 @@ fun AvaSmsApp(
                 )
             },
             onBack = navigateBack,
+            showBackButton = true,
             modifier = modifier
         )
         return
@@ -736,7 +846,8 @@ fun AvaSmsApp(
                                         selected = selected,
                                         totalUnread = totalUnread,
                                         pendingScheduled = pendingScheduledCount,
-                                        archivedCount = archivedThreads.size
+                                        archivedCount = archivedThreads.size,
+                                        trashCount = trashCount
                                     )
                                 },
                                 label = { Text(destinationLabel(dest, strings)) },
@@ -832,13 +943,13 @@ fun AvaSmsApp(
                                 onOpenStarred = { openOverlay(NavOverlay.STARRED) },
                                 onOpenOfflineTools = { openOverlay(NavOverlay.OFFLINE_TOOLS) },
                                 onOpenCategoryManager = { openOverlay(NavOverlay.CATEGORY_MANAGER) },
-                                onOpenSettings = { navigateToDestination(MainDestination.SETTINGS) },
+                                onOpenSettings = { openOverlay(NavOverlay.SETTINGS) },
                                 archivedCount = archivedThreads.size,
                                 latestArchivedSender = archivedThreads.firstOrNull()?.displayName.orEmpty(),
                                 highlightedThreadId = highlightedInboxThreadId,
                                 onOpenArchived = { navigateToDestination(MainDestination.ARCHIVED) },
                                 trashCount = trashCount,
-                                onOpenTrash = { openOverlay(NavOverlay.TRASH) }
+                                onOpenTrash = { navigateToDestination(MainDestination.TRASH) }
                             )
                             currentDestination == MainDestination.ARCHIVED -> ArchivedScreen(
                                 archivedThreads = archivedThreads,
@@ -855,72 +966,55 @@ fun AvaSmsApp(
                                 scheduledItems = scheduledMessages,
                                 activeSims = activeSims,
                                 onSendNow = { viewModel.sendScheduledNow(it, strings.statusFailed) },
-                                onCancel = viewModel::cancelScheduledSms
+                                onCancel = viewModel::cancelScheduledSms,
+                                onEditScheduled = { id, newBody, newMillis ->
+                                    viewModel.updateScheduledSms(
+                                        id = id,
+                                        body = newBody,
+                                        scheduledAtMillis = newMillis,
+                                        successMessage = if (strings.isPersian) "پیامک زمان‌بندی‌شده ویرایش شد" else "Scheduled message updated"
+                                    )
+                                },
+                                onOpenConversation = { item ->
+                                    openConversationWithLockCheck(item.recipientAddress, item.recipientName) {
+                                        currentDestination = MainDestination.INBOX
+                                        viewModel.openConversationByAddress(item.recipientAddress, item.recipientName)
+                                    }
+                                },
+                                onCopyMessage = {
+                                    viewModel.emitFeedback(if (strings.isPersian) "متن پیامک کپی شد" else "Message copied")
+                                }
                             )
-                            currentDestination == MainDestination.SETTINGS -> SettingsScreen(
-                                preferences = preferences,
-                                activeSims = activeSims,
+                            currentDestination == MainDestination.TRASH -> TrashScreen(
+                                items = trashMessages,
+                                autoDeleteEnabled = preferences.trashAutoDeleteEnabled,
+                                retentionDays = preferences.trashRetentionDays,
                                 isDefaultSmsApp = isDefaultSmsApp,
-                                voiceModelStates = voiceModelStates,
-                                voiceModelsStorageBytes = voiceModelsStorageBytes,
-                                ttsModelStates = ttsModelStates,
-                                ttsModelsStorageBytes = ttsModelsStorageBytes,
-                                onLanguageChange = viewModel::setLanguage,
-                                onThemeModeChange = viewModel::setThemeMode,
-                                onDynamicColorChange = viewModel::setDynamicColor,
-                                onDefaultSimChange = viewModel::setDefaultSimSubscriptionId,
-                                onVoiceEngineChange = viewModel::setVoiceEngineType,
-                                onDefaultVoiceLocaleChange = viewModel::setDefaultVoiceLocale,
-                                onDownloadVoiceModel = { spec ->
-                                    viewModel.downloadVoiceModel(spec, strings.settingsVoiceModelInstalledToast)
+                                lockedConversationKeys = preferences.lockedConversationKeys,
+                                onAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
+                                onRetentionDaysChange = viewModel::setTrashRetentionDays,
+                                onRestoreItem = { item ->
+                                    viewModel.restoreTrashItem(
+                                        item = item,
+                                        successMsg = if (strings.isPersian) "پیامک بازیابی شد" else "Message restored",
+                                        failedMsg = strings.defaultSmsRequiredAction
+                                    )
                                 },
-                                onPauseVoiceModelDownload = viewModel::pauseVoiceModelDownload,
-                                onCancelVoiceModelDownload = viewModel::cancelVoiceModelDownload,
-                                onActivateVoiceModel = { spec ->
-                                    viewModel.activateVoiceModel(spec, strings.settingsVoiceModelActivatedToast)
+                                onRestoreGroup = { groupId ->
+                                    viewModel.restoreTrashGroup(
+                                        groupId = groupId,
+                                        successFormat = if (strings.isPersian) "%s پیامک بازیابی شد" else "Restored %s message(s)",
+                                        failedMsg = strings.defaultSmsRequiredAction
+                                    )
                                 },
-                                onDeleteVoiceModel = { spec ->
-                                    viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
+                                onDeleteForever = viewModel::permanentlyDeleteTrashItem,
+                                onEmptyTrash = {
+                                    viewModel.emptyTrash(
+                                        doneMsg = if (strings.isPersian) "سطل زباله خالی شد" else "Trash emptied"
+                                    )
                                 },
-                                onShareVoiceModel = viewModel::shareVoiceModel,
-                                onTtsEngineChange = viewModel::setTtsEngineType,
-                                onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
-                                onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
-                                onTtsVoiceGenderChange = viewModel::setTtsVoiceGender,
-                                onTtsVoicePersonaChange = viewModel::setTtsVoicePersona,
-                                onTtsConversationalModeChange = viewModel::setTtsConversationalMode,
-                                onDownloadTtsModel = { spec ->
-                                    viewModel.downloadTtsModel(spec, strings.settingsTtsModelInstalledToast)
-                                },
-                                onPauseTtsModelDownload = viewModel::pauseTtsModelDownload,
-                                onCancelTtsModelDownload = viewModel::cancelTtsModelDownload,
-                                onActivateTtsModel = { spec ->
-                                    viewModel.activateTtsModel(spec, strings.settingsTtsModelActivatedToast)
-                                },
-                                onDeleteTtsModel = { spec ->
-                                    viewModel.deleteTtsModel(spec, strings.settingsTtsModelDeletedToast)
-                                },
-                                onShareTtsModel = viewModel::shareTtsModel,
-                                onOpenReceiveModel = viewModel::openReceiveModelSheet,
-                                onSetDefaultSmsClick = requestDefaultSms,
-                                onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy,
-                                onAppIconBadgeChange = viewModel::setAppIconBadgeEnabled,
-                                onSwipeStartToEndActionChange = viewModel::setSwipeStartToEndAction,
-                                onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction,
-                                initialTab = requestedSettingsTab,
-                                initialTabTrigger = requestedSettingsTabTrigger,
-                                onTabSelected = ::navigateToSettingsTab,
-                                deviceContacts = remember(contacts) { contacts.map { it.name to it.phoneNumber } },
-                                trashCount = trashCount,
-                                onTrashAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
-                                onTrashRetentionDaysChange = viewModel::setTrashRetentionDays,
-                                onOpenTrash = { openOverlay(NavOverlay.TRASH) },
-                                onOpenGoogleMessagesMigration = viewModel::triggerGoogleMessagesMigrationPrompt,
-                                onAppBiometricLockChange = handleAppBiometricLockChange,
-                                onAppLockHideAllNotificationsChange = viewModel::setAppLockHideAllNotifications,
-                                onAppLockAutoLockTimeoutChange = viewModel::setAppLockAutoLockTimeoutSeconds,
-                                onOpenManageLockedChats = { showManageLockedChats = true },
-                                onFeedback = viewModel::emitFeedback
+                                onBack = navigateBack,
+                                showBackButton = false
                             )
                         }
                     }
@@ -1024,7 +1118,8 @@ fun AvaSmsApp(
                                             selected = selected,
                                             totalUnread = totalUnread,
                                             pendingScheduled = pendingScheduledCount,
-                                            archivedCount = archivedThreads.size
+                                            archivedCount = archivedThreads.size,
+                                            trashCount = trashCount
                                         )
                                     },
                                     label = { Text(destinationLabel(dest, strings)) },
@@ -1159,19 +1254,36 @@ fun AvaSmsApp(
                             onOpenStarred = { openOverlay(NavOverlay.STARRED) },
                             onOpenOfflineTools = { openOverlay(NavOverlay.OFFLINE_TOOLS) },
                             onOpenCategoryManager = { openOverlay(NavOverlay.CATEGORY_MANAGER) },
-                            onOpenSettings = { navigateToDestination(MainDestination.SETTINGS) },
+                            onOpenSettings = { openOverlay(NavOverlay.SETTINGS) },
                             archivedCount = archivedThreads.size,
                             latestArchivedSender = archivedThreads.firstOrNull()?.displayName.orEmpty(),
                             highlightedThreadId = highlightedInboxThreadId,
                             onOpenArchived = { navigateToDestination(MainDestination.ARCHIVED) },
                             trashCount = trashCount,
-                            onOpenTrash = { openOverlay(NavOverlay.TRASH) }
+                            onOpenTrash = { navigateToDestination(MainDestination.TRASH) }
                         )
                         currentDestination == MainDestination.SCHEDULED -> ScheduledScreen(
                             scheduledItems = scheduledMessages,
                             activeSims = activeSims,
                             onSendNow = { viewModel.sendScheduledNow(it, strings.statusFailed) },
-                            onCancel = viewModel::cancelScheduledSms
+                            onCancel = viewModel::cancelScheduledSms,
+                            onEditScheduled = { id, newBody, newMillis ->
+                                viewModel.updateScheduledSms(
+                                    id = id,
+                                    body = newBody,
+                                    scheduledAtMillis = newMillis,
+                                    successMessage = if (strings.isPersian) "پیامک زمان‌بندی‌شده ویرایش شد" else "Scheduled message updated"
+                                )
+                            },
+                            onOpenConversation = { item ->
+                                openConversationWithLockCheck(item.recipientAddress, item.recipientName) {
+                                    currentDestination = MainDestination.INBOX
+                                    viewModel.openConversationByAddress(item.recipientAddress, item.recipientName)
+                                }
+                            },
+                            onCopyMessage = {
+                                viewModel.emitFeedback(if (strings.isPersian) "متن پیامک کپی شد" else "Message copied")
+                            }
                         )
                         currentDestination == MainDestination.ARCHIVED -> ArchivedScreen(
                             archivedThreads = archivedThreads,
@@ -1184,70 +1296,36 @@ fun AvaSmsApp(
                             },
                             onUnarchive = unarchiveThreadWithBanner
                         )
-                        currentDestination == MainDestination.SETTINGS -> SettingsScreen(
-                            preferences = preferences,
-                            activeSims = activeSims,
+                        currentDestination == MainDestination.TRASH -> TrashScreen(
+                            items = trashMessages,
+                            autoDeleteEnabled = preferences.trashAutoDeleteEnabled,
+                            retentionDays = preferences.trashRetentionDays,
                             isDefaultSmsApp = isDefaultSmsApp,
-                            voiceModelStates = voiceModelStates,
-                            voiceModelsStorageBytes = voiceModelsStorageBytes,
-                            ttsModelStates = ttsModelStates,
-                            ttsModelsStorageBytes = ttsModelsStorageBytes,
-                            onLanguageChange = viewModel::setLanguage,
-                            onThemeModeChange = viewModel::setThemeMode,
-                            onDynamicColorChange = viewModel::setDynamicColor,
-                            onDefaultSimChange = viewModel::setDefaultSimSubscriptionId,
-                            onVoiceEngineChange = viewModel::setVoiceEngineType,
-                            onDefaultVoiceLocaleChange = viewModel::setDefaultVoiceLocale,
-                            onDownloadVoiceModel = { spec ->
-                                viewModel.downloadVoiceModel(spec, strings.settingsVoiceModelInstalledToast)
+                            lockedConversationKeys = preferences.lockedConversationKeys,
+                            onAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
+                            onRetentionDaysChange = viewModel::setTrashRetentionDays,
+                            onRestoreItem = { item ->
+                                viewModel.restoreTrashItem(
+                                    item = item,
+                                    successMsg = if (strings.isPersian) "پیامک بازیابی شد" else "Message restored",
+                                    failedMsg = strings.defaultSmsRequiredAction
+                                )
                             },
-                            onPauseVoiceModelDownload = viewModel::pauseVoiceModelDownload,
-                            onCancelVoiceModelDownload = viewModel::cancelVoiceModelDownload,
-                            onActivateVoiceModel = { spec ->
-                                viewModel.activateVoiceModel(spec, strings.settingsVoiceModelActivatedToast)
+                            onRestoreGroup = { groupId ->
+                                viewModel.restoreTrashGroup(
+                                    groupId = groupId,
+                                    successFormat = if (strings.isPersian) "%s پیامک بازیابی شد" else "Restored %s message(s)",
+                                    failedMsg = strings.defaultSmsRequiredAction
+                                )
                             },
-                            onDeleteVoiceModel = { spec ->
-                                viewModel.deleteVoiceModel(spec, strings.settingsVoiceModelDeletedToast)
+                            onDeleteForever = viewModel::permanentlyDeleteTrashItem,
+                            onEmptyTrash = {
+                                viewModel.emptyTrash(
+                                    doneMsg = if (strings.isPersian) "سطل زباله خالی شد" else "Trash emptied"
+                                )
                             },
-                            onShareVoiceModel = viewModel::shareVoiceModel,
-                            onTtsEngineChange = viewModel::setTtsEngineType,
-                            onTtsSpeechRateChange = viewModel::setTtsSpeechRate,
-                            onTtsSpeechPitchChange = viewModel::setTtsSpeechPitch,
-                            onTtsVoiceGenderChange = viewModel::setTtsVoiceGender,
-                            onTtsVoicePersonaChange = viewModel::setTtsVoicePersona,
-                            onTtsConversationalModeChange = viewModel::setTtsConversationalMode,
-                            onDownloadTtsModel = { spec ->
-                                viewModel.downloadTtsModel(spec, strings.settingsTtsModelInstalledToast)
-                            },
-                            onPauseTtsModelDownload = viewModel::pauseTtsModelDownload,
-                            onCancelTtsModelDownload = viewModel::cancelTtsModelDownload,
-                            onActivateTtsModel = { spec ->
-                                viewModel.activateTtsModel(spec, strings.settingsTtsModelActivatedToast)
-                            },
-                            onDeleteTtsModel = { spec ->
-                                viewModel.deleteTtsModel(spec, strings.settingsTtsModelDeletedToast)
-                            },
-                            onShareTtsModel = viewModel::shareTtsModel,
-                            onOpenReceiveModel = viewModel::openReceiveModelSheet,
-                            onSetDefaultSmsClick = requestDefaultSms,
-                            onNotificationLockScreenPrivacyChange = viewModel::setNotificationLockScreenPrivacy,
-                            onAppIconBadgeChange = viewModel::setAppIconBadgeEnabled,
-                            onSwipeStartToEndActionChange = viewModel::setSwipeStartToEndAction,
-                            onSwipeEndToStartActionChange = viewModel::setSwipeEndToStartAction,
-                            initialTab = requestedSettingsTab,
-                            initialTabTrigger = requestedSettingsTabTrigger,
-                            onTabSelected = ::navigateToSettingsTab,
-                            deviceContacts = remember(contacts) { contacts.map { it.name to it.phoneNumber } },
-                            trashCount = trashCount,
-                            onTrashAutoDeleteChange = viewModel::setTrashAutoDeleteEnabled,
-                            onTrashRetentionDaysChange = viewModel::setTrashRetentionDays,
-                            onOpenTrash = { openOverlay(NavOverlay.TRASH) },
-                            onOpenGoogleMessagesMigration = viewModel::triggerGoogleMessagesMigrationPrompt,
-                            onAppBiometricLockChange = handleAppBiometricLockChange,
-                            onAppLockHideAllNotificationsChange = viewModel::setAppLockHideAllNotifications,
-                            onAppLockAutoLockTimeoutChange = viewModel::setAppLockAutoLockTimeoutSeconds,
-                            onOpenManageLockedChats = { showManageLockedChats = true },
-                            onFeedback = viewModel::emitFeedback
+                            onBack = navigateBack,
+                            showBackButton = false
                         )
                     }
                 }
@@ -1420,18 +1498,6 @@ fun AvaSmsApp(
         onDismiss = viewModel::closeModelShare,
         onFeedback = viewModel::emitFeedback
     )
-
-    if (showGoogleMessagesMigrationPrompt) {
-        GoogleMessagesMigrationDialog(
-            onConfirmImport = { applySwipeDefaults ->
-                viewModel.runGoogleMessagesMigration(
-                    applySwipeDefaults = applySwipeDefaults,
-                    isPersian = strings.isPersian
-                )
-            },
-            onDismiss = viewModel::dismissGoogleMessagesMigrationPrompt
-        )
-    }
 
     if (showManageLockedChats) {
         ManageLockedConversationsDialog(
@@ -1635,20 +1701,21 @@ private fun DestinationIcon(
     selected: Boolean,
     totalUnread: Int,
     pendingScheduled: Int,
-    archivedCount: Int
+    archivedCount: Int,
+    trashCount: Int
 ) {
     val strings = LocalAppStrings.current
     val icon = when (destination) {
         MainDestination.INBOX -> if (selected) Icons.Filled.Inbox else Icons.Outlined.Inbox
         MainDestination.SCHEDULED -> if (selected) Icons.Filled.Schedule else Icons.Outlined.Schedule
         MainDestination.ARCHIVED -> if (selected) Icons.Filled.Archive else Icons.Outlined.Archive
-        MainDestination.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+        MainDestination.TRASH -> if (selected) Icons.Filled.Delete else Icons.Outlined.Delete
     }
     val badgeCount = when (destination) {
         MainDestination.INBOX -> totalUnread
         MainDestination.SCHEDULED -> pendingScheduled
         MainDestination.ARCHIVED -> archivedCount
-        else -> 0
+        MainDestination.TRASH -> trashCount
     }
 
     if (badgeCount > 0) {
@@ -1672,5 +1739,5 @@ private fun destinationLabel(dest: MainDestination, strings: com.example.util.Ap
         MainDestination.INBOX -> strings.inbox
         MainDestination.SCHEDULED -> strings.scheduled
         MainDestination.ARCHIVED -> strings.archived
-        MainDestination.SETTINGS -> strings.settings
+        MainDestination.TRASH -> if (strings.isPersian) "سطل زباله" else "Trash"
     }

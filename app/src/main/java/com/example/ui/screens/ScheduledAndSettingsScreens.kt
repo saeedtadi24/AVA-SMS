@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -30,16 +31,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoDelete
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Language
@@ -52,6 +58,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Swipe
@@ -69,6 +76,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -76,6 +84,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,8 +97,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,27 +122,58 @@ import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
 import com.example.tts.TtsModelSpec
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.ScheduleSmsBottomSheet
 import com.example.ui.components.SimPillBadge
+import com.example.ui.components.SmartEntityActionDialog
+import com.example.ui.components.SmsLinkLauncher
 import com.example.ui.components.TtsSettingsSection
 import com.example.ui.components.VoiceModelSettingsSection
+import com.example.ui.components.buildInteractiveMessageText
 import com.example.ui.sos.SosScreen
 import com.example.util.JalaliCalendar
 import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
+import com.example.util.SmartEntityType
+import com.example.util.SmartTextSpan
 import com.example.voice.ModelInstallState
 import com.example.voice.VoiceModelSpec
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ScheduledScreen(
     scheduledItems: List<ScheduledSmsItem>,
     activeSims: List<SimInfo>,
     onSendNow: (ScheduledSmsItem) -> Unit,
     onCancel: (Long) -> Unit,
+    onEditScheduled: (Long, String, Long) -> Unit = { _, _, _ -> },
+    onOpenConversation: (ScheduledSmsItem) -> Unit = {},
+    onCopyMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val simsById = remember(activeSims) { activeSims.associateBy { it.subscriptionId } }
+
+    var selectedDetailItem by remember { mutableStateOf<ScheduledSmsItem?>(null) }
+    var editingItem by remember { mutableStateOf<ScheduledSmsItem?>(null) }
+    var activeSmartSpan by remember { mutableStateOf<SmartTextSpan?>(null) }
+
+    val handleCopy: (String) -> Unit = { text ->
+        clipboard.setText(AnnotatedString(text))
+        onCopyMessage(text)
+    }
+
+    val handleSpanClick: (SmartTextSpan) -> Unit = { span ->
+        when (span.type) {
+            SmartEntityType.URL -> SmsLinkLauncher.openWebUrl(context, span.cleanValue, strings.isPersian)
+            SmartEntityType.GEO_URI -> SmsLinkLauncher.openGeoUri(context, span.cleanValue, strings.isPersian)
+            SmartEntityType.PHONE_NUMBER,
+            SmartEntityType.USSD,
+            SmartEntityType.EMAIL -> activeSmartSpan = span
+            else -> handleCopy(span.cleanValue)
+        }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -178,12 +220,240 @@ fun ScheduledScreen(
                     ScheduledSmsCard(
                         item = item,
                         simInfo = simInfo,
+                        onOpenDetail = { selectedDetailItem = item },
+                        onCopy = { handleCopy(item.body) },
+                        onEdit = { editingItem = item },
                         onSendNow = { onSendNow(item) },
-                        onCancel = { onCancel(item.id) }
+                        onCancel = { onCancel(item.id) },
+                        onSpanClick = handleSpanClick
                     )
                 }
             }
         }
+    }
+
+    selectedDetailItem?.let { detail ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val simInfo = simsById[detail.subscriptionId]
+        val linkColor = MaterialTheme.colorScheme.primary
+        val secondaryColor = MaterialTheme.colorScheme.tertiary
+        val interactiveText = remember(detail.body, linkColor, secondaryColor) {
+            buildInteractiveMessageText(
+                body = detail.body,
+                otpCode = null,
+                searchQuery = "",
+                highlightBackground = Color.Transparent,
+                highlightForeground = Color.Unspecified,
+                linkColor = linkColor,
+                secondaryEntityColor = secondaryColor,
+                isIncoming = false,
+                onSpanClick = handleSpanClick
+            )
+        }
+        ModalBottomSheet(
+            onDismissRequest = { selectedDetailItem = null },
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+                    .testTag("scheduled_detail_sheet"),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = detail.recipientName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (detail.recipientName != detail.recipientAddress) {
+                            Text(
+                                text = detail.recipientAddress,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (simInfo != null) {
+                        SimPillBadge(simInfo = simInfo, compact = true)
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = JalaliCalendar.formatFullDateTime(detail.scheduledAtMillis, strings.isPersian),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SelectionContainer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp)
+                    ) {
+                        Text(
+                            text = interactiveText,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { handleCopy(detail.body) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("scheduled_detail_copy")
+                    ) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (strings.isPersian) "کپی" else "Copy")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            SmsLinkLauncher.shareText(context, detail.body, strings.isPersian)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("scheduled_detail_share")
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (strings.isPersian) "اشتراک" else "Share")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            selectedDetailItem = null
+                            editingItem = detail
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("scheduled_detail_edit")
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (strings.isPersian) "ویرایش" else "Edit")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            selectedDetailItem = null
+                            onOpenConversation(detail)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("scheduled_detail_open_chat")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (strings.isPersian) "باز کردن گفتگو" else "Open Chat")
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            selectedDetailItem = null
+                            onCancel(detail.id)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("scheduled_detail_delete")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.delete, color = MaterialTheme.colorScheme.error)
+                    }
+                    Button(
+                        onClick = {
+                            selectedDetailItem = null
+                            onSendNow(detail)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("scheduled_detail_send_now")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.sendNow)
+                    }
+                }
+            }
+        }
+    }
+
+    editingItem?.let { item ->
+        ScheduleSmsBottomSheet(
+            initialMillis = item.scheduledAtMillis,
+            initialBody = item.body,
+            showBodyEditor = true,
+            titleOverride = if (strings.isPersian) "ویرایش پیامک زمان‌بندی‌شده" else "Edit scheduled message",
+            confirmLabelOverride = if (strings.isPersian) "ذخیره تغییرات" else "Save changes",
+            onScheduleConfirmed = {},
+            onScheduleWithBodyConfirmed = { newBody, newMillis ->
+                onEditScheduled(item.id, newBody, newMillis)
+                editingItem = null
+            },
+            onDismiss = { editingItem = null }
+        )
+    }
+
+    activeSmartSpan?.let { span ->
+        SmartEntityActionDialog(
+            span = span,
+            onCopy = handleCopy,
+            onDismiss = { activeSmartSpan = null }
+        )
     }
 }
 
@@ -191,8 +461,12 @@ fun ScheduledScreen(
 private fun ScheduledSmsCard(
     item: ScheduledSmsItem,
     simInfo: SimInfo?,
+    onOpenDetail: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: () -> Unit,
     onSendNow: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onSpanClick: (SmartTextSpan) -> Unit
 ) {
     val strings = LocalAppStrings.current
     val statusLabel = when (item.status) {
@@ -213,12 +487,29 @@ private fun ScheduledSmsCard(
         ScheduledSmsStatus.FAILED -> MaterialTheme.colorScheme.onErrorContainer
         ScheduledSmsStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val linkColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.tertiary
+    val annotatedBody = remember(item.body, linkColor, secondaryColor) {
+        buildInteractiveMessageText(
+            body = item.body,
+            otpCode = null,
+            searchQuery = "",
+            highlightBackground = Color.Transparent,
+            highlightForeground = Color.Unspecified,
+            linkColor = linkColor,
+            secondaryEntityColor = secondaryColor,
+            isIncoming = false,
+            onSpanClick = onSpanClick
+        )
+    }
 
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onOpenDetail)
             .testTag("scheduled_card_${item.id}")
     ) {
         Column(
@@ -259,11 +550,15 @@ private fun ScheduledSmsCard(
                 }
             }
 
-            Text(
-                text = item.body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            SelectionContainer {
+                Text(
+                    text = annotatedBody,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -291,9 +586,44 @@ private fun ScheduledSmsCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onCopy,
+                        modifier = Modifier.testTag("scheduled_copy_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentCopy,
+                            contentDescription = if (strings.isPersian) "کپی" else "Copy",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.testTag("scheduled_edit_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = if (strings.isPersian) "ویرایش" else "Edit",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onCancel,
+                        modifier = Modifier.testTag("scheduled_delete_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = strings.delete,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 if (item.status == ScheduledSmsStatus.PENDING || item.status == ScheduledSmsStatus.FAILED) {
                     FilledTonalButton(
                         onClick = onSendNow,
@@ -308,19 +638,6 @@ private fun ScheduledSmsCard(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(strings.sendNow)
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                IconButton(
-                    onClick = onCancel,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("scheduled_delete_${item.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = strings.delete,
-                        tint = MaterialTheme.colorScheme.error
-                    )
                 }
             }
         }
@@ -388,9 +705,13 @@ fun SettingsScreen(
     onAppLockHideAllNotificationsChange: (Boolean) -> Unit = {},
     onAppLockAutoLockTimeoutChange: (Int) -> Unit = {},
     onOpenManageLockedChats: () -> Unit = {},
+    onImportTinyAsrZip: () -> Unit = {},
+    showBackButton: Boolean = false,
+    onBack: () -> Unit = {},
     onFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    BackHandler(enabled = showBackButton, onBack = onBack)
     val strings = LocalAppStrings.current
     val fStrings = remember(strings.isPersian) { com.example.util.smartFeatureStrings(strings.isPersian) }
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
@@ -416,6 +737,19 @@ fun SettingsScreen(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surface
                     ),
+                    navigationIcon = {
+                        if (showBackButton) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.testTag("settings_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = if (strings.isPersian) "بازگشت" else "Back"
+                                )
+                            }
+                        }
+                    },
                     title = {
                         Text(
                             text = strings.settings,
@@ -1178,7 +1512,8 @@ fun SettingsScreen(
                             onActivateModel = onActivateVoiceModel,
                             onDeleteModel = onDeleteVoiceModel,
                             onShareModel = onShareVoiceModel,
-                            onOpenReceiveModel = onOpenReceiveModel
+                            onOpenReceiveModel = onOpenReceiveModel,
+                            onImportTinyAsrZip = onImportTinyAsrZip
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                     }

@@ -856,8 +856,9 @@ class SmsRepository(private val context: Context) {
 
     suspend fun importSystemDraftsAndBlocks(
         blockedNumbers: List<String>,
-        drafts: List<Triple<Long, String, String>>
-    ): Pair<Int, Int> {
+        drafts: List<Triple<Long, String, String>>,
+        archivedThreads: List<Pair<Long, String>> = emptyList()
+    ): Triple<Int, Int, Int> {
         val existingBlocked = blockedRuleDao.getAllSync()
         val existingKeys = existingBlocked
             .filter { !it.isKeyword }
@@ -891,7 +892,19 @@ class SmsRepository(private val context: Context) {
                 addedDrafts++
             }
         }
-        return addedBlocks to addedDrafts
+
+        var addedArchived = 0
+        archivedThreads.forEach { (threadId, address) ->
+            val key = threadKey(address, threadId)
+            val existing = metadataDao.getByKey(key)
+            if (existing?.isArchived != true) {
+                val updated = (existing ?: ThreadMetadataEntity(threadKey = key, threadId = threadId))
+                    .copy(isArchived = true)
+                metadataDao.upsert(updated)
+                addedArchived++
+            }
+        }
+        return Triple(addedBlocks, addedDrafts, addedArchived)
     }
 
     suspend fun scheduleSms(
@@ -915,6 +928,18 @@ class SmsRepository(private val context: Context) {
         return id
     }
 
+    suspend fun updateScheduledSms(id: Long, body: String, scheduledAtMillis: Long) {
+        val cleanBody = body.trim()
+        if (cleanBody.isEmpty()) return
+        ScheduledSmsScheduler.cancel(context, id)
+        scheduledDao.updateScheduled(id, cleanBody, scheduledAtMillis)
+        ScheduledSmsScheduler.schedule(context, id, scheduledAtMillis)
+    }
+
+    suspend fun cleanupSentScheduledSms() {
+        scheduledDao.deleteAllSent()
+    }
+
     suspend fun cancelScheduledSms(id: Long) {
         ScheduledSmsScheduler.cancel(context, id)
         scheduledDao.deleteById(id)
@@ -924,7 +949,7 @@ class SmsRepository(private val context: Context) {
         ScheduledSmsScheduler.cancel(context, item.id)
         val result = sendSms(item.recipientAddress, item.body, item.subscriptionId)
         if (result.isSuccess) {
-            scheduledDao.updateStatus(item.id, ScheduledSmsStatus.SENT.name)
+            scheduledDao.deleteById(item.id)
             refreshThreadsOnly()
         } else {
             scheduledDao.updateStatus(item.id, ScheduledSmsStatus.FAILED.name)

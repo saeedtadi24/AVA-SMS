@@ -41,8 +41,14 @@ interface ScheduledSmsDao {
     @Query("UPDATE scheduled_sms SET status = :status WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String)
 
+    @Query("UPDATE scheduled_sms SET body = :body, scheduledAtMillis = :scheduledAtMillis, status = 'PENDING' WHERE id = :id")
+    suspend fun updateScheduled(id: Long, body: String, scheduledAtMillis: Long)
+
     @Query("DELETE FROM scheduled_sms WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM scheduled_sms WHERE status = 'SENT'")
+    suspend fun deleteAllSent()
 }
 
 @Dao

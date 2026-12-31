@@ -113,6 +113,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
     }
 
     fun resolveInstalledModelDir(modelId: String): File? {
+        val spec = VoiceModelCatalog.findById(modelId)
         val baseDir = File(modelsRootDir, modelId)
         val readyMarker = File(baseDir, READY_MARKER_FILE)
         if (!baseDir.isDirectory || !readyMarker.isFile) return null
@@ -122,18 +123,29 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         } else {
             File(baseDir, relative)
         }
-        return if (target.isDirectory && looksLikeVoskModelDir(target)) target else null
+        if (!target.isDirectory) return null
+        val valid = when (spec?.format) {
+            ModelEngineFormat.TINY_ASR_ONNX -> TinyAsrOfflineRecognizer.looksLikeTinyAsrModelDir(target)
+            else -> looksLikeVoskModelDir(target)
+        }
+        return if (valid) target else null
     }
 
     fun findBestInstalledModelForLocale(
         locale: VoiceLocale,
-        preferredModelId: String
+        preferredModelId: String,
+        requiredFormat: ModelEngineFormat = ModelEngineFormat.VOSK_ZIP
     ): VoiceModelSpec? {
         val preferred = VoiceModelCatalog.findById(preferredModelId)
-        if (preferred != null && preferred.locale == locale && isModelInstalled(preferred.id)) {
+        if (preferred != null &&
+            preferred.locale == locale &&
+            preferred.format == requiredFormat &&
+            isModelInstalled(preferred.id)
+        ) {
             return preferred
         }
-        return VoiceModelCatalog.modelsForLocale(locale).firstOrNull { isModelInstalled(it.id) }
+        return VoiceModelCatalog.modelsForFormat(locale, requiredFormat)
+            .firstOrNull { isModelInstalled(it.id) }
     }
 
     fun getInstalledModelStorageDir(modelId: String): File? {
@@ -172,7 +184,13 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         spec: VoiceModelSpec,
         onInstalled: (() -> Unit)? = null
     ) {
+        if (spec.isLocalImportOnly || spec.downloadUrl.isBlank()) return
         if (activeJobs[spec.id]?.isActive == true) return
+
+        if (spec.format == ModelEngineFormat.TINY_ASR_ONNX && spec.extraFiles.isNotEmpty()) {
+            downloadTinyAsrMultiFileModel(spec, onInstalled)
+            return
+        }
 
         if (!isNetworkAvailable()) {
             updateState(spec.id, ModelInstallState.Error(ModelDownloadError.NO_INTERNET))
@@ -525,11 +543,249 @@ class VoiceModelManager private constructor(private val appContext: Context) {
     fun deleteModel(modelId: String) {
         cancelDownload(modelId)
         VoskOfflineRecognizer.evictModel(modelId)
+        TinyAsrOfflineRecognizer.evictModel(modelId)
         scope.launch {
             File(modelsRootDir, modelId).deleteRecursively()
             updateState(modelId, ModelInstallState.NotInstalled)
             recomputeTotalStorage()
         }
+    }
+
+    /**
+     * Imports a user-selected TinyASR sherpa-onnx `.zip` package containing
+     * `encoder*.onnx`, `decoder*.onnx`, `joiner*.onnx`, and `tokens.txt` into [targetModelId].
+     */
+    fun importTinyAsrZipFromUri(
+        context: Context,
+        uri: android.net.Uri,
+        targetModelId: String = VoiceModelCatalog.TINY_ASR_FA_LOCAL_MODEL_ID,
+        onResult: (Boolean) -> Unit
+    ) {
+        scope.launch {
+            val tmpZip = File(tempDir, "import_${targetModelId}_${System.currentTimeMillis()}.zip")
+            val extractDir = File(tempDir, "extract_${targetModelId}_${System.currentTimeMillis()}")
+            val targetDir = File(modelsRootDir, targetModelId)
+            try {
+                updateState(targetModelId, ModelInstallState.Extracting(percent = 5))
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tmpZip).use { output ->
+                        input.copyTo(output, bufferSize = 16 * 1024)
+                    }
+                } ?: run {
+                    updateState(targetModelId, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
+                    onResult(false)
+                    return@launch
+                }
+
+                extractDir.mkdirs()
+                extractZipSafely(
+                    zipFile = tmpZip,
+                    destDir = extractDir,
+                    onProgress = { pct -> updateState(targetModelId, ModelInstallState.Extracting(percent = pct)) },
+                    checkActive = { true }
+                )
+
+                val modelRoot = findNestedTinyAsrModelDir(extractDir)
+                if (modelRoot == null) {
+                    updateState(targetModelId, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
+                    onResult(false)
+                    return@launch
+                }
+
+                TinyAsrOfflineRecognizer.evictModel(targetModelId)
+                if (targetDir.exists()) targetDir.deleteRecursively()
+                targetDir.mkdirs()
+
+                val files = TinyAsrOfflineRecognizer.resolveTransducerFiles(modelRoot)
+                if (files == null) {
+                    targetDir.deleteRecursively()
+                    updateState(targetModelId, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
+                    onResult(false)
+                    return@launch
+                }
+
+                files.encoder.copyTo(File(targetDir, files.encoder.name), overwrite = true)
+                files.decoder.copyTo(File(targetDir, files.decoder.name), overwrite = true)
+                files.joiner.copyTo(File(targetDir, files.joiner.name), overwrite = true)
+                files.tokens.copyTo(File(targetDir, files.tokens.name), overwrite = true)
+
+                File(targetDir, READY_MARKER_FILE).writeText(".")
+                val diskBytes = calculateDirectorySize(targetDir)
+                updateState(targetModelId, ModelInstallState.Installed(sizeOnDiskBytes = diskBytes))
+                recomputeTotalStorage()
+                onResult(true)
+            } catch (_: Throwable) {
+                if (!isModelInstalled(targetModelId)) {
+                    targetDir.deleteRecursively()
+                    updateState(targetModelId, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
+                }
+                onResult(false)
+            } finally {
+                tmpZip.delete()
+                extractDir.deleteRecursively()
+            }
+        }
+    }
+
+    private fun downloadTinyAsrMultiFileModel(
+        spec: VoiceModelSpec,
+        onInstalled: (() -> Unit)?
+    ) {
+        if (!isNetworkAvailable()) {
+            updateState(spec.id, ModelInstallState.Error(ModelDownloadError.NO_INTERNET))
+            return
+        }
+        pausedIds.remove(spec.id)
+        val job = scope.launch {
+            val targetDir = File(modelsRootDir, spec.id)
+            val totalEstimate = (spec.sizeMb * 1024L * 1024L).coerceAtLeast(1L)
+            var cumulativeBytes = 0L
+            try {
+                targetDir.mkdirs()
+                updateState(spec.id, ModelInstallState.Downloading(0L, totalEstimate, 0))
+                ModelDownloadForegroundService.reportProgress(
+                    context = appContext,
+                    kind = DownloadModelKind.VOICE_STT,
+                    modelId = spec.id,
+                    displayName = spec.nameFa,
+                    bytesRead = 0L,
+                    totalBytes = totalEstimate,
+                    percent = 0,
+                    isExtracting = false,
+                    forceStart = true
+                )
+
+                for ((fileName, url) in spec.extraFiles) {
+                    if (!isActive || pausedIds.contains(spec.id)) {
+                        throw CancellationException("Download paused or cancelled")
+                    }
+                    val destFile = File(targetDir, fileName)
+                    val partFile = File(targetDir, "$fileName.part")
+                    if (destFile.isFile && destFile.length() > 0L) {
+                        cumulativeBytes += destFile.length()
+                        continue
+                    }
+
+                    val resumeOffset = if (partFile.isFile) partFile.length() else 0L
+                    val reqBuilder = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "AVASMS-Android/1.0")
+                    if (resumeOffset > 0L) {
+                        reqBuilder.header("Range", "bytes=$resumeOffset-")
+                    }
+
+                    val call = httpClient.newCall(reqBuilder.build())
+                    activeCalls[spec.id] = call
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
+                            return@launch
+                        }
+                        val body = resp.body ?: run {
+                            updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
+                            return@launch
+                        }
+                        val isPartial = resp.code == 206 && resumeOffset > 0L
+                        val startOffset = if (isPartial) resumeOffset else 0L
+                        var fileDownloaded = startOffset
+                        var lastEmitMs = 0L
+                        val buffer = ByteArray(16 * 1024)
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(partFile, isPartial).use { output ->
+                                while (true) {
+                                    if (!isActive || pausedIds.contains(spec.id)) {
+                                        output.flush()
+                                        throw CancellationException("Download paused or cancelled")
+                                    }
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                    fileDownloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastEmitMs >= 160L) {
+                                        lastEmitMs = now
+                                        val totalReadNow = cumulativeBytes + fileDownloaded
+                                        val safeTotal = maxOf(totalEstimate, totalReadNow, 1L)
+                                        val pct = ((totalReadNow * 100L) / safeTotal).toInt().coerceIn(0, 99)
+                                        updateState(
+                                            spec.id,
+                                            ModelInstallState.Downloading(totalReadNow, safeTotal, pct)
+                                        )
+                                        ModelDownloadForegroundService.reportProgress(
+                                            context = appContext,
+                                            kind = DownloadModelKind.VOICE_STT,
+                                            modelId = spec.id,
+                                            displayName = spec.nameFa,
+                                            bytesRead = totalReadNow,
+                                            totalBytes = safeTotal,
+                                            percent = pct,
+                                            isExtracting = false
+                                        )
+                                    }
+                                }
+                                output.flush()
+                            }
+                        }
+                        if (destFile.exists()) destFile.delete()
+                        partFile.renameTo(destFile)
+                        cumulativeBytes += destFile.length()
+                    }
+                }
+
+                if (!TinyAsrOfflineRecognizer.looksLikeTinyAsrModelDir(targetDir)) {
+                    targetDir.deleteRecursively()
+                    updateState(spec.id, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
+                    return@launch
+                }
+
+                File(targetDir, READY_MARKER_FILE).writeText(".")
+                val diskBytes = calculateDirectorySize(targetDir)
+                updateState(spec.id, ModelInstallState.Installed(sizeOnDiskBytes = diskBytes))
+                recomputeTotalStorage()
+                onInstalled?.invoke()
+            } catch (_: CancellationException) {
+                if (pausedIds.contains(spec.id)) {
+                    val saved = calculateDirectorySize(targetDir)
+                    val pct = ((saved * 100L) / totalEstimate).toInt().coerceIn(0, 99)
+                    updateState(spec.id, ModelInstallState.Paused(saved, totalEstimate, pct))
+                } else {
+                    if (!isModelInstalled(spec.id)) {
+                        targetDir.deleteRecursively()
+                        updateState(spec.id, ModelInstallState.NotInstalled)
+                    }
+                }
+            } catch (io: IOException) {
+                val err = if (io.message?.contains("ENOSPC", ignoreCase = true) == true) {
+                    ModelDownloadError.STORAGE_ERROR
+                } else if (!isNetworkAvailable()) {
+                    ModelDownloadError.NO_INTERNET
+                } else {
+                    ModelDownloadError.HTTP_ERROR
+                }
+                updateState(spec.id, ModelInstallState.Error(err))
+            } catch (_: Throwable) {
+                if (!isModelInstalled(spec.id)) {
+                    targetDir.deleteRecursively()
+                }
+                updateState(spec.id, ModelInstallState.Error(ModelDownloadError.UNKNOWN))
+            } finally {
+                activeCalls.remove(spec.id)
+                activeJobs.remove(spec.id)
+                ModelDownloadForegroundService.reportFinished(appContext, DownloadModelKind.VOICE_STT, spec.id)
+            }
+        }
+        activeJobs[spec.id] = job
+    }
+
+    private fun findNestedTinyAsrModelDir(root: File, depth: Int = 0): File? {
+        if (TinyAsrOfflineRecognizer.looksLikeTinyAsrModelDir(root)) return root
+        if (depth >= 4) return null
+        val children = root.listFiles()?.filter { it.isDirectory } ?: return null
+        for (child in children) {
+            findNestedTinyAsrModelDir(child, depth + 1)?.let { return it }
+        }
+        return null
     }
 
     private fun parseTotalBytesFromContentRange(header: String?): Long? {

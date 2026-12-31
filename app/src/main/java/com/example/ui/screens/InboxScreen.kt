@@ -207,10 +207,6 @@ fun InboxScreen(
         searchQuery.isBlank() &&
         activeSearchFilters.isEmpty() &&
         selectedCategoryKey == SmsCategory.ALL.name
-    val showTrashFolderRow = trashCount > 0 &&
-        searchQuery.isBlank() &&
-        activeSearchFilters.isEmpty() &&
-        selectedCategoryKey == SmsCategory.ALL.name
 
     androidx.activity.compose.BackHandler(
         enabled = inSelectionMode || isSearchFocused || searchQuery.isNotEmpty() || activeSearchFilters.isNotEmpty()
@@ -233,8 +229,7 @@ fun InboxScreen(
         val pinIdx = pinned.indexOfFirst { it.threadId == targetId }
         val regIdx = regular.indexOfFirst { it.threadId == targetId }
         val headerOffset = (if (!isDefaultSmsApp) 1 else 0) +
-            (if (showArchivedFolderRow) 1 else 0) +
-            (if (showTrashFolderRow) 1 else 0)
+            (if (showArchivedFolderRow) 1 else 0)
         val itemIndex = when {
             pinIdx >= 0 -> headerOffset + 1 + pinIdx
             regIdx >= 0 -> headerOffset + (if (pinned.isNotEmpty()) pinned.size + 2 else 0) + regIdx
@@ -414,16 +409,6 @@ fun InboxScreen(
                                 archivedCount = archivedCount,
                                 latestSender = latestArchivedSender,
                                 onClick = onOpenArchived,
-                                modifier = Modifier.animateItem()
-                            )
-                        }
-                    }
-
-                    if (showTrashFolderRow) {
-                        item(key = "trash_folder_row") {
-                            TrashFolderBannerRow(
-                                trashCount = trashCount,
-                                onClick = onOpenTrash,
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -1065,79 +1050,6 @@ private fun ArchivedFolderBannerRow(
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onTertiary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TrashFolderBannerRow(
-    trashCount: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isPersian = LocalAppStrings.current.isPersian
-    val countText = PhoneNumberUtilsExt.localizeDigits(trashCount.toString(), isPersian)
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.22f)),
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .testTag("inbox_trash_folder_row")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.errorContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.AutoDelete,
-                    contentDescription = if (isPersian) "سطل زباله" else "Trash",
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (isPersian) "سطل زباله" else "Trash",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = if (isPersian) "پیام‌های حذف‌شده تا پاک‌سازی خودکار قابل بازیابی‌اند"
-                    else "Deleted messages can be restored before auto-removal",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.error
-            ) {
-                Text(
-                    text = countText,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onError,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }

@@ -79,9 +79,10 @@ fun TrashScreen(
     onEmptyTrash: () -> Unit,
     onBack: () -> Unit,
     lockedConversationKeys: Set<String> = emptySet(),
+    showBackButton: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = showBackButton, onBack = onBack)
     val isPersian = LocalAppStrings.current.isPersian
     var showEmptyConfirm by remember { mutableStateOf(false) }
     var itemToDeleteForever by remember { mutableStateOf<TrashMessageItem?>(null) }
@@ -101,14 +102,16 @@ fun TrashScreen(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),
                 navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("trash_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = if (isPersian) "بازگشت" else "Back"
-                        )
+                    if (showBackButton) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("trash_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = if (isPersian) "بازگشت" else "Back"
+                            )
+                        }
                     }
                 },
                 title = {
@@ -513,9 +516,9 @@ fun GoogleMessagesMigrationDialog(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 Text(
                     text = if (isPersian) {
-                        "• انتقال شماره‌های مسدودشده سیستم\n• انتقال پیش‌نویس‌های پیامک ذخیره‌شده\n• همگام‌سازی سیم‌کارت پیش‌فرض پیامک\n• بازخوانی کامل گفتگوها و مخاطبین"
+                        "• انتقال گفتگوهای بایگانی‌شده مشترک در سیستم (در صورت پشتیبانی رام/سیستم)\n• انتقال شماره‌های مسدودشده سیستم\n• انتقال پیش‌نویس‌های پیامک ذخیره‌شده\n• همگام‌سازی سیم‌کارت پیش‌فرض پیامک\n• بازخوانی کامل گفتگوها و مخاطبین"
                     } else {
-                        "• System blocked numbers list\n• Unsaved SMS drafts\n• Default SMS SIM selection\n• Full conversation & contact sync"
+                        "• System-shared archived conversations (when exposed by OS)\n• System blocked numbers list\n• Unsaved SMS drafts\n• Default SMS SIM selection\n• Full conversation & contact sync"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -536,9 +539,9 @@ fun GoogleMessagesMigrationDialog(
                 }
                 Text(
                     text = if (isPersian) {
-                        "توجه: به دلیل محدودیت امنیتی اندروید، تنظیمات داخلی خصوصی داخل Google Messages مستقیم قابل خواندن نیستند."
+                        "توجه: به دلیل ایزولاسیون امنیتی اندروید، سطل زباله و برچسب بایگانی داخلیِ خصوصی داخل پایگاه داده Google Messages در دسترس هیچ برنامه دیگری قرار نمی‌گیرد و فقط موارد اشتراکی سیستم منتقل می‌شوند."
                     } else {
-                        "Note: Android isolates private internal app preferences, so only system-shared items can be imported automatically."
+                        "Note: Due to Android app sandboxing, Google Messages' private Trash and internal Archive flags cannot be read by other apps—only system-shared data is imported."
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)

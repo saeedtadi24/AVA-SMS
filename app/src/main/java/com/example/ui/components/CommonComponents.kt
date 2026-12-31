@@ -522,12 +522,22 @@ fun CategoryPickerDialog(
 @Composable
 fun ScheduleSmsBottomSheet(
     onScheduleConfirmed: (Long) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialMillis: Long? = null,
+    initialBody: String? = null,
+    showBodyEditor: Boolean = false,
+    titleOverride: String? = null,
+    confirmLabelOverride: String? = null,
+    onScheduleWithBodyConfirmed: ((String, Long) -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val defaultTime = remember { System.currentTimeMillis() + 15 * 60 * 1000L }
-    var selectedMillis by remember { mutableLongStateOf(defaultTime) }
+    val defaultTime = remember(initialMillis) {
+        val candidate = initialMillis ?: (System.currentTimeMillis() + 15 * 60 * 1000L)
+        if (candidate > System.currentTimeMillis() + 60_000L) candidate else System.currentTimeMillis() + 15 * 60 * 1000L
+    }
+    var selectedMillis by remember(defaultTime) { mutableLongStateOf(defaultTime) }
+    var editedBody by remember(initialBody) { mutableStateOf(initialBody.orEmpty()) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
     var showPastError by remember { mutableStateOf(false) }
@@ -554,8 +564,24 @@ fun ScheduleSmsBottomSheet(
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = strings.scheduleTitle,
+                    text = titleOverride ?: strings.scheduleTitle,
                     style = MaterialTheme.typography.titleLarge
+                )
+            }
+
+            if (showBodyEditor) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = editedBody,
+                    onValueChange = { editedBody = it },
+                    label = {
+                        Text(if (strings.isPersian) "متن پیامک" else "Message text")
+                    },
+                    minLines = 2,
+                    maxLines = 5,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("schedule_body_editor")
                 )
             }
 
@@ -692,10 +718,17 @@ fun ScheduleSmsBottomSheet(
                     onClick = {
                         if (selectedMillis <= System.currentTimeMillis() + 5_000L) {
                             showPastError = true
+                        } else if (showBodyEditor && editedBody.isBlank()) {
+                            // Keep open until non-empty body
                         } else {
-                            onScheduleConfirmed(selectedMillis)
+                            if (showBodyEditor && onScheduleWithBodyConfirmed != null) {
+                                onScheduleWithBodyConfirmed(editedBody.trim(), selectedMillis)
+                            } else {
+                                onScheduleConfirmed(selectedMillis)
+                            }
                         }
                     },
+                    enabled = !showBodyEditor || editedBody.isNotBlank(),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("schedule_confirm_button"),
@@ -707,41 +740,61 @@ fun ScheduleSmsBottomSheet(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.scheduleConfirm)
+                    Text(confirmLabelOverride ?: strings.scheduleConfirm)
                 }
             }
         }
     }
 
     if (showDatePicker) {
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = selectedMillis)
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        datePickerState.selectedDateMillis?.let { pickedUtc ->
-                            val utcCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
-                                timeInMillis = pickedUtc
+        if (strings.isPersian) {
+            JalaliDatePickerDialog(
+                initialMillis = selectedMillis,
+                disablePastDates = true,
+                onDateSelected = { jalali ->
+                    val currentCal = Calendar.getInstance().apply { timeInMillis = selectedMillis }
+                    selectedMillis = JalaliCalendar.jalaliToMillis(
+                        jy = jalali.year,
+                        jm = jalali.month,
+                        jd = jalali.day,
+                        hour = currentCal.get(Calendar.HOUR_OF_DAY),
+                        minute = currentCal.get(Calendar.MINUTE)
+                    )
+                    showPastError = false
+                    showDatePicker = false
+                },
+                onDismiss = { showDatePicker = false }
+            )
+        } else {
+            val datePickerState = rememberDatePickerState(initialSelectedDateMillis = selectedMillis)
+            DatePickerDialog(
+                onDismissRequest = { showDatePicker = false },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            datePickerState.selectedDateMillis?.let { pickedUtc ->
+                                val utcCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                                    timeInMillis = pickedUtc
+                                }
+                                val currentCal = Calendar.getInstance().apply {
+                                    timeInMillis = selectedMillis
+                                    set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+                                    set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+                                    set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+                                }
+                                selectedMillis = currentCal.timeInMillis
+                                showPastError = false
                             }
-                            val currentCal = Calendar.getInstance().apply {
-                                timeInMillis = selectedMillis
-                                set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
-                                set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
-                                set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
-                            }
-                            selectedMillis = currentCal.timeInMillis
-                            showPastError = false
+                            showDatePicker = false
                         }
-                        showDatePicker = false
-                    }
-                ) { Text(strings.confirm) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text(strings.cancel) }
+                    ) { Text(strings.confirm) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDatePicker = false }) { Text(strings.cancel) }
+                }
+            ) {
+                DatePicker(state = datePickerState)
             }
-        ) {
-            DatePicker(state = datePickerState)
         }
     }
 

@@ -753,7 +753,7 @@ class ScheduledSmsReceiver : BroadcastReceiver() {
                 val isPersian = privacyConfig?.isPersian ?: true
 
                 if (sendResult.isSuccess) {
-                    dao.updateStatus(scheduledId, ScheduledSmsStatus.SENT.name)
+                    dao.deleteById(scheduledId)
                     IncomingSmsEventBus.notifyStoreChanged()
                     SmsNotificationHelper.showScheduledSmsStatusNotification(
                         context = context,
