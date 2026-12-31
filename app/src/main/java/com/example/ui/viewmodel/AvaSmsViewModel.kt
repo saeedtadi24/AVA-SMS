@@ -489,6 +489,84 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
         cleanupSentScheduledSms()
         checkGoogleMessagesMigrationEligibility()
         observeAppIconBadgeSync()
+        autoPrepareTinyAsrIfSelected()
+    }
+
+    private fun autoPrepareTinyAsrIfSelected() {
+        viewModelScope.launch {
+            val prefs = preferencesRepository.preferencesFlow.first()
+            if (prefs.voiceEngineType == VoiceEngineType.TELEGRAM_TINY_ASR) {
+                ensureTinyAsrModelsReady(prefs = prefs, emitStatusToast = false)
+            }
+        }
+    }
+
+    private fun resolvePreferredVoiceLocale(prefs: UserPreferences): VoiceLocale {
+        return when (prefs.defaultVoiceLocale) {
+            VoiceDefaultLocale.PERSIAN -> VoiceLocale.PERSIAN
+            VoiceDefaultLocale.ENGLISH -> VoiceLocale.ENGLISH
+            VoiceDefaultLocale.FOLLOW_APP -> {
+                val isFa = when (prefs.language) {
+                    AppLanguage.PERSIAN -> true
+                    AppLanguage.ENGLISH -> false
+                    AppLanguage.SYSTEM -> {
+                        val lang = Locale.getDefault().language.lowercase(Locale.US)
+                        lang == "fa" || lang == "per" || lang == "fas"
+                    }
+                }
+                if (isFa) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH
+            }
+        }
+    }
+
+    private fun ensureTinyAsrModelsReady(
+        prefs: UserPreferences = preferences.value,
+        overrideLocale: VoiceLocale? = null,
+        emitStatusToast: Boolean = true
+    ) {
+        val targetLocale = overrideLocale ?: resolvePreferredVoiceLocale(prefs)
+        val isFa = targetLocale == VoiceLocale.PERSIAN || prefs.language == AppLanguage.PERSIAN
+        val spec = VoiceModelCatalog.modelsForFormat(targetLocale, ModelEngineFormat.TINY_ASR_ONNX)
+            .firstOrNull() ?: return
+
+        viewModelScope.launch {
+            if (voiceModelManager.isModelInstalled(spec.id)) {
+                if (spec.locale == VoiceLocale.PERSIAN) {
+                    preferencesRepository.setActivePersianModelId(spec.id)
+                } else {
+                    preferencesRepository.setActiveEnglishModelId(spec.id)
+                }
+                return@launch
+            }
+            val currentState = voiceModelStates.value[spec.id]
+            val alreadyBusy = currentState is ModelInstallState.Downloading ||
+                currentState is ModelInstallState.Extracting
+            if (!alreadyBusy && emitStatusToast) {
+                _uiEvent.tryEmit(
+                    if (isFa) {
+                        "در حال آماده‌سازی خودکار تلگرام TinyASR برای استفاده آفلاین…"
+                    } else {
+                        "Preparing Telegram TinyASR automatically for offline use…"
+                    }
+                )
+            }
+            voiceModelManager.ensureModelReady(spec) {
+                viewModelScope.launch {
+                    if (spec.locale == VoiceLocale.PERSIAN) {
+                        preferencesRepository.setActivePersianModelId(spec.id)
+                    } else {
+                        preferencesRepository.setActiveEnglishModelId(spec.id)
+                    }
+                    _uiEvent.tryEmit(
+                        if (isFa) {
+                            "تلگرام TinyASR آماده استفاده شد"
+                        } else {
+                            "Telegram TinyASR is ready to use"
+                        }
+                    )
+                }
+            }
+        }
     }
 
     private fun cleanupSentScheduledSms() {
@@ -2001,11 +2079,22 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setVoiceEngineType(engine: VoiceEngineType) {
-        viewModelScope.launch { preferencesRepository.setVoiceEngineType(engine) }
+        viewModelScope.launch {
+            preferencesRepository.setVoiceEngineType(engine)
+            if (engine == VoiceEngineType.TELEGRAM_TINY_ASR) {
+                ensureTinyAsrModelsReady(emitStatusToast = true)
+            }
+        }
     }
 
     fun setDefaultVoiceLocale(locale: VoiceDefaultLocale) {
-        viewModelScope.launch { preferencesRepository.setDefaultVoiceLocale(locale) }
+        viewModelScope.launch {
+            preferencesRepository.setDefaultVoiceLocale(locale)
+            val updatedPrefs = preferences.value.copy(defaultVoiceLocale = locale)
+            if (updatedPrefs.voiceEngineType == VoiceEngineType.TELEGRAM_TINY_ASR) {
+                ensureTinyAsrModelsReady(prefs = updatedPrefs, emitStatusToast = true)
+            }
+        }
     }
 
     fun setTtsEngineType(engine: TtsEngineType) {

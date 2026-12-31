@@ -163,6 +163,7 @@ import com.example.model.SmsMessage
 import com.example.model.StarredMessageItem
 import com.example.model.UserPreferences
 import com.example.model.VoiceDefaultLocale
+import com.example.model.VoiceEngineType
 import com.example.tts.TtsModelCatalog
 import com.example.tts.TtsModelSpec
 import com.example.ui.components.AppleTapbackSpotlightOverlay
@@ -472,6 +473,9 @@ fun ConversationScreen(
         }
     }
 
+    val latestPreferences by rememberUpdatedState(preferences)
+    val latestVoiceModelStates by rememberUpdatedState(voiceModelStates)
+    val latestOnQuickDownloadVoiceModel by rememberUpdatedState(onQuickDownloadVoiceModel)
     val latestOnVoiceTranscript by rememberUpdatedState<(String) -> Unit> { transcript ->
         val updated = OfflineVoiceInputController.appendTranscript(latestMessageInput, transcript)
         messageInputValue = TextFieldValue(
@@ -497,7 +501,29 @@ fun ConversationScreen(
             },
             onError = { errorType ->
                 when (errorType) {
-                    VoiceErrorType.OFFLINE_PACK_MISSING -> showOfflinePackDialog = true
+                    VoiceErrorType.OFFLINE_PACK_MISSING -> {
+                        if (latestPreferences.voiceEngineType == VoiceEngineType.TELEGRAM_TINY_ASR) {
+                            val currentVoiceLocale = when (latestPreferences.defaultVoiceLocale) {
+                                VoiceDefaultLocale.PERSIAN -> VoiceLocale.PERSIAN
+                                VoiceDefaultLocale.ENGLISH -> VoiceLocale.ENGLISH
+                                VoiceDefaultLocale.FOLLOW_APP -> if (latestStrings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH
+                            }
+                            val tinySpec = VoiceModelCatalog.modelsForFormat(
+                                currentVoiceLocale,
+                                com.example.voice.ModelEngineFormat.TINY_ASR_ONNX
+                            ).firstOrNull()
+                            if (tinySpec != null) {
+                                val st = latestVoiceModelStates[tinySpec.id]
+                                if (st !is ModelInstallState.Downloading &&
+                                    st !is ModelInstallState.Extracting &&
+                                    st !is ModelInstallState.Installed
+                                ) {
+                                    latestOnQuickDownloadVoiceModel(tinySpec)
+                                }
+                            }
+                        }
+                        showOfflinePackDialog = true
+                    }
                     VoiceErrorType.UNAVAILABLE -> latestOnFeedback(latestStrings.voiceUnavailable)
                     VoiceErrorType.NO_MATCH -> latestOnFeedback(latestStrings.voiceNoMatch)
                     VoiceErrorType.MODEL_OUT_OF_MEMORY -> latestOnFeedback(
@@ -1860,13 +1886,28 @@ fun ConversationScreen(
     }
 
     if (showOfflinePackDialog) {
-        val recommendedModel = remember(voiceState.voiceLocale) {
-            VoiceModelCatalog.modelsForLocale(voiceState.voiceLocale)
-                .firstOrNull { it.isRecommended }
-                ?: VoiceModelCatalog.modelsForLocale(voiceState.voiceLocale).firstOrNull()
+        val isTinyAsrEngine = preferences.voiceEngineType == VoiceEngineType.TELEGRAM_TINY_ASR
+        val recommendedModel = remember(voiceState.voiceLocale, isTinyAsrEngine) {
+            if (isTinyAsrEngine) {
+                VoiceModelCatalog.modelsForFormat(
+                    voiceState.voiceLocale,
+                    com.example.voice.ModelEngineFormat.TINY_ASR_ONNX
+                ).firstOrNull()
+            } else {
+                VoiceModelCatalog.modelsForLocale(voiceState.voiceLocale)
+                    .firstOrNull { it.isRecommended && it.format == com.example.voice.ModelEngineFormat.VOSK_ZIP }
+                    ?: VoiceModelCatalog.modelsForLocale(voiceState.voiceLocale).firstOrNull()
+            }
         }
         val recommendedInstallState = recommendedModel?.let { voiceModelStates[it.id] }
             ?: ModelInstallState.NotInstalled
+
+        LaunchedEffect(isTinyAsrEngine, recommendedInstallState) {
+            if (isTinyAsrEngine && recommendedInstallState is ModelInstallState.Installed) {
+                showOfflinePackDialog = false
+                voiceController.startListening(voiceState.voiceLocale)
+            }
+        }
 
         OfflineVoicePackDialog(
             voiceLocale = voiceState.voiceLocale,

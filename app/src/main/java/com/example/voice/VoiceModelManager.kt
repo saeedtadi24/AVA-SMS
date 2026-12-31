@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -85,6 +86,12 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                         updated[spec.id] = ModelInstallState.Installed(sizeOnDiskBytes = size)
                     } else {
                         val partFile = File(tempDir, "${spec.id}.zip.part")
+                        val modelDir = File(modelsRootDir, spec.id)
+                        val tinyAsrSavedBytes = if (spec.format == ModelEngineFormat.TINY_ASR_ONNX && modelDir.isDirectory) {
+                            calculateDirectorySize(modelDir)
+                        } else {
+                            0L
+                        }
                         if (partFile.isFile && partFile.length() > 0L) {
                             val total = expectedTotalBytesById[spec.id]
                                 ?: (spec.sizeMb * 1024L * 1024L).coerceAtLeast(partFile.length())
@@ -93,6 +100,17 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                                 .coerceIn(0, 99)
                             updated[spec.id] = ModelInstallState.Paused(
                                 bytesRead = partFile.length(),
+                                totalBytes = total,
+                                percent = pct
+                            )
+                        } else if (tinyAsrSavedBytes > 0L) {
+                            val total = expectedTotalBytesById[spec.id]
+                                ?: (spec.sizeMb * 1024L * 1024L).coerceAtLeast(tinyAsrSavedBytes)
+                            val pct = ((tinyAsrSavedBytes * 100L) / total.coerceAtLeast(1L))
+                                .toInt()
+                                .coerceIn(0, 99)
+                            updated[spec.id] = ModelInstallState.Paused(
+                                bytesRead = tinyAsrSavedBytes,
                                 totalBytes = total,
                                 percent = pct
                             )
@@ -180,14 +198,39 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         return true
     }
 
+    /**
+     * Ensures [spec] is downloaded and ready without manual user setup.
+     * Returns `true` if already installed; otherwise kicks off download in the background and returns `false`.
+     */
+    fun ensureModelReady(
+        spec: VoiceModelSpec,
+        onInstalled: (() -> Unit)? = null
+    ): Boolean {
+        if (isModelInstalled(spec.id)) {
+            return true
+        }
+        val current = _modelStates.value[spec.id]
+        if (current is ModelInstallState.Downloading || current is ModelInstallState.Extracting) {
+            return false
+        }
+        if (activeJobs[spec.id]?.isActive == true) {
+            return false
+        }
+        downloadModel(spec, onInstalled)
+        return false
+    }
+
     fun downloadModel(
         spec: VoiceModelSpec,
         onInstalled: (() -> Unit)? = null
     ) {
-        if (spec.isLocalImportOnly || spec.downloadUrl.isBlank()) return
+        if (spec.isLocalImportOnly && spec.hfApiTreeUrl.isBlank()) return
+        if (spec.downloadUrl.isBlank() && spec.hfApiTreeUrl.isBlank() && spec.extraFiles.isEmpty()) return
         if (activeJobs[spec.id]?.isActive == true) return
 
-        if (spec.format == ModelEngineFormat.TINY_ASR_ONNX && spec.extraFiles.isNotEmpty()) {
+        if (spec.format == ModelEngineFormat.TINY_ASR_ONNX &&
+            (spec.extraFiles.isNotEmpty() || spec.hfApiTreeUrl.isNotBlank())
+        ) {
             downloadTinyAsrMultiFileModel(spec, onInstalled)
             return
         }
@@ -627,6 +670,86 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         }
     }
 
+    private data class ResolvedRemoteFile(
+        val localFileName: String,
+        val downloadUrl: String,
+        val sizeBytes: Long
+    )
+
+    private fun resolveTinyAsrRemoteFiles(spec: VoiceModelSpec): Pair<List<ResolvedRemoteFile>, Long> {
+        if (spec.extraFiles.isNotEmpty()) {
+            val files = spec.extraFiles.map { (name, url) ->
+                ResolvedRemoteFile(localFileName = name, downloadUrl = url, sizeBytes = 0L)
+            }
+            return files to (spec.sizeMb * 1024L * 1024L).coerceAtLeast(1L)
+        }
+        if (spec.hfApiTreeUrl.isBlank() || spec.hfResolveBaseUrl.isBlank()) {
+            return emptyList<ResolvedRemoteFile>() to 0L
+        }
+
+        val req = Request.Builder()
+            .url(spec.hfApiTreeUrl)
+            .header("User-Agent", "AVASMS-Android/1.0")
+            .build()
+        val call = httpClient.newCall(req)
+        activeCalls[spec.id] = call
+
+        val jsonText = call.execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("HF API HTTP ${resp.code}")
+            }
+            resp.body?.string() ?: throw IOException("Empty HF API body")
+        }
+
+        val entries = JSONArray(jsonText)
+        val candidates = mutableListOf<Triple<String, String, Long>>()
+        for (i in 0 until entries.length()) {
+            val item = entries.optJSONObject(i) ?: continue
+            if (item.optString("type") != "file") continue
+            val remotePath = item.optString("path").trim()
+            if (remotePath.isEmpty()) continue
+            val fileName = remotePath.substringAfterLast('/')
+            val size = item.optLong("size", 0L).coerceAtLeast(0L)
+            val base = spec.hfResolveBaseUrl.trimEnd('/') + "/"
+            candidates.add(Triple(fileName, base + remotePath, size))
+        }
+
+        fun pickOnnx(prefix: String): Triple<String, String, Long>? {
+            val matches = candidates.filter { (name, _, _) ->
+                val lower = name.lowercase()
+                lower.startsWith(prefix) && lower.endsWith(".onnx")
+            }
+            return matches.firstOrNull { (name, _, _) ->
+                val lower = name.lowercase()
+                lower.contains("int8") || lower.contains(".i8.")
+            } ?: matches.firstOrNull()
+        }
+
+        val encoder = pickOnnx("encoder")
+        val decoder = pickOnnx("decoder")
+        val joiner = pickOnnx("joiner")
+        val tokens = candidates.firstOrNull { (name, _, _) ->
+            name.equals("tokens.txt", ignoreCase = true)
+        } ?: candidates.firstOrNull { (name, _, _) ->
+            val lower = name.lowercase()
+            lower.startsWith("tokens") && lower.endsWith(".txt")
+        }
+
+        if (encoder == null || decoder == null || joiner == null || tokens == null) {
+            return emptyList<ResolvedRemoteFile>() to 0L
+        }
+
+        val resolved = listOf(
+            ResolvedRemoteFile(encoder.first, encoder.second, encoder.third),
+            ResolvedRemoteFile(decoder.first, decoder.second, decoder.third),
+            ResolvedRemoteFile(joiner.first, joiner.second, joiner.third),
+            ResolvedRemoteFile("tokens.txt", tokens.second, tokens.third)
+        )
+        val exactTotal = resolved.sumOf { it.sizeBytes }
+        val totalBytes = if (exactTotal > 0L) exactTotal else (spec.sizeMb * 1024L * 1024L).coerceAtLeast(1L)
+        return resolved to totalBytes
+    }
+
     private fun downloadTinyAsrMultiFileModel(
         spec: VoiceModelSpec,
         onInstalled: (() -> Unit)?
@@ -638,7 +761,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         pausedIds.remove(spec.id)
         val job = scope.launch {
             val targetDir = File(modelsRootDir, spec.id)
-            val totalEstimate = (spec.sizeMb * 1024L * 1024L).coerceAtLeast(1L)
+            var totalEstimate = (spec.sizeMb * 1024L * 1024L).coerceAtLeast(1L)
             var cumulativeBytes = 0L
             try {
                 targetDir.mkdirs()
@@ -655,81 +778,126 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                     forceStart = true
                 )
 
-                for ((fileName, url) in spec.extraFiles) {
+                val (remoteFiles, discoveredTotal) = resolveTinyAsrRemoteFiles(spec)
+                if (remoteFiles.isEmpty()) {
+                    updateState(spec.id, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
+                    return@launch
+                }
+                totalEstimate = discoveredTotal.coerceAtLeast(1L)
+                expectedTotalBytesById[spec.id] = totalEstimate
+
+                for (remote in remoteFiles) {
                     if (!isActive || pausedIds.contains(spec.id)) {
                         throw CancellationException("Download paused or cancelled")
                     }
-                    val destFile = File(targetDir, fileName)
-                    val partFile = File(targetDir, "$fileName.part")
-                    if (destFile.isFile && destFile.length() > 0L) {
+                    val destFile = File(targetDir, remote.localFileName)
+                    val partFile = File(targetDir, "${remote.localFileName}.part")
+                    if (destFile.isFile && destFile.length() > 0L &&
+                        (remote.sizeBytes <= 0L || destFile.length() == remote.sizeBytes)
+                    ) {
                         cumulativeBytes += destFile.length()
                         continue
                     }
 
-                    val resumeOffset = if (partFile.isFile) partFile.length() else 0L
-                    val reqBuilder = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "AVASMS-Android/1.0")
-                    if (resumeOffset > 0L) {
-                        reqBuilder.header("Range", "bytes=$resumeOffset-")
-                    }
+                    var resumeOffset = if (partFile.isFile) partFile.length() else 0L
+                    var fileCompleted = false
 
-                    val call = httpClient.newCall(reqBuilder.build())
-                    activeCalls[spec.id] = call
-                    call.execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
-                            return@launch
+                    for (attempt in 0..2) {
+                        if (!isActive || pausedIds.contains(spec.id)) {
+                            throw CancellationException("Download paused or cancelled")
                         }
-                        val body = resp.body ?: run {
-                            updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
-                            return@launch
+                        val reqBuilder = Request.Builder()
+                            .url(remote.downloadUrl)
+                            .header("User-Agent", "AVASMS-Android/1.0")
+                        if (resumeOffset > 0L) {
+                            reqBuilder.header("Range", "bytes=$resumeOffset-")
                         }
-                        val isPartial = resp.code == 206 && resumeOffset > 0L
-                        val startOffset = if (isPartial) resumeOffset else 0L
-                        var fileDownloaded = startOffset
-                        var lastEmitMs = 0L
-                        val buffer = ByteArray(16 * 1024)
 
-                        body.byteStream().use { input ->
-                            FileOutputStream(partFile, isPartial).use { output ->
-                                while (true) {
-                                    if (!isActive || pausedIds.contains(spec.id)) {
+                        val call = httpClient.newCall(reqBuilder.build())
+                        activeCalls[spec.id] = call
+                        var shouldRetry = false
+                        try {
+                            call.execute().use { resp ->
+                                if (resp.code == 416 && resumeOffset > 0L) {
+                                    partFile.delete()
+                                    resumeOffset = 0L
+                                    shouldRetry = true
+                                    return@use
+                                }
+                                if (!resp.isSuccessful) {
+                                    updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
+                                    return@launch
+                                }
+                                val body = resp.body ?: run {
+                                    updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
+                                    return@launch
+                                }
+                                val isPartial = resp.code == 206 && resumeOffset > 0L
+                                val startOffset = if (isPartial) resumeOffset else 0L
+                                var fileDownloaded = startOffset
+                                var lastEmitMs = 0L
+                                val buffer = ByteArray(16 * 1024)
+
+                                body.byteStream().use { input ->
+                                    FileOutputStream(partFile, isPartial).use { output ->
+                                        while (true) {
+                                            if (!isActive || pausedIds.contains(spec.id)) {
+                                                output.flush()
+                                                throw CancellationException("Download paused or cancelled")
+                                            }
+                                            val read = input.read(buffer)
+                                            if (read == -1) break
+                                            output.write(buffer, 0, read)
+                                            fileDownloaded += read
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastEmitMs >= 160L) {
+                                                lastEmitMs = now
+                                                val totalReadNow = cumulativeBytes + fileDownloaded
+                                                val safeTotal = maxOf(totalEstimate, totalReadNow, 1L)
+                                                val pct = ((totalReadNow * 100L) / safeTotal).toInt().coerceIn(0, 99)
+                                                updateState(
+                                                    spec.id,
+                                                    ModelInstallState.Downloading(totalReadNow, safeTotal, pct)
+                                                )
+                                                ModelDownloadForegroundService.reportProgress(
+                                                    context = appContext,
+                                                    kind = DownloadModelKind.VOICE_STT,
+                                                    modelId = spec.id,
+                                                    displayName = spec.nameFa,
+                                                    bytesRead = totalReadNow,
+                                                    totalBytes = safeTotal,
+                                                    percent = pct,
+                                                    isExtracting = false
+                                                )
+                                            }
+                                        }
                                         output.flush()
-                                        throw CancellationException("Download paused or cancelled")
-                                    }
-                                    val read = input.read(buffer)
-                                    if (read == -1) break
-                                    output.write(buffer, 0, read)
-                                    fileDownloaded += read
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastEmitMs >= 160L) {
-                                        lastEmitMs = now
-                                        val totalReadNow = cumulativeBytes + fileDownloaded
-                                        val safeTotal = maxOf(totalEstimate, totalReadNow, 1L)
-                                        val pct = ((totalReadNow * 100L) / safeTotal).toInt().coerceIn(0, 99)
-                                        updateState(
-                                            spec.id,
-                                            ModelInstallState.Downloading(totalReadNow, safeTotal, pct)
-                                        )
-                                        ModelDownloadForegroundService.reportProgress(
-                                            context = appContext,
-                                            kind = DownloadModelKind.VOICE_STT,
-                                            modelId = spec.id,
-                                            displayName = spec.nameFa,
-                                            bytesRead = totalReadNow,
-                                            totalBytes = safeTotal,
-                                            percent = pct,
-                                            isExtracting = false
-                                        )
                                     }
                                 }
-                                output.flush()
+                                if (destFile.exists()) destFile.delete()
+                                partFile.renameTo(destFile)
+                                cumulativeBytes += destFile.length()
+                                fileCompleted = true
+                            }
+                        } catch (io: IOException) {
+                            if (!isActive || pausedIds.contains(spec.id)) {
+                                throw CancellationException("Download paused or cancelled")
+                            }
+                            if (attempt < 2 && isNetworkAvailable()) {
+                                resumeOffset = if (partFile.isFile) partFile.length() else 0L
+                                shouldRetry = true
+                                delay(1_000L * (attempt + 1))
+                            } else {
+                                throw io
                             }
                         }
-                        if (destFile.exists()) destFile.delete()
-                        partFile.renameTo(destFile)
-                        cumulativeBytes += destFile.length()
+                        if (fileCompleted) break
+                        if (!shouldRetry) break
+                    }
+
+                    if (!fileCompleted) {
+                        updateState(spec.id, ModelInstallState.Error(ModelDownloadError.HTTP_ERROR))
+                        return@launch
                     }
                 }
 
@@ -740,6 +908,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                 }
 
                 File(targetDir, READY_MARKER_FILE).writeText(".")
+                expectedTotalBytesById.remove(spec.id)
                 val diskBytes = calculateDirectorySize(targetDir)
                 updateState(spec.id, ModelInstallState.Installed(sizeOnDiskBytes = diskBytes))
                 recomputeTotalStorage()

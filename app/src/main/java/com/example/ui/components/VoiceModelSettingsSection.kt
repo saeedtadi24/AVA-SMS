@@ -289,16 +289,36 @@ fun VoiceModelSettingsSection(
                     testTag = "voice_engine_vosk"
                 )
                 VoiceEngineOptionCard(
-                    title = if (strings.isPersian) "تلگرام TinyASR (متن‌باز آفلاین)" else "Telegram TinyASR (Open-Source Offline)",
+                    title = if (strings.isPersian) "تلگرام TinyASR (متن‌باز و آماده خودکار)" else "Telegram TinyASR (Auto-Ready Offline)",
                     subtitle = if (strings.isPersian) {
-                        "روش تشخیص گفتار متن‌باز تلگرام (موتور sherpa-onnx). نسخه انگلیسی آماده دانلود مستقیم است؛ برای فارسی می‌توانید بسته ZIP را وارد کنید."
+                        "روش تشخیص گفتار متن‌باز تلگرام (sherpa-onnx). بدون نیاز به فایل ZIP یا تنظیم دستی؛ با انتخاب آن، مدل زبان شما به‌صورت خودکار دریافت و آماده می‌شود."
                     } else {
-                        "Telegram's open-source TinyASR running via sherpa-onnx. English downloads directly; import a Persian/bilingual ZIP package anytime."
+                        "Telegram's open-source TinyASR (sherpa-onnx). No manual setup or ZIP needed — selecting it automatically prepares your language model for offline use."
                     },
                     selected = preferences.voiceEngineType == VoiceEngineType.TELEGRAM_TINY_ASR,
                     onClick = { onEngineChange(VoiceEngineType.TELEGRAM_TINY_ASR) },
                     testTag = "voice_engine_telegram_tinyasr"
                 )
+                if (preferences.voiceEngineType == VoiceEngineType.TELEGRAM_TINY_ASR) {
+                    val activeLocale = when (preferences.defaultVoiceLocale) {
+                        VoiceDefaultLocale.PERSIAN -> VoiceLocale.PERSIAN
+                        VoiceDefaultLocale.ENGLISH -> VoiceLocale.ENGLISH
+                        VoiceDefaultLocale.FOLLOW_APP -> if (strings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH
+                    }
+                    val tinySpec = VoiceModelCatalog.modelsForFormat(
+                        activeLocale,
+                        com.example.voice.ModelEngineFormat.TINY_ASR_ONNX
+                    ).firstOrNull()
+                    if (tinySpec != null) {
+                        val tinyState = modelStates[tinySpec.id] ?: ModelInstallState.NotInstalled
+                        TinyAsrInlineStatusStrip(
+                            spec = tinySpec,
+                            state = tinyState,
+                            isPersian = strings.isPersian,
+                            onPrepareOrRetry = { onDownloadModel(tinySpec) }
+                        )
+                    }
+                }
                 VoiceEngineOptionCard(
                     title = strings.settingsVoiceEngineAndroidOffline,
                     subtitle = strings.settingsVoiceEngineAndroidOfflineDesc,
@@ -1057,6 +1077,180 @@ private fun SpecBadge(
                 color = contentColor,
                 fontWeight = FontWeight.Medium
             )
+        }
+    }
+}
+
+@Composable
+private fun TinyAsrInlineStatusStrip(
+    spec: VoiceModelSpec,
+    state: ModelInstallState,
+    isPersian: Boolean,
+    onPrepareOrRetry: () -> Unit
+) {
+    val langLabel = if (spec.locale == VoiceLocale.PERSIAN) {
+        if (isPersian) "فارسی" else "Persian"
+    } else {
+        if (isPersian) "انگلیسی" else "English"
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = when (state) {
+            is ModelInstallState.Installed -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            is ModelInstallState.Error -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 8.dp, end = 8.dp)
+            .testTag("tinyasr_auto_status_strip")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            when (state) {
+                is ModelInstallState.Installed -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (isPersian) {
+                                "مدل $langLabel آماده استفاده آفلاین است"
+                            } else {
+                                "$langLabel model is ready for offline use"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                is ModelInstallState.Downloading -> {
+                    val pctText = PhoneNumberUtilsExt.localizeDigits("${state.percent}%", isPersian)
+                    Text(
+                        text = if (isPersian) {
+                            "در حال آماده‌سازی خودکار مدل $langLabel… ($pctText)"
+                        } else {
+                            "Automatically preparing $langLabel model… ($pctText)"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    LinearProgressIndicator(
+                        progress = { (state.percent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                }
+                is ModelInstallState.Extracting -> {
+                    Text(
+                        text = if (isPersian) {
+                            "در حال تکمیل راه‌اندازی مدل $langLabel…"
+                        } else {
+                            "Finalizing $langLabel model setup…"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                }
+                is ModelInstallState.Paused -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isPersian) {
+                                "دریافت مدل $langLabel متوقف شده است"
+                            } else {
+                                "$langLabel model download paused"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onPrepareOrRetry,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.testTag("tinyasr_auto_resume_button")
+                        ) {
+                            Text(if (isPersian) "ادامه" else "Resume", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                is ModelInstallState.Error -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (state.reason == ModelDownloadError.NO_INTERNET) {
+                                if (isPersian) "برای آماده‌سازی اولیه به اینترنت نیاز است" else "Internet needed for one-time setup"
+                            } else {
+                                if (isPersian) "آماده‌سازی خودکار ناموفق بود" else "Auto-setup failed"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onPrepareOrRetry,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.testTag("tinyasr_auto_retry_button")
+                        ) {
+                            Text(
+                                text = if (isPersian) "تلاش مجدد" else "Retry",
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                is ModelInstallState.NotInstalled -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isPersian) {
+                                "مدل $langLabel آماده دانلود خودکار است"
+                            } else {
+                                "$langLabel model is ready for auto-download"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onPrepareOrRetry,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.testTag("tinyasr_auto_prepare_button")
+                        ) {
+                            Text(if (isPersian) "آماده‌سازی" else "Prepare", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
         }
     }
 }

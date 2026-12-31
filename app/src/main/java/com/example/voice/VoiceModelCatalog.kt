@@ -59,7 +59,10 @@ data class VoiceModelSpec(
     val isRecommended: Boolean = false,
     val format: ModelEngineFormat = ModelEngineFormat.VOSK_ZIP,
     val extraFiles: Map<String, String> = emptyMap(),
-    val isLocalImportOnly: Boolean = false
+    val isLocalImportOnly: Boolean = false,
+    val hfApiTreeUrl: String = "",
+    val hfResolveBaseUrl: String = "",
+    val modelType: String = ""
 )
 
 /**
@@ -95,19 +98,21 @@ object VoiceModelCatalog {
             id = TINY_ASR_FA_LOCAL_MODEL_ID,
             locale = VoiceLocale.PERSIAN,
             tier = ModelTier.PRO_HIGH_ACCURACY,
-            nameFa = "تلگرام TinyASR فارسی (وارد کردن ZIP)",
-            nameEn = "Telegram TinyASR Persian (Import ZIP)",
-            descriptionFa = "موتور متن‌باز تلگرام با دقت بالا (sherpa-onnx). بسته ZIP مدل فارسی/دوزبانه شامل فایل‌های encoder/decoder/joiner و tokens.txt را وارد کنید.",
-            descriptionEn = "Telegram's open-source TinyASR (sherpa-onnx). Import a Persian/bilingual ZIP containing encoder, decoder, joiner ONNX files and tokens.txt.",
+            nameFa = "تلگرام TinyASR فارسی (آماده خودکار)",
+            nameEn = "Telegram TinyASR Persian (Auto-Ready)",
+            descriptionFa = "موتور متن‌باز تلگرام با دقت بالا و اجرای ۱۰۰٪ آفلاین روی دستگاه؛ بدون نیاز به فایل ZIP به‌صورت خودکار دریافت و آماده می‌شود.",
+            descriptionEn = "Telegram's open-source TinyASR running 100% offline on device; automatically downloads and prepares with no manual ZIP import.",
             sizeMb = 36,
             speedLabelFa = "خیلی سریع",
             speedLabelEn = "Very fast",
             accuracyLabelFa = "دقت بالا",
             accuracyLabelEn = "High accuracy",
-            downloadUrl = "",
+            downloadUrl = "https://huggingface.co/api/models/mohammadraziei/telegram-tinyasr-onnx-all/tree/main/onnx/fa/i8",
             isRecommended = false,
             format = ModelEngineFormat.TINY_ASR_ONNX,
-            isLocalImportOnly = true
+            isLocalImportOnly = false,
+            hfApiTreeUrl = "https://huggingface.co/api/models/mohammadraziei/telegram-tinyasr-onnx-all/tree/main/onnx/fa/i8",
+            hfResolveBaseUrl = "https://huggingface.co/mohammadraziei/telegram-tinyasr-onnx-all/resolve/main/"
         ),
         VoiceModelSpec(
             id = "vosk-model-small-fa-0.5",
@@ -162,7 +167,8 @@ object VoiceModelCatalog {
                 "decoder.int8.onnx" to "https://huggingface.co/JustACluelessKidAtSchool/TinyASR-en-sherpa-onnx/resolve/main/decoder.int8.onnx",
                 "joiner.int8.onnx" to "https://huggingface.co/JustACluelessKidAtSchool/TinyASR-en-sherpa-onnx/resolve/main/joiner.int8.onnx",
                 "tokens.txt" to "https://huggingface.co/JustACluelessKidAtSchool/TinyASR-en-sherpa-onnx/resolve/main/tokens.txt"
-            )
+            ),
+            modelType = "nemo_transducer"
         ),
         VoiceModelSpec(
             id = "vosk-model-small-en-us-0.15",

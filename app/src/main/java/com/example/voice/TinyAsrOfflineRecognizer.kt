@@ -230,25 +230,47 @@ class TinyAsrOfflineRecognizer(
                 decoder = files.decoder.absolutePath,
                 joiner = files.joiner.absolutePath
             )
-            val modelConfig = OfflineModelConfig(
-                transducer = transducerConfig,
-                tokens = files.tokens.absolutePath,
-                numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
-                debug = false,
-                provider = "cpu"
-            )
-            val featConfig = FeatureConfig(
-                sampleRate = SAMPLE_RATE,
-                featureDim = 80
-            )
-            val config = OfflineRecognizerConfig(
-                featConfig = featConfig,
-                modelConfig = modelConfig
-            )
-            val created = OfflineRecognizer(config = config)
-            cachedRecognizer = created
+            val preferredModelType = VoiceModelCatalog.findById(modelId)?.modelType.orEmpty()
+            val candidateTypes = buildList {
+                add(preferredModelType)
+                if (preferredModelType.isNotEmpty()) {
+                    add("")
+                } else {
+                    add("nemo_transducer")
+                }
+            }.distinct()
+
+            var lastError: Throwable? = null
+            var created: OfflineRecognizer? = null
+            for (modelType in candidateTypes) {
+                try {
+                    val modelConfig = OfflineModelConfig(
+                        transducer = transducerConfig,
+                        tokens = files.tokens.absolutePath,
+                        numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+                        debug = false,
+                        provider = "cpu",
+                        modelType = modelType
+                    )
+                    val featConfig = FeatureConfig(
+                        sampleRate = SAMPLE_RATE,
+                        featureDim = 80
+                    )
+                    val config = OfflineRecognizerConfig(
+                        featConfig = featConfig,
+                        modelConfig = modelConfig
+                    )
+                    created = OfflineRecognizer(config = config)
+                    break
+                } catch (t: Throwable) {
+                    lastError = t
+                }
+            }
+            val finalRecognizer = created ?: throw (lastError
+                ?: IllegalStateException("Failed to initialize OfflineRecognizer for $modelId"))
+            cachedRecognizer = finalRecognizer
             cachedModelId = modelId
-            return created
+            return finalRecognizer
         }
     }
 
@@ -273,22 +295,26 @@ class TinyAsrOfflineRecognizer(
 
         fun resolveTransducerFiles(dir: File): TransducerFiles? {
             if (!dir.isDirectory) return null
-            val allFiles = dir.listFiles()?.filter { it.isFile }.orEmpty()
-            val encoder = allFiles.firstOrNull {
-                val n = it.name.lowercase()
-                n.startsWith("encoder") && n.endsWith(".onnx")
-            } ?: return null
-            val decoder = allFiles.firstOrNull {
-                val n = it.name.lowercase()
-                n.startsWith("decoder") && n.endsWith(".onnx")
-            } ?: return null
-            val joiner = allFiles.firstOrNull {
-                val n = it.name.lowercase()
-                n.startsWith("joiner") && n.endsWith(".onnx")
-            } ?: return null
-            val tokens = allFiles.firstOrNull {
-                it.name.equals("tokens.txt", ignoreCase = true)
-            } ?: return null
+            val allFiles = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }.orEmpty()
+            fun pickOnnx(prefix: String): File? {
+                val matches = allFiles.filter {
+                    val n = it.name.lowercase()
+                    n.startsWith(prefix) && n.endsWith(".onnx")
+                }
+                return matches.firstOrNull {
+                    val n = it.name.lowercase()
+                    n.contains("int8") || n.contains(".i8.")
+                } ?: matches.firstOrNull()
+            }
+            val encoder = pickOnnx("encoder") ?: return null
+            val decoder = pickOnnx("decoder") ?: return null
+            val joiner = pickOnnx("joiner") ?: return null
+            val tokens = allFiles.firstOrNull { it.name.equals("tokens.txt", ignoreCase = true) }
+                ?: allFiles.firstOrNull {
+                    val n = it.name.lowercase()
+                    n.startsWith("tokens") && n.endsWith(".txt")
+                }
+                ?: return null
             return TransducerFiles(encoder, decoder, joiner, tokens)
         }
 
