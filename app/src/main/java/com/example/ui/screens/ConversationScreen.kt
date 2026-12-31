@@ -502,27 +502,44 @@ fun ConversationScreen(
             onError = { errorType ->
                 when (errorType) {
                     VoiceErrorType.OFFLINE_PACK_MISSING -> {
-                        if (latestPreferences.voiceEngineType == VoiceEngineType.TELEGRAM_TINY_ASR) {
-                            val currentVoiceLocale = when (latestPreferences.defaultVoiceLocale) {
-                                VoiceDefaultLocale.PERSIAN -> VoiceLocale.PERSIAN
-                                VoiceDefaultLocale.ENGLISH -> VoiceLocale.ENGLISH
-                                VoiceDefaultLocale.FOLLOW_APP -> if (latestStrings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH
-                            }
-                            val tinySpec = VoiceModelCatalog.modelsForFormat(
+                        val currentVoiceLocale = when (latestPreferences.defaultVoiceLocale) {
+                            VoiceDefaultLocale.PERSIAN -> VoiceLocale.PERSIAN
+                            VoiceDefaultLocale.ENGLISH -> VoiceLocale.ENGLISH
+                            VoiceDefaultLocale.FOLLOW_APP -> if (latestStrings.isPersian) VoiceLocale.PERSIAN else VoiceLocale.ENGLISH
+                        }
+                        val isTinyAsr = latestPreferences.voiceEngineType == VoiceEngineType.TELEGRAM_TINY_ASR
+                        val primarySpec = if (isTinyAsr) {
+                            VoiceModelCatalog.modelsForFormat(
                                 currentVoiceLocale,
                                 com.example.voice.ModelEngineFormat.TINY_ASR_ONNX
                             ).firstOrNull()
-                            if (tinySpec != null) {
-                                val st = latestVoiceModelStates[tinySpec.id]
+                        } else {
+                            VoiceModelCatalog.modelsForFormat(
+                                currentVoiceLocale,
+                                com.example.voice.ModelEngineFormat.VOSK_ZIP
+                            ).firstOrNull { it.isBundledOffline || it.isRecommended }
+                        }
+                        if (primarySpec?.isBundledOffline == true) {
+                            latestOnQuickDownloadVoiceModel(primarySpec)
+                            latestOnFeedback(
+                                if (latestStrings.isPersian) {
+                                    "در حال آماده‌سازی اولیه مدل آفلاین فارسی (بدون دانلود)… چند لحظه بعد دوباره امتحان کنید."
+                                } else {
+                                    "Preparing bundled Persian offline model (no download)… please try again in a moment."
+                                }
+                            )
+                        } else {
+                            if (isTinyAsr && primarySpec != null) {
+                                val st = latestVoiceModelStates[primarySpec.id]
                                 if (st !is ModelInstallState.Downloading &&
                                     st !is ModelInstallState.Extracting &&
                                     st !is ModelInstallState.Installed
                                 ) {
-                                    latestOnQuickDownloadVoiceModel(tinySpec)
+                                    latestOnQuickDownloadVoiceModel(primarySpec)
                                 }
                             }
+                            showOfflinePackDialog = true
                         }
-                        showOfflinePackDialog = true
                     }
                     VoiceErrorType.UNAVAILABLE -> latestOnFeedback(latestStrings.voiceUnavailable)
                     VoiceErrorType.NO_MATCH -> latestOnFeedback(latestStrings.voiceNoMatch)
@@ -535,12 +552,23 @@ fun ConversationScreen(
                     )
                     VoiceErrorType.MODEL_LOAD_FAILED -> latestOnFeedback(
                         if (latestStrings.isPersian) {
-                            "بارگذاری مدل صوتی ناموفق بود؛ مدل را حذف و دوباره دانلود کنید."
+                            "بارگذاری مدل صوتی ناموفق بود؛ از تنظیمات صدا مدل را بازیابی کنید."
                         } else {
-                            "Failed to load the voice model. Please remove and re-download it."
+                            "Failed to load the voice model. Please restore it in Voice Settings."
                         }
                     )
                     VoiceErrorType.GENERIC -> latestOnFeedback(latestStrings.voiceGenericError)
+                }
+            },
+            onAutoFallback = { fallbackEngine ->
+                if (fallbackEngine == VoiceEngineType.VOSK_OFFLINE) {
+                    latestOnFeedback(
+                        if (latestStrings.isPersian) {
+                            "جابجایی خودکار به موتور پایدار Vosk (آفلاین)"
+                        } else {
+                            "Automatically switched to reliable offline Vosk engine"
+                        }
+                    )
                 }
             }
         )

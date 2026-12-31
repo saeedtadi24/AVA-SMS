@@ -197,6 +197,76 @@ class VoskOfflineRecognizer(
         }
     }
 
+    /**
+     * Transcribes an already-captured 16kHz mono PCM-16 buffer offline (used for zero-repeat
+     * automatic failover when the primary neural engine encounters a runtime error).
+     */
+    fun transcribePcm16(modelId: String, modelDir: File, pcmSamples: ShortArray) {
+        if (pcmSamples.isEmpty()) {
+            mainHandler.post { if (!isCancelled.get()) onFinalResult("") }
+            return
+        }
+        cancel()
+        isCancelled.set(false)
+        keepRecording.set(false)
+
+        recordingJob = scope.launch {
+            var recognizer: Recognizer? = null
+            try {
+                if (!Companion.isModelLoaded(modelId)) {
+                    mainHandler.post { if (!isCancelled.get()) onLoading() }
+                }
+                val model = loadOrReuseModel(modelId, modelDir)
+                if (isCancelled.get() || !isActive) return@launch
+
+                recognizer = Recognizer(model, SAMPLE_RATE_HZ.toFloat())
+                val chunkSize = 4_096
+                var offset = 0
+                val segments = StringBuilder()
+                while (offset < pcmSamples.size && !isCancelled.get() && isActive) {
+                    val count = minOf(chunkSize, pcmSamples.size - offset)
+                    val slice = pcmSamples.copyOfRange(offset, offset + count)
+                    offset += count
+                    if (recognizer.acceptWaveForm(slice, slice.size)) {
+                        val seg = extractJsonField(recognizer.result, "text")
+                        if (seg.isNotEmpty()) {
+                            if (segments.isNotEmpty()) segments.append(' ')
+                            segments.append(seg)
+                        }
+                    }
+                }
+                if (!isCancelled.get()) {
+                    val tail = extractJsonField(recognizer.finalResult, "text")
+                    val text = buildString {
+                        if (segments.isNotEmpty()) {
+                            append(segments)
+                            if (tail.isNotEmpty()) append(' ')
+                        }
+                        append(tail)
+                    }.trim()
+                    mainHandler.post {
+                        if (!isCancelled.get()) {
+                            if (text.isNotEmpty()) onPartialResult(text)
+                            onFinalResult(text)
+                        }
+                    }
+                }
+            } catch (oom: OutOfMemoryError) {
+                clearSharedCache()
+                if (!isCancelled.get()) {
+                    postError("OOM: ${oom.message ?: "Insufficient memory to load model"}")
+                }
+            } catch (t: Throwable) {
+                if (!isCancelled.get()) {
+                    val detail = t.localizedMessage ?: t.javaClass.simpleName
+                    postError("MODEL_LOAD_FAILED: $detail")
+                }
+            } finally {
+                runCatching { recognizer?.close() }
+            }
+        }
+    }
+
     fun stopAndFinalize() {
         keepRecording.set(false)
     }

@@ -67,6 +67,17 @@ class VoiceModelManager private constructor(private val appContext: Context) {
 
     init {
         refreshInstalledModels()
+        ensureBundledPersianModelsExtracted()
+    }
+
+    fun ensureBundledPersianModelsExtracted() {
+        VoiceModelCatalog.models
+            .filter { it.isBundledOffline }
+            .forEach { spec ->
+                if (!isModelInstalled(spec.id)) {
+                    extractBundledModel(spec)
+                }
+            }
     }
 
     fun refreshInstalledModels() {
@@ -135,6 +146,17 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         val baseDir = File(modelsRootDir, modelId)
         val readyMarker = File(baseDir, READY_MARKER_FILE)
         if (!baseDir.isDirectory || !readyMarker.isFile) return null
+        if (spec != null && spec.isBundledOffline) {
+            val versionFile = File(baseDir, BUNDLE_VERSION_FILE)
+            val installedVersion = if (versionFile.isFile) {
+                runCatching { versionFile.readText().trim() }.getOrDefault("")
+            } else {
+                ""
+            }
+            if (installedVersion != spec.bundledVersion) {
+                return null
+            }
+        }
         val relative = runCatching { readyMarker.readText().trim() }.getOrDefault("")
         val target = if (relative.isEmpty() || relative == ".") {
             baseDir
@@ -143,7 +165,10 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         }
         if (!target.isDirectory) return null
         val valid = when (spec?.format) {
-            ModelEngineFormat.TINY_ASR_ONNX -> TinyAsrOfflineRecognizer.looksLikeTinyAsrModelDir(target)
+            ModelEngineFormat.TINY_ASR_ONNX -> {
+                TinyAsrOfflineRecognizer.looksLikeTinyAsrModelDir(target) &&
+                    (!spec.isBundledOffline || TinyAsrOfflineRecognizer.checkSherpaCompatibility(modelId, target).compatible)
+            }
             else -> looksLikeVoskModelDir(target)
         }
         return if (valid) target else null
@@ -209,6 +234,10 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         if (isModelInstalled(spec.id)) {
             return true
         }
+        if (spec.isBundledOffline) {
+            extractBundledModel(spec, onInstalled)
+            return false
+        }
         val current = _modelStates.value[spec.id]
         if (current is ModelInstallState.Downloading || current is ModelInstallState.Extracting) {
             return false
@@ -220,10 +249,123 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         return false
     }
 
+    /**
+     * Safely unpacks a bundled offline model archive from APK `assets/` into app-private storage.
+     * Never accesses the network; skips work if already extracted at the current [VoiceModelSpec.bundledVersion].
+     */
+    fun extractBundledModel(
+        spec: VoiceModelSpec,
+        onInstalled: (() -> Unit)? = null
+    ) {
+        if (!spec.isBundledOffline) return
+        if (isModelInstalled(spec.id)) {
+            onInstalled?.invoke()
+            return
+        }
+        if (activeJobs[spec.id]?.isActive == true) return
+        pausedIds.remove(spec.id)
+
+        val job = scope.launch {
+            val targetDir = File(modelsRootDir, spec.id)
+            val stagingDir = File(tempDir, "bundle_${spec.id}_${System.currentTimeMillis()}")
+            try {
+                updateState(spec.id, ModelInstallState.Extracting(percent = 1))
+                val assetSizeBytes = runCatching {
+                    appContext.assets.openFd(spec.bundledAssetPath).use { it.length }
+                }.getOrDefault((spec.sizeMb * 1024L * 1024L).coerceAtLeast(1L))
+                    .coerceAtLeast(1L)
+
+                if (stagingDir.exists()) stagingDir.deleteRecursively()
+                stagingDir.mkdirs()
+
+                appContext.assets.open(spec.bundledAssetPath).use { assetStream ->
+                    extractZipStreamSafely(
+                        inputStream = assetStream,
+                        totalZipBytes = assetSizeBytes,
+                        destDir = stagingDir,
+                        onProgress = { pct ->
+                            updateState(spec.id, ModelInstallState.Extracting(percent = pct))
+                        },
+                        checkActive = { isActive }
+                    )
+                }
+
+                val modelRoot = when (spec.format) {
+                    ModelEngineFormat.TINY_ASR_ONNX -> findNestedTinyAsrModelDir(stagingDir)
+                    ModelEngineFormat.VOSK_ZIP -> findNestedVoskModelDir(stagingDir)
+                }
+                if (modelRoot == null) {
+                    updateState(spec.id, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
+                    return@launch
+                }
+                if (spec.format == ModelEngineFormat.TINY_ASR_ONNX) {
+                    val compat = TinyAsrOfflineRecognizer.checkSherpaCompatibility(spec.id, modelRoot)
+                    if (!compat.compatible) {
+                        updateState(spec.id, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
+                        return@launch
+                    }
+                }
+
+                // Evict any stale loaded instance before swapping directory contents
+                VoskOfflineRecognizer.evictModel(spec.id)
+                TinyAsrOfflineRecognizer.evictModel(spec.id)
+                if (targetDir.exists()) targetDir.deleteRecursively()
+                if (!stagingDir.renameTo(targetDir)) {
+                    targetDir.mkdirs()
+                    stagingDir.copyRecursively(targetDir, overwrite = true)
+                    stagingDir.deleteRecursively()
+                }
+
+                val finalRoot = when (spec.format) {
+                    ModelEngineFormat.TINY_ASR_ONNX -> findNestedTinyAsrModelDir(targetDir)
+                    ModelEngineFormat.VOSK_ZIP -> findNestedVoskModelDir(targetDir)
+                } ?: run {
+                    targetDir.deleteRecursively()
+                    updateState(spec.id, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
+                    return@launch
+                }
+
+                val relativePath = finalRoot.relativeTo(targetDir).path.ifBlank { "." }
+                File(targetDir, READY_MARKER_FILE).writeText(relativePath)
+                File(targetDir, BUNDLE_VERSION_FILE).writeText(spec.bundledVersion)
+
+                val diskBytes = calculateDirectorySize(targetDir)
+                updateState(spec.id, ModelInstallState.Installed(sizeOnDiskBytes = diskBytes))
+                recomputeTotalStorage()
+                onInstalled?.invoke()
+            } catch (_: CancellationException) {
+                if (!isModelInstalled(spec.id)) {
+                    updateState(spec.id, ModelInstallState.NotInstalled)
+                }
+            } catch (io: IOException) {
+                val err = if (io.message?.contains("ENOSPC", ignoreCase = true) == true) {
+                    ModelDownloadError.STORAGE_ERROR
+                } else {
+                    ModelDownloadError.EXTRACTION_ERROR
+                }
+                if (!isModelInstalled(spec.id)) {
+                    updateState(spec.id, ModelInstallState.Error(err))
+                }
+            } catch (_: Throwable) {
+                if (!isModelInstalled(spec.id)) {
+                    updateState(spec.id, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
+                }
+            } finally {
+                stagingDir.deleteRecursively()
+                activeJobs.remove(spec.id)
+            }
+        }
+        activeJobs[spec.id] = job
+    }
+
     fun downloadModel(
         spec: VoiceModelSpec,
         onInstalled: (() -> Unit)? = null
     ) {
+        if (spec.isBundledOffline) {
+            extractBundledModel(spec, onInstalled)
+            return
+        }
         if (spec.isLocalImportOnly && spec.hfApiTreeUrl.isBlank()) return
         if (spec.downloadUrl.isBlank() && spec.hfApiTreeUrl.isBlank() && spec.extraFiles.isEmpty()) return
         if (activeJobs[spec.id]?.isActive == true) return
@@ -970,12 +1112,30 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         onProgress: (Int) -> Unit,
         checkActive: () -> Boolean
     ) {
+        FileInputStream(zipFile).use { fis ->
+            extractZipStreamSafely(
+                inputStream = fis,
+                totalZipBytes = zipFile.length().coerceAtLeast(1L),
+                destDir = destDir,
+                onProgress = onProgress,
+                checkActive = checkActive
+            )
+        }
+    }
+
+    private fun extractZipStreamSafely(
+        inputStream: InputStream,
+        totalZipBytes: Long,
+        destDir: File,
+        onProgress: (Int) -> Unit,
+        checkActive: () -> Boolean
+    ) {
         val canonicalDestRoot = destDir.canonicalPath + File.separator
-        val totalZipBytes = zipFile.length().coerceAtLeast(1L)
+        val safeTotal = totalZipBytes.coerceAtLeast(1L)
         var lastEmitMs = 0L
         val buffer = ByteArray(16 * 1024)
 
-        val countingInput = CountingInputStream(BufferedInputStream(FileInputStream(zipFile)))
+        val countingInput = CountingInputStream(BufferedInputStream(inputStream))
         countingInput.use { rawIn ->
             ZipInputStream(rawIn).use { zis ->
                 var entry = zis.nextEntry
@@ -1001,7 +1161,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                                 val now = System.currentTimeMillis()
                                 if (now - lastEmitMs >= 180L) {
                                     lastEmitMs = now
-                                    val pct = ((rawIn.bytesRead * 100L) / totalZipBytes)
+                                    val pct = ((rawIn.bytesRead * 100L) / safeTotal)
                                         .toInt()
                                         .coerceIn(0, 99)
                                     onProgress(pct)
@@ -1100,6 +1260,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
 
     companion object {
         private const val READY_MARKER_FILE = ".ava_model_ready"
+        private const val BUNDLE_VERSION_FILE = ".ava_bundle_ver"
 
         @Volatile
         private var instance: VoiceModelManager? = null

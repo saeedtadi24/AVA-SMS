@@ -46,6 +46,7 @@ data class VoiceInputState(
     val isOnDeviceMode: Boolean = true,
     val activeEngine: VoiceEngineType = VoiceEngineType.VOSK_OFFLINE,
     val activeModelLabel: String? = null,
+    val didAutoFallback: Boolean = false,
     val rmsDb: Float = 0f,
     val partialText: String = "",
     val voiceLocale: VoiceLocale = VoiceLocale.PERSIAN
@@ -62,7 +63,8 @@ class OfflineVoiceInputController(
     initialLocale: VoiceLocale,
     initialPreferences: UserPreferences,
     private val onFinalTranscript: (String) -> Unit,
-    private val onError: (VoiceErrorType) -> Unit
+    private val onError: (VoiceErrorType) -> Unit,
+    private val onAutoFallback: ((VoiceEngineType) -> Unit)? = null
 ) {
     private val modelManager = VoiceModelManager.getInstance(context)
     private var currentPreferences: UserPreferences = initialPreferences
@@ -75,6 +77,7 @@ class OfflineVoiceInputController(
     private var isCancelledByUser: Boolean = false
     @Volatile
     private var isDestroyed: Boolean = false
+    private val tinyAsrFailedThisSession = mutableSetOf<VoiceLocale>()
 
     private var userManuallyOverrodeLocale: Boolean = false
     private var appLocaleFallback: VoiceLocale = initialLocale
@@ -156,7 +159,7 @@ class OfflineVoiceInputController(
         }
     )
 
-    private val tinyAsrRecognizer = TinyAsrOfflineRecognizer(
+    private val tinyAsrRecognizer: TinyAsrOfflineRecognizer = TinyAsrOfflineRecognizer(
         onLoading = {
             if (!isCancelledByUser) {
                 _state.update { it.copy(isLoadingModel = true, isListening = false, isFinalizing = false) }
@@ -217,26 +220,60 @@ class OfflineVoiceInputController(
                 )
             }
             if (!wasCancelled && !isDestroyed) {
-                val isIncompatible = rawError.startsWith(TinyAsrOfflineRecognizer.ERROR_MODEL_INCOMPATIBLE, ignoreCase = true)
-                if (isIncompatible) {
-                    // Gracefully fall back to an installed Vosk offline model so dictation works without crashing
+                val capturedPcm = tinyAsrRecognizer.consumeLastCapturedPcm()
+                val shouldFallbackToVosk =
+                    rawError.startsWith(TinyAsrOfflineRecognizer.ERROR_MODEL_INCOMPATIBLE, ignoreCase = true) ||
+                        rawError.startsWith("MODEL_LOAD_FAILED", ignoreCase = true) ||
+                        rawError.startsWith("DECODE_FAILED", ignoreCase = true) ||
+                        rawError.startsWith("OOM", ignoreCase = true) ||
+                        rawError.contains("OutOfMemory", ignoreCase = true)
+
+                if (shouldFallbackToVosk) {
+                    tinyAsrFailedThisSession.add(failedLocale)
                     val voskFallback = modelManager.findBestInstalledModelForLocale(
                         failedLocale,
                         if (failedLocale == VoiceLocale.PERSIAN) currentPreferences.activePersianModelId else currentPreferences.activeEnglishModelId,
                         ModelEngineFormat.VOSK_ZIP
                     )
-                    if (voskFallback != null && modelManager.resolveInstalledModelDir(voskFallback.id) != null) {
-                        startVoskListening(failedLocale)
+                    val voskDir = voskFallback?.let { modelManager.resolveInstalledModelDir(it.id) }
+                    if (voskFallback != null && voskDir != null) {
+                        onAutoFallback?.invoke(VoiceEngineType.VOSK_OFFLINE)
+                        if (capturedPcm != null && capturedPcm.isNotEmpty()) {
+                            destroyAndroidRecognizer()
+                            activeSessionUsesVosk = true
+                            activeSessionUsesTinyAsr = false
+                            val label = if (failedLocale == VoiceLocale.PERSIAN) voskFallback.nameFa else voskFallback.nameEn
+                            _state.update {
+                                it.copy(
+                                    isListening = false,
+                                    isLoadingModel = !voskRecognizer.isModelLoaded(voskFallback.id),
+                                    isFinalizing = true,
+                                    isOnDeviceMode = true,
+                                    activeEngine = VoiceEngineType.VOSK_OFFLINE,
+                                    activeModelLabel = label,
+                                    didAutoFallback = true,
+                                    voiceLocale = failedLocale
+                                )
+                            }
+                            voskRecognizer.transcribePcm16(voskFallback.id, voskDir, capturedPcm)
+                            return@TinyAsrOfflineRecognizer
+                        }
+                        startVoskListening(failedLocale, isAutoFallback = true)
                         return@TinyAsrOfflineRecognizer
                     }
-                    onError(VoiceErrorType.MODEL_LOAD_FAILED)
-                    return@TinyAsrOfflineRecognizer
+                    // If bundled Vosk model isn't extracted yet, trigger extraction and ask user to retry
+                    VoiceModelCatalog.modelsForFormat(failedLocale, ModelEngineFormat.VOSK_ZIP)
+                        .firstOrNull { it.isBundledOffline }
+                        ?.let { modelManager.extractBundledModel(it) }
                 }
+
                 val mappedError = when {
                     rawError.startsWith("OOM", ignoreCase = true) ||
                         rawError.contains("OutOfMemory", ignoreCase = true) ->
                         VoiceErrorType.MODEL_OUT_OF_MEMORY
-                    rawError.startsWith("MODEL_LOAD_FAILED", ignoreCase = true) ->
+                    rawError.startsWith("MODEL_LOAD_FAILED", ignoreCase = true) ||
+                        rawError.startsWith(TinyAsrOfflineRecognizer.ERROR_MODEL_INCOMPATIBLE, ignoreCase = true) ||
+                        rawError.startsWith("DECODE_FAILED", ignoreCase = true) ->
                         VoiceErrorType.MODEL_LOAD_FAILED
                     else -> VoiceErrorType.GENERIC
                 }
@@ -372,7 +409,31 @@ class OfflineVoiceInputController(
         )
         val modelDir = spec?.let { modelManager.resolveInstalledModelDir(it.id) }
 
-        if (spec == null || modelDir == null) {
+        // If TinyASR already failed in this session or isn't extracted yet, seamlessly switch to Vosk
+        if (targetLocale in tinyAsrFailedThisSession || spec == null || modelDir == null) {
+            val voskFallback = modelManager.findBestInstalledModelForLocale(
+                targetLocale,
+                preferredId,
+                ModelEngineFormat.VOSK_ZIP
+            )
+            if (voskFallback != null && modelManager.resolveInstalledModelDir(voskFallback.id) != null) {
+                if (targetLocale !in tinyAsrFailedThisSession) {
+                    // Kick off bundled extraction in background so next tap can use TinyASR too
+                    VoiceModelCatalog.modelsForFormat(targetLocale, ModelEngineFormat.TINY_ASR_ONNX)
+                        .firstOrNull { it.isBundledOffline }
+                        ?.let { modelManager.extractBundledModel(it) }
+                }
+                onAutoFallback?.invoke(VoiceEngineType.VOSK_OFFLINE)
+                startVoskListening(targetLocale, isAutoFallback = true)
+                return
+            }
+            // Kick off bundled asset extraction if available (never downloads from internet)
+            VoiceModelCatalog.modelsForFormat(targetLocale, ModelEngineFormat.TINY_ASR_ONNX)
+                .firstOrNull { it.isBundledOffline }
+                ?.let { modelManager.extractBundledModel(it) }
+            VoiceModelCatalog.modelsForFormat(targetLocale, ModelEngineFormat.VOSK_ZIP)
+                .firstOrNull { it.isBundledOffline }
+                ?.let { modelManager.extractBundledModel(it) }
             onError(VoiceErrorType.OFFLINE_PACK_MISSING)
             return
         }
@@ -392,6 +453,7 @@ class OfflineVoiceInputController(
                 isOnDeviceMode = true,
                 activeEngine = VoiceEngineType.TELEGRAM_TINY_ASR,
                 activeModelLabel = modelLabel,
+                didAutoFallback = false,
                 partialText = "",
                 rmsDb = 0f,
                 voiceLocale = targetLocale
@@ -401,7 +463,7 @@ class OfflineVoiceInputController(
         tinyAsrRecognizer.start(spec.id, modelDir)
     }
 
-    private fun startVoskListening(targetLocale: VoiceLocale) {
+    private fun startVoskListening(targetLocale: VoiceLocale, isAutoFallback: Boolean = false) {
         val preferredId = if (targetLocale == VoiceLocale.PERSIAN) {
             currentPreferences.activePersianModelId
         } else {
@@ -415,6 +477,9 @@ class OfflineVoiceInputController(
         val modelDir = spec?.let { modelManager.resolveInstalledModelDir(it.id) }
 
         if (spec == null || modelDir == null) {
+            VoiceModelCatalog.modelsForFormat(targetLocale, ModelEngineFormat.VOSK_ZIP)
+                .firstOrNull { it.isBundledOffline }
+                ?.let { modelManager.extractBundledModel(it) }
             onError(VoiceErrorType.OFFLINE_PACK_MISSING)
             return
         }
@@ -434,6 +499,7 @@ class OfflineVoiceInputController(
                 isOnDeviceMode = true,
                 activeEngine = VoiceEngineType.VOSK_OFFLINE,
                 activeModelLabel = modelLabel,
+                didAutoFallback = isAutoFallback,
                 partialText = "",
                 rmsDb = 0f,
                 voiceLocale = targetLocale

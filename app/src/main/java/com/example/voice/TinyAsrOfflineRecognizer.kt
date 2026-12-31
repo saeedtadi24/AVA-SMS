@@ -55,6 +55,15 @@ class TinyAsrOfflineRecognizer(
     @Volatile
     private var activeJob: Job? = null
 
+    @Volatile
+    private var lastCapturedPcm: ShortArray? = null
+
+    fun consumeLastCapturedPcm(): ShortArray? {
+        val pcm = lastCapturedPcm
+        lastCapturedPcm = null
+        return pcm
+    }
+
     fun isModelLoaded(modelId: String): Boolean {
         return synchronized(cacheLock) { cachedModelId == modelId && cachedRecognizer != null }
     }
@@ -82,6 +91,7 @@ class TinyAsrOfflineRecognizer(
         val sessionId = sessionCounter.incrementAndGet()
         isCancelled.set(false)
         isRecording.set(true)
+        lastCapturedPcm = null
 
         val alreadyWarm = isModelLoaded(modelId)
         if (!alreadyWarm) {
@@ -255,17 +265,23 @@ class TinyAsrOfflineRecognizer(
                 return@launch
             }
 
+            val floatArray = if (pcmLength == pcmBuffer.size) {
+                pcmBuffer
+            } else {
+                pcmBuffer.copyOf(pcmLength)
+            }
+            // Keep PCM-16 snapshot for zero-repeat failover to Vosk if Sherpa-ONNX fails at decode time
+            lastCapturedPcm = ShortArray(floatArray.size) { idx ->
+                (floatArray[idx] * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+            }
+
             try {
-                val floatArray = if (pcmLength == pcmBuffer.size) {
-                    pcmBuffer
-                } else {
-                    pcmBuffer.copyOf(pcmLength)
-                }
                 val stream = recognizer.createStream()
                 try {
                     stream.acceptWaveform(floatArray, sampleRate)
                     recognizer.decode(stream)
                     val text = recognizer.getResult(stream).text.trim()
+                    lastCapturedPcm = null
                     if (isSessionActive(sessionId)) {
                         postMain(sessionId) {
                             if (text.isNotEmpty()) {
@@ -284,7 +300,7 @@ class TinyAsrOfflineRecognizer(
                 }
             } catch (t: Throwable) {
                 if (isSessionActive(sessionId)) {
-                    postMain(sessionId) { onError(t.message ?: "TinyASR decode failed") }
+                    postMain(sessionId) { onError("DECODE_FAILED: ${t.message ?: "TinyASR decode failed"}") }
                 }
             }
         }
@@ -305,6 +321,7 @@ class TinyAsrOfflineRecognizer(
 
     fun release() {
         isReleased.set(true)
+        lastCapturedPcm = null
         cancel()
         mainHandler.removeCallbacksAndMessages(null)
         scope.cancel()

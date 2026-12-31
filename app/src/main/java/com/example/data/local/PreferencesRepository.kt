@@ -78,8 +78,8 @@ class PreferencesRepository(private val context: Context) {
         } ?: AppThemeMode.SYSTEM
 
         val voiceEngine = prefs[Keys.VOICE_ENGINE_TYPE]?.let { name ->
-            runCatching { VoiceEngineType.valueOf(name) }.getOrDefault(VoiceEngineType.VOSK_OFFLINE)
-        } ?: VoiceEngineType.VOSK_OFFLINE
+            runCatching { VoiceEngineType.valueOf(name) }.getOrDefault(VoiceEngineType.TELEGRAM_TINY_ASR)
+        } ?: VoiceEngineType.TELEGRAM_TINY_ASR
 
         val defaultVoiceLocale = prefs[Keys.DEFAULT_VOICE_LOCALE]?.let { name ->
             runCatching { VoiceDefaultLocale.valueOf(name) }.getOrDefault(VoiceDefaultLocale.FOLLOW_APP)

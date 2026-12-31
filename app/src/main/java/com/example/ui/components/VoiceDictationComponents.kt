@@ -223,9 +223,23 @@ fun VoiceDictationOverlay(
 
                     if (!isCancelZone) {
                         val isStandard = state.activeEngine == VoiceEngineType.ANDROID_STANDARD
+                        val engineBadgeText = when {
+                            isStandard -> strings.voiceStandardBadge
+                            state.activeEngine == VoiceEngineType.TELEGRAM_TINY_ASR ->
+                                if (strings.isPersian) "TinyASR · آفلاین" else "TinyASR · Offline"
+                            state.activeEngine == VoiceEngineType.VOSK_OFFLINE && state.didAutoFallback ->
+                                if (strings.isPersian) "Vosk · پشتیبان" else "Vosk · Fallback"
+                            state.activeEngine == VoiceEngineType.VOSK_OFFLINE ->
+                                if (strings.isPersian) "Vosk · آفلاین" else "Vosk · Offline"
+                            else -> strings.voiceOfflineBadge
+                        }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer
+                            color = if (state.didAutoFallback) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -239,18 +253,23 @@ fun VoiceDictationOverlay(
                                         Icons.Filled.CloudOff
                                     },
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    tint = if (state.didAutoFallback) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                    },
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = if (isStandard) {
-                                        strings.voiceStandardBadge
-                                    } else {
-                                        strings.voiceOfflineBadge
-                                    },
+                                    text = engineBadgeText,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    fontWeight = FontWeight.SemiBold
+                                    color = if (state.didAutoFallback) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
                                 )
                             }
                         }

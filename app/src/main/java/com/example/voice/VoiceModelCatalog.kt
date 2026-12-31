@@ -62,8 +62,13 @@ data class VoiceModelSpec(
     val isLocalImportOnly: Boolean = false,
     val hfApiTreeUrl: String = "",
     val hfResolveBaseUrl: String = "",
-    val modelType: String = ""
-)
+    val modelType: String = "",
+    val bundledAssetPath: String = "",
+    val bundledVersion: String = ""
+) {
+    val isBundledOffline: Boolean
+        get() = bundledAssetPath.isNotBlank()
+}
 
 /**
  * Curated catalog of free, open-source offline speech recognition models:
@@ -82,37 +87,42 @@ object VoiceModelCatalog {
             id = "vosk-model-small-fa-0.42",
             locale = VoiceLocale.PERSIAN,
             tier = ModelTier.BALANCED,
-            nameFa = "فارسی هوشمند موبایل (v0.42)",
-            nameEn = "Persian Mobile Smart (v0.42)",
-            descriptionFa = "بهترین انتخاب برای گوشی؛ بسیار سبک، سریع و دقیق در مکالمات روزمره فارسی.",
-            descriptionEn = "Best choice for phones: compact, fast, and accurate for everyday Persian speech.",
-            sizeMb = 53,
+            nameFa = "فارسی هوشمند موبایل (Vosk v0.42)",
+            nameEn = "Persian Mobile Smart (Vosk v0.42)",
+            descriptionFa = "موتور پایدار و سبک فارسی؛ بسته‌بندی‌شده داخل برنامه و آماده استفاده فوری آفلاین بدون نیاز به دانلود.",
+            descriptionEn = "Lightweight, reliable Persian engine bundled inside the app for instant offline use with zero download.",
+            sizeMb = 51,
             speedLabelFa = "سرعت بالا",
             speedLabelEn = "Fast",
             accuracyLabelFa = "دقت عالی",
             accuracyLabelEn = "Great accuracy",
             downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-small-fa-0.42.zip",
-            isRecommended = true
+            isRecommended = true,
+            bundledAssetPath = "voice_models/vosk-model-small-fa-0.42.zip",
+            bundledVersion = "vosk-fa-0.42-v1"
         ),
         VoiceModelSpec(
             id = TINY_ASR_FA_LOCAL_MODEL_ID,
             locale = VoiceLocale.PERSIAN,
             tier = ModelTier.PRO_HIGH_ACCURACY,
-            nameFa = "تلگرام TinyASR فارسی (آماده خودکار)",
-            nameEn = "Telegram TinyASR Persian (Auto-Ready)",
-            descriptionFa = "موتور متن‌باز تلگرام با دقت بالا و اجرای ۱۰۰٪ آفلاین روی دستگاه؛ بدون نیاز به فایل ZIP به‌صورت خودکار دریافت و آماده می‌شود.",
-            descriptionEn = "Telegram's open-source TinyASR running 100% offline on device; automatically downloads and prepares with no manual ZIP import.",
-            sizeMb = 36,
+            nameFa = "تلگرام TinyASR فارسی (Zipformer2)",
+            nameEn = "Telegram TinyASR Persian (Zipformer2)",
+            descriptionFa = "موتور عصبی فارسی مبتنی بر معماری متن‌باز تلگرام (Shenava-Rizeh v1.6 INT8 / sherpa-onnx)؛ بسته‌بندی‌شده داخل برنامه و آماده آفلاین با جابجایی خودکار به Vosk.",
+            descriptionEn = "Persian neural Zipformer2 INT8 engine built on Telegram's TinyASR architecture for sherpa-onnx; bundled offline with automatic Vosk failover.",
+            sizeMb = 48,
             speedLabelFa = "خیلی سریع",
             speedLabelEn = "Very fast",
-            accuracyLabelFa = "دقت بالا",
-            accuracyLabelEn = "High accuracy",
-            downloadUrl = "https://huggingface.co/api/models/mohammadraziei/telegram-tinyasr-onnx-all/tree/main/onnx/fa/i8",
-            isRecommended = false,
+            accuracyLabelFa = "دقت بسیار بالا",
+            accuracyLabelEn = "Very high accuracy",
+            downloadUrl = "https://huggingface.co/api/models/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/tree/main",
+            isRecommended = true,
             format = ModelEngineFormat.TINY_ASR_ONNX,
             isLocalImportOnly = false,
-            hfApiTreeUrl = "https://huggingface.co/api/models/mohammadraziei/telegram-tinyasr-onnx-all/tree/main/onnx/fa/i8",
-            hfResolveBaseUrl = "https://huggingface.co/mohammadraziei/telegram-tinyasr-onnx-all/resolve/main/"
+            hfApiTreeUrl = "https://huggingface.co/api/models/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/tree/main",
+            hfResolveBaseUrl = "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/resolve/main/",
+            modelType = "zipformer2",
+            bundledAssetPath = "voice_models/shenava-rizeh-v1.6-fa-int8.zip",
+            bundledVersion = "shenava-rizeh-v1.6-int8"
         ),
         VoiceModelSpec(
             id = "vosk-model-small-fa-0.5",

@@ -89,6 +89,9 @@ android {
       pickFirsts += "**/libc++_shared.so"
     }
   }
+  androidResources {
+    noCompress += listOf("zip", "onnx")
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
