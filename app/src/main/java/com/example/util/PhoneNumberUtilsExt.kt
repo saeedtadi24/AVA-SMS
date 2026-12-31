@@ -100,7 +100,9 @@ object PhoneNumberUtilsExt {
         if (cleaned.isNotEmpty() && cleaned.any { it.isLetter() }) {
             val parts = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
             return if (parts.size >= 2) {
-                "${parts[0].first()}${parts[1].first()}".uppercase()
+                val c1 = parts[0].firstOrNull()?.toString().orEmpty()
+                val c2 = parts[1].firstOrNull()?.toString().orEmpty()
+                (c1 + c2).uppercase().ifBlank { cleaned.take(2).uppercase() }
             } else {
                 cleaned.take(2).uppercase()
             }

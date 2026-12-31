@@ -447,8 +447,9 @@ fun InboxScreen(
                             }
                         }
                     } else {
-                        val pinned = threads.filter { it.isPinned }
-                        val regular = threads.filter { !it.isPinned }
+                        val uniqueThreads = threads.distinctBy { it.threadId }
+                        val pinned = uniqueThreads.filter { it.isPinned }
+                        val regular = uniqueThreads.filter { !it.isPinned }
 
                         if (pinned.isNotEmpty()) {
                             item(key = "header_pinned") {

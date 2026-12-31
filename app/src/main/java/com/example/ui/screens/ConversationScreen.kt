@@ -626,7 +626,9 @@ fun ConversationScreen(
     val foldedMessages = remember(state.messages) {
         SmsReactionParser.foldThreadReactions(state.messages)
     }
-    val visibleMessages = foldedMessages.visibleMessages
+    val visibleMessages = remember(foldedMessages.visibleMessages) {
+        foldedMessages.visibleMessages.distinctBy { it.id }
+    }
 
     // Only clear an optimistic reaction entry once Telephony confirms the exact state, avoiding flicker
     LaunchedEffect(foldedMessages.reactionsByMessageId) {
@@ -1478,7 +1480,7 @@ fun ConversationScreen(
                     ) {
                         val buildFormattedSelectionText: () -> String = {
                             if (selectedMessagesList.size == 1) {
-                                selectedMessagesList.first().body
+                                selectedMessagesList.firstOrNull()?.body.orEmpty()
                             } else {
                                 selectedMessagesList.joinToString("\n\n") { it.body }
                             }
@@ -1589,7 +1591,7 @@ fun ConversationScreen(
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(attachedImageUris, key = { it }) { uriStr ->
+                            items(attachedImageUris.distinct(), key = { it }) { uriStr ->
                                 Box(modifier = Modifier.size(68.dp)) {
                                     AsyncImage(
                                         model = uriStr,
@@ -1901,9 +1903,15 @@ fun ConversationScreen(
         }
         val recommendedInstallState = recommendedModel?.let { voiceModelStates[it.id] }
             ?: ModelInstallState.NotInstalled
+        var sawNonInstalledState by remember(recommendedModel?.id) {
+            mutableStateOf(recommendedInstallState !is ModelInstallState.Installed)
+        }
 
         LaunchedEffect(isTinyAsrEngine, recommendedInstallState) {
-            if (isTinyAsrEngine && recommendedInstallState is ModelInstallState.Installed) {
+            if (recommendedInstallState !is ModelInstallState.Installed) {
+                sawNonInstalledState = true
+            } else if (isTinyAsrEngine && sawNonInstalledState) {
+                sawNonInstalledState = false
                 showOfflinePackDialog = false
                 voiceController.startListening(voiceState.voiceLocale)
             }
@@ -2651,7 +2659,7 @@ private fun ScheduledInlineBanner(
     onCancel: (Long) -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val nextItem = items.first()
+    val nextItem = items.firstOrNull() ?: return
     Surface(
         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
         shape = RoundedCornerShape(16.dp),
@@ -2693,8 +2701,7 @@ private fun ScheduledInlineBanner(
                 Text(strings.sendNow)
             }
             IconButton(
-                onClick = { onCancel(nextItem.id) },
-                modifier = Modifier.size(36.dp)
+                onClick = { onCancel(nextItem.id) }
             ) {
                 Icon(
                     imageVector = Icons.Filled.Cancel,

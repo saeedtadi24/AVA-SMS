@@ -77,6 +77,8 @@ class SmsTtsController(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionCounter = AtomicInteger(0)
+    private val isDestroyed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var isUpdatingPrefs: Boolean = false
 
     private val ttsModelManager = TtsModelManager.getInstance(appContext)
     private val neuralEngine = SherpaNeuralTtsEngine.getInstance()
@@ -114,6 +116,7 @@ class SmsTtsController(
         systemTts = runCatching {
             TextToSpeech(appContext) { status ->
                 mainHandler.post {
+                    if (isDestroyed.get()) return@post
                     if (status == TextToSpeech.SUCCESS) {
                         configureSystemTtsAttributes()
                         refreshSystemVoiceAvailability()
@@ -215,40 +218,46 @@ class SmsTtsController(
     }
 
     fun updatePreferences(newPrefs: UserPreferences) {
-        val oldRate = _state.value.speechRate
-        val oldPitch = _state.value.speechPitch
-        val oldGender = preferences.ttsVoiceGender
-        val oldPersona = preferences.ttsVoicePersona
-        val oldConversational = preferences.ttsConversationalMode
-        val clampedRate = newPrefs.ttsSpeechRate.coerceIn(0.5f, 2.0f)
-        val clampedPitch = newPrefs.ttsSpeechPitch.coerceIn(0.7f, 1.4f)
-        val acousticChanged = kotlin.math.abs(oldRate - clampedRate) > 0.01f ||
-            kotlin.math.abs(oldPitch - clampedPitch) > 0.01f ||
-            oldGender != newPrefs.ttsVoiceGender ||
-            oldPersona != newPrefs.ttsVoicePersona ||
-            oldConversational != newPrefs.ttsConversationalMode
+        if (isDestroyed.get() || isUpdatingPrefs) return
+        isUpdatingPrefs = true
+        try {
+            val oldRate = _state.value.speechRate
+            val oldPitch = _state.value.speechPitch
+            val oldGender = preferences.ttsVoiceGender
+            val oldPersona = preferences.ttsVoicePersona
+            val oldConversational = preferences.ttsConversationalMode
+            val clampedRate = newPrefs.ttsSpeechRate.coerceIn(0.5f, 2.0f)
+            val clampedPitch = newPrefs.ttsSpeechPitch.coerceIn(0.7f, 1.4f)
+            val acousticChanged = kotlin.math.abs(oldRate - clampedRate) > 0.01f ||
+                kotlin.math.abs(oldPitch - clampedPitch) > 0.01f ||
+                oldGender != newPrefs.ttsVoiceGender ||
+                oldPersona != newPrefs.ttsVoicePersona ||
+                oldConversational != newPrefs.ttsConversationalMode
 
-        preferences = newPrefs
-        _state.update {
-            it.copy(
-                speechRate = clampedRate,
-                speechPitch = clampedPitch,
-                activePersona = newPrefs.ttsVoicePersona
-            )
-        }
-        systemTts?.let { engine ->
-            val profile = SherpaNeuralTtsEngine.acousticProfileFor(newPrefs.ttsVoicePersona)
-            runCatching { engine.setSpeechRate((clampedRate * profile.speedMultiplier).coerceIn(0.55f, 2.0f)) }
-            runCatching { engine.setPitch((clampedPitch + profile.pitchOffset).coerceIn(0.7f, 1.4f)) }
-        }
+            preferences = newPrefs
+            _state.update {
+                it.copy(
+                    speechRate = clampedRate,
+                    speechPitch = clampedPitch,
+                    activePersona = newPrefs.ttsVoicePersona
+                )
+            }
+            systemTts?.let { engine ->
+                val profile = SherpaNeuralTtsEngine.acousticProfileFor(newPrefs.ttsVoicePersona)
+                runCatching { engine.setSpeechRate((clampedRate * profile.speedMultiplier).coerceIn(0.55f, 2.0f)) }
+                runCatching { engine.setPitch((clampedPitch + profile.pitchOffset).coerceIn(0.7f, 1.4f)) }
+            }
 
-        // If actively speaking and user changed speed, pitch, gender, or persona, smoothly restart
-        if (acousticChanged && (_state.value.isSpeaking || _state.value.isSynthesizing) && currentRawText.isNotBlank()) {
-            val replayText = currentRawText
-            val replaySource = currentSource
-            val replayLocale = currentLocale
-            val replayOverride = if (replaySource is TtsPlaybackSource.ModelPreview) currentModelOverride else null
-            speak(replayText, replaySource, replayLocale, replayOverride)
+            // If actively speaking and user changed speed, pitch, gender, or persona, smoothly restart
+            if (acousticChanged && (_state.value.isSpeaking || _state.value.isSynthesizing) && currentRawText.isNotBlank()) {
+                val replayText = currentRawText
+                val replaySource = currentSource
+                val replayLocale = currentLocale
+                val replayOverride = if (replaySource is TtsPlaybackSource.ModelPreview) currentModelOverride else null
+                speak(replayText, replaySource, replayLocale, replayOverride)
+            }
+        } finally {
+            isUpdatingPrefs = false
         }
     }
 
@@ -434,13 +443,13 @@ class SmsTtsController(
             conversationalMode = preferences.ttsConversationalMode,
             onSynthesizing = {
                 mainHandler.post {
-                    if (sessionId != currentSessionId) return@post
+                    if (isDestroyed.get() || sessionId != currentSessionId) return@post
                     _state.update { it.copy(isSynthesizing = true, isSpeaking = true) }
                 }
             },
             onPlaybackStarted = {
                 mainHandler.post {
-                    if (sessionId != currentSessionId) return@post
+                    if (isDestroyed.get() || sessionId != currentSessionId) return@post
                     _state.update {
                         it.copy(
                             isSynthesizing = false,
@@ -452,20 +461,20 @@ class SmsTtsController(
             },
             onProgress = { fraction ->
                 mainHandler.post {
-                    if (sessionId != currentSessionId) return@post
+                    if (isDestroyed.get() || sessionId != currentSessionId) return@post
                     _state.update { it.copy(progressFraction = fraction) }
                 }
             },
             onCompleted = {
                 mainHandler.post {
-                    if (sessionId != currentSessionId) return@post
+                    if (isDestroyed.get() || sessionId != currentSessionId) return@post
                     finishPlaybackState()
                 }
             },
             onError = { error ->
                 Log.e("SmsTtsController", "Neural TTS failed: ${error.message}", error)
                 mainHandler.post {
-                    if (sessionId != currentSessionId) return@post
+                    if (isDestroyed.get() || sessionId != currentSessionId) return@post
                     if (allowHybridFallback && canUseSystemLocale(targetLocale)) {
                         speakWithSystemEngine(rawText, source, targetLocale)
                     } else {
@@ -629,6 +638,8 @@ class SmsTtsController(
     }
 
     fun destroy() {
+        isDestroyed.set(true)
+        mainHandler.removeCallbacksAndMessages(null)
         stop()
         runCatching { systemTts?.shutdown() }
         systemTts = null

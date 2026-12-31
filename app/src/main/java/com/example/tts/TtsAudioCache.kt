@@ -131,17 +131,23 @@ class TtsAudioCache(context: Context) {
     }
 
     private fun readChunkFromDisk(file: File): CachedTtsChunk? {
-        return runCatching {
+        return try {
+            val fileLen = file.length()
+            if (fileLen <= HEADER_BYTES) return null
             DataInputStream(BufferedInputStream(FileInputStream(file), 8192)).use { input ->
                 val magic = input.readInt()
                 if (magic != FILE_MAGIC) return null
                 val sampleRate = input.readInt()
                 val sampleCount = input.readInt()
-                if (sampleRate !in 8000..48000 || sampleCount <= 0 || sampleCount > MAX_SAMPLES_PER_CHUNK) {
+                val expectedBytesLong = sampleCount.toLong() * 2L
+                if (sampleRate !in 8000..48000 ||
+                    sampleCount <= 0 ||
+                    sampleCount > MAX_SAMPLES_PER_CHUNK ||
+                    expectedBytesLong != fileLen - HEADER_BYTES
+                ) {
                     return null
                 }
-                val expectedBytes = sampleCount * 2
-                val rawBytes = ByteArray(expectedBytes)
+                val rawBytes = ByteArray(expectedBytesLong.toInt())
                 input.readFully(rawBytes)
                 val shortBuf = ByteBuffer.wrap(rawBytes)
                     .order(ByteOrder.LITTLE_ENDIAN)
@@ -150,7 +156,11 @@ class TtsAudioCache(context: Context) {
                 shortBuf.get(pcm)
                 CachedTtsChunk(sampleRate = sampleRate, pcm16 = pcm)
             }
-        }.getOrNull()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Corrupt or unreadable TTS cache entry ${file.name}: ${t.message}")
+            runCatching { file.delete() }
+            null
+        }
     }
 
     private fun writeChunkToDisk(file: File, chunk: CachedTtsChunk) {

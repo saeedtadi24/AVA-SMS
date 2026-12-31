@@ -53,6 +53,8 @@ class SherpaNeuralTtsEngine private constructor() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val engineMutex = Mutex()
     private val playbackLock = Any()
+    private val trackLifecycleLock = Any()
+    private val releasedTracks = java.util.Collections.newSetFromMap(java.util.WeakHashMap<AudioTrack, Boolean>())
 
     @Volatile
     private var cachedEngineKey: String? = null
@@ -236,7 +238,18 @@ class SherpaNeuralTtsEngine private constructor() {
                             }
                             activeTrack = track
                         }
-                        track.play()
+                        val started = runCatching {
+                            track?.play()
+                            true
+                        }.getOrDefault(false)
+                        if (!started) {
+                            releaseTrackQuietly(track)
+                            synchronized(playbackLock) {
+                                if (activeTrack === track) activeTrack = null
+                            }
+                            track = null
+                            break
+                        }
                     }
 
                     if (!playbackNotified) {
@@ -308,18 +321,24 @@ class SherpaNeuralTtsEngine private constructor() {
                 }
             } catch (_: CancellationException) {
                 // Normal stop
+            } catch (oom: OutOfMemoryError) {
+                Log.e(TAG, "Neural TTS OOM for model=${modelFiles.spec.id}", oom)
+                audioCache?.evictModel(modelFiles.spec.id)
+                if (!sessionCancelled.get()) {
+                    onError(oom)
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "Neural TTS playback failed for model=${modelFiles.spec.id}", t)
                 if (!sessionCancelled.get()) {
                     onError(t)
                 }
             } finally {
-                releaseTrackQuietly(track)
                 synchronized(playbackLock) {
                     if (activeTrack === track) {
                         activeTrack = null
                     }
                 }
+                releaseTrackQuietly(track)
             }
         }
 
@@ -343,10 +362,19 @@ class SherpaNeuralTtsEngine private constructor() {
         }
 
         flagToCancel?.set(true)
-        trackToStop?.let { track ->
-            runCatching { track.pause() }
-            runCatching { track.flush() }
-            runCatching { track.stop() }
+        // Pause/flush/stop under guard only if not already released by owner coroutine's finally block
+        if (trackToStop != null) {
+            synchronized(trackLifecycleLock) {
+                if (releasedTracks.contains(trackToStop).not()) {
+                    runCatching {
+                        if (trackToStop.state == AudioTrack.STATE_INITIALIZED) {
+                            trackToStop.pause()
+                            trackToStop.flush()
+                            trackToStop.stop()
+                        }
+                    }
+                }
+            }
         }
         jobToCancel?.cancel()
     }
@@ -531,7 +559,13 @@ class SherpaNeuralTtsEngine private constructor() {
 
         while (offset < samples.size && !sessionCancelled.get()) {
             val count = minOf(sliceSize, samples.size - offset)
-            val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
+            val written = runCatching {
+                if (track.state != AudioTrack.STATE_INITIALIZED) return writtenTotal
+                track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
+            }.getOrElse { err ->
+                Log.w(TAG, "AudioTrack.write interrupted: ${err.message}")
+                return writtenTotal
+            }
             if (written < 0) {
                 Log.e(TAG, "AudioTrack.write returned error code=$written")
                 break
@@ -560,14 +594,17 @@ class SherpaNeuralTtsEngine private constructor() {
         if (targetFrames <= 0L || sampleRate <= 0) return
 
         val startMs = System.currentTimeMillis()
-        var lastHead = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        var lastHead = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(targetFrames)
         var lastAdvanceMs = startMs
         val initialRemainingFrames = (targetFrames - lastHead).coerceAtLeast(0L)
         val expectedRemainingMs = ((initialRemainingFrames * 1000L) / sampleRate.toLong()).coerceAtLeast(150L)
         val maxWaitMs = expectedRemainingMs + 1200L
 
         while (!sessionCancelled.get()) {
-            val head = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            val head = runCatching {
+                if (track.state != AudioTrack.STATE_INITIALIZED) return
+                track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            }.getOrElse { return }
             if (head >= targetFrames) break
 
             val now = System.currentTimeMillis()
@@ -589,12 +626,17 @@ class SherpaNeuralTtsEngine private constructor() {
 
     private fun releaseTrackQuietly(track: AudioTrack?) {
         if (track == null) return
-        runCatching {
-            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                track.stop()
+        synchronized(trackLifecycleLock) {
+            if (!releasedTracks.add(track)) return
+            runCatching {
+                if (track.state == AudioTrack.STATE_INITIALIZED &&
+                    track.playState == AudioTrack.PLAYSTATE_PLAYING
+                ) {
+                    track.stop()
+                }
             }
+            runCatching { track.release() }
         }
-        runCatching { track.release() }
     }
 
     companion object {

@@ -218,7 +218,7 @@ fun NewMessageScreen(
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(sharedContent.imageUris, key = { it }) { uriStr ->
+                                items(sharedContent.imageUris.distinct(), key = { it }) { uriStr ->
                                     AsyncImage(
                                         model = uriStr,
                                         contentDescription = fStrings.shareContentPreviewTitle,

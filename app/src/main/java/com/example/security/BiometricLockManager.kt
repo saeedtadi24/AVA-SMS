@@ -76,6 +76,10 @@ object BiometricLockManager {
         onSuccess: () -> Unit,
         onError: (message: String?, isCancelled: Boolean) -> Unit = { _, _ -> }
     ) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            onError(null, true)
+            return
+        }
         if (checkCapability(activity) != BiometricCapability.AVAILABLE) {
             onError(null, false)
             return

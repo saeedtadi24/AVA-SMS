@@ -200,7 +200,7 @@ class ModelDownloadForegroundService : Service() {
 
     private fun buildProgressNotification(tasks: List<ActiveDownloadTask>): Notification {
         val isFa = isSystemPersian()
-        val primary = tasks.first()
+        val primary = tasks.firstOrNull() ?: return buildIdleNotification()
 
         val title = if (tasks.size == 1) {
             if (primary.isExtracting) {

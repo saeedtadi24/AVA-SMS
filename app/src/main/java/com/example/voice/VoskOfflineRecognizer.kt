@@ -112,7 +112,8 @@ class VoskOfflineRecognizer(
 
                 while (keepRecording.get() && !isCancelled.get() && isActive) {
                     val samplesRead = audioRecord.read(shortBuffer, 0, shortBuffer.size)
-                    if (samplesRead <= 0) continue
+                    if (samplesRead < 0) break
+                    if (samplesRead == 0) continue
 
                     // Calculate normalized RMS amplitude (0f..1f) for waveform bars
                     var sumSquares = 0.0
@@ -209,6 +210,7 @@ class VoskOfflineRecognizer(
 
     fun release() {
         cancel()
+        mainHandler.removeCallbacksAndMessages(null)
         scope.cancel()
         // Intentionally keep the process-wide cached Model warm so opening the next
         // conversation starts voice dictation instantaneously without reloading from disk.

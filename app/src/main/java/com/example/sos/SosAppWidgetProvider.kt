@@ -301,7 +301,8 @@ class SosAppWidgetProvider : AppWidgetProvider() {
                 } else if (targetContacts.isEmpty()) {
                     append(if (isPersian) "برای تنظیم شماره، آیکون تنظیم را بزنید" else "Tap gear icon to add contacts")
                 } else if (targetContacts.size == 1) {
-                    append(if (isPersian) "گیرنده: ${targetContacts.first().name}" else "To: ${targetContacts.first().name}")
+                    val contactName = targetContacts.firstOrNull()?.name.orEmpty()
+                    append(if (isPersian) "گیرنده: $contactName" else "To: $contactName")
                 } else {
                     val count = PhoneNumberUtilsExt.localizeDigits(targetContacts.size.toString(), isPersian)
                     append(if (isPersian) "$count گیرنده تنظیم شده" else "$count contacts ready")

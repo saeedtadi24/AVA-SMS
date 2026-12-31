@@ -140,16 +140,19 @@ object SmartEntityExtractor {
 
         // 1. Geo URIs (e.g. geo:35.6892,51.3890?q=...)
         for (match in GEO_REGEX.findAll(normalizedBody)) {
-            val (cleanGeo, endExclusive) = trimUrlRange(body.substring(match.range.first, match.range.last + 1), match.range.first)
+            val safeStart = match.range.first.coerceIn(0, body.length)
+            val safeEnd = (match.range.last + 1).coerceIn(safeStart, body.length)
+            if (safeEnd <= safeStart) continue
+            val (cleanGeo, endExclusive) = trimUrlRange(body.substring(safeStart, safeEnd), safeStart)
             if (isSafeGeoUri(cleanGeo)) {
-                val range = match.range.first until endExclusive
+                val range = safeStart until endExclusive.coerceAtMost(body.length)
                 if (!range.isEmpty() && !isOverlapping(range)) {
                     consumedRanges.add(range)
                     spans.add(
                         SmartTextSpan(
                             type = SmartEntityType.GEO_URI,
                             start = range.first,
-                            end = endExclusive,
+                            end = range.last + 1,
                             cleanValue = cleanGeo.replace(" ", ""),
                             displayLabel = cleanGeo
                         )
@@ -354,8 +357,8 @@ object SmartEntityExtractor {
     }
 
     private fun isPlausibleCardPrefix(digits: String): Boolean {
-        if (digits.toSet().size <= 2) return false
-        val first = digits.first()
+        if (digits.isEmpty() || digits.toSet().size <= 2) return false
+        val first = digits.firstOrNull() ?: return false
         return first == '6' || first == '5' || first == '4' || first == '2'
     }
 }

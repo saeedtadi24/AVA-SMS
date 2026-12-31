@@ -73,6 +73,8 @@ class OfflineVoiceInputController(
     private var activeSessionUsesTinyAsr: Boolean = false
     private var lastCapturedPartial: String = ""
     private var isCancelledByUser: Boolean = false
+    @Volatile
+    private var isDestroyed: Boolean = false
 
     private var userManuallyOverrodeLocale: Boolean = false
     private var appLocaleFallback: VoiceLocale = initialLocale
@@ -202,6 +204,7 @@ class OfflineVoiceInputController(
         onError = { rawError ->
             clearFinalizeTimeout()
             val wasCancelled = isCancelledByUser
+            val failedLocale = _state.value.voiceLocale
             lastCapturedPartial = ""
             activeSessionUsesTinyAsr = false
             _state.update {
@@ -213,7 +216,22 @@ class OfflineVoiceInputController(
                     rmsDb = 0f
                 )
             }
-            if (!wasCancelled) {
+            if (!wasCancelled && !isDestroyed) {
+                val isIncompatible = rawError.startsWith(TinyAsrOfflineRecognizer.ERROR_MODEL_INCOMPATIBLE, ignoreCase = true)
+                if (isIncompatible) {
+                    // Gracefully fall back to an installed Vosk offline model so dictation works without crashing
+                    val voskFallback = modelManager.findBestInstalledModelForLocale(
+                        failedLocale,
+                        if (failedLocale == VoiceLocale.PERSIAN) currentPreferences.activePersianModelId else currentPreferences.activeEnglishModelId,
+                        ModelEngineFormat.VOSK_ZIP
+                    )
+                    if (voskFallback != null && modelManager.resolveInstalledModelDir(voskFallback.id) != null) {
+                        startVoskListening(failedLocale)
+                        return@TinyAsrOfflineRecognizer
+                    }
+                    onError(VoiceErrorType.MODEL_LOAD_FAILED)
+                    return@TinyAsrOfflineRecognizer
+                }
                 val mappedError = when {
                     rawError.startsWith("OOM", ignoreCase = true) ||
                         rawError.contains("OutOfMemory", ignoreCase = true) ->
@@ -296,6 +314,7 @@ class OfflineVoiceInputController(
      * Preloads the active Vosk offline model in the background so holding the microphone starts fast.
      */
     fun preloadActiveModel(localeOverride: VoiceLocale? = null) {
+        if (isDestroyed) return
         val targetLocale = localeOverride ?: _state.value.voiceLocale
         val preferredId = if (targetLocale == VoiceLocale.PERSIAN) {
             currentPreferences.activePersianModelId
@@ -326,6 +345,7 @@ class OfflineVoiceInputController(
     }
 
     fun startListening(localeOverride: VoiceLocale? = null) {
+        if (isDestroyed) return
         val targetLocale = localeOverride ?: _state.value.voiceLocale
         clearFinalizeTimeout()
         isCancelledByUser = false
@@ -548,7 +568,9 @@ class OfflineVoiceInputController(
     }
 
     fun destroy() {
+        isDestroyed = true
         clearFinalizeTimeout()
+        mainHandler.removeCallbacksAndMessages(null)
         isCancelledByUser = true
         lastCapturedPartial = ""
         voskRecognizer.release()

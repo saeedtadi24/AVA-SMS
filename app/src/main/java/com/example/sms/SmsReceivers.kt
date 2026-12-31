@@ -45,7 +45,7 @@ import kotlinx.coroutines.launch
 class SmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
-        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+        val messages = runCatching { Telephony.Sms.Intents.getMessagesFromIntent(intent) }.getOrNull()
         if (messages.isNullOrEmpty()) return
 
         val pendingResult = goAsync()
@@ -216,8 +216,10 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     )
                 }
                 UnreadBadgeManager.syncFromSystem(context)
+            } catch (t: Throwable) {
+                android.util.Log.e("SmsDeliverReceiver", "Failed to process incoming SMS", t)
             } finally {
-                pendingResult.finish()
+                runCatching { pendingResult.finish() }
             }
         }
     }
@@ -234,7 +236,7 @@ class SmsReceivedReceiver : BroadcastReceiver() {
         // When AVA SMS is already the Default SMS app, SmsDeliverReceiver handles everything.
         if (DefaultSmsHelper.isDefaultSmsApp(context)) return
 
-        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+        val messages = runCatching { Telephony.Sms.Intents.getMessagesFromIntent(intent) }.getOrNull()
         if (messages.isNullOrEmpty()) return
 
         val pendingResult = goAsync()
@@ -291,8 +293,10 @@ class SmsReceivedReceiver : BroadcastReceiver() {
                 delay(550L)
                 UnreadBadgeManager.syncFromSystem(context)
                 IncomingSmsEventBus.notifyStoreChanged()
+            } catch (t: Throwable) {
+                android.util.Log.e("SmsReceivedReceiver", "Failed to observe incoming SMS", t)
             } finally {
-                pendingResult.finish()
+                runCatching { pendingResult.finish() }
             }
         }
     }
@@ -504,8 +508,10 @@ class SmsStatusReceiver : BroadcastReceiver() {
                         }
                     }
                 }
+            } catch (t: Throwable) {
+                android.util.Log.e("SmsStatusReceiver", "Failed to handle SMS status broadcast", t)
             } finally {
-                pendingResult.finish()
+                runCatching { pendingResult.finish() }
             }
         }
     }
@@ -537,10 +543,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 if (otp.isNotBlank()) {
                     val clipboard =
                         context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    clipboard?.setPrimaryClip(ClipData.newPlainText("OTP", otp))
+                    runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("OTP", otp)) }
                 }
                 if (notificationId != -1) {
-                    NotificationManagerCompat.from(context).cancel(notificationId)
+                    runCatching { NotificationManagerCompat.from(context).cancel(notificationId) }
                 }
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
@@ -558,8 +564,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             val msg = if (isPersian) "کد $localizedOtp کپی شد" else "Copied: $otp"
                             showMainToast(context, msg)
                         }
+                    } catch (t: Throwable) {
+                        android.util.Log.e("NotifActionReceiver", "Copy OTP failed", t)
                     } finally {
-                        pendingResult.finish()
+                        runCatching { pendingResult.finish() }
                     }
                 }
             }
@@ -576,8 +584,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
                         UnreadBadgeManager.syncFromSystem(context)
                         IncomingSmsEventBus.notifyStoreChanged()
+                    } catch (t: Throwable) {
+                        android.util.Log.e("NotifActionReceiver", "Mark read failed", t)
                     } finally {
-                        pendingResult.finish()
+                        runCatching { pendingResult.finish() }
                     }
                 }
             }
@@ -612,8 +622,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 context,
                                 if (isPersian) "پاسخ ارسال شد" else "Reply sent"
                             )
+                        } catch (t: Throwable) {
+                            android.util.Log.e("NotifActionReceiver", "Direct reply failed", t)
                         } finally {
-                            pendingResult.finish()
+                            runCatching { pendingResult.finish() }
                         }
                     }
                 }
@@ -655,8 +667,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             if (isPersian) "۱۵ دقیقه دیگر دوباره یادآوری می‌شود"
                             else "Reminder snoozed for 15 minutes"
                         )
+                    } catch (t: Throwable) {
+                        android.util.Log.e("NotifActionReceiver", "Snooze failed", t)
                     } finally {
-                        pendingResult.finish()
+                        runCatching { pendingResult.finish() }
                     }
                 }
             }
@@ -709,8 +723,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             )
                             UnreadBadgeManager.syncFromSystem(context)
                         }
+                    } catch (t: Throwable) {
+                        android.util.Log.e("NotifActionReceiver", "Reminder fire failed", t)
                     } finally {
-                        pendingResult.finish()
+                        runCatching { pendingResult.finish() }
                     }
                 }
             }
@@ -774,8 +790,10 @@ class ScheduledSmsReceiver : BroadcastReceiver() {
                         isPersian = isPersian
                     )
                 }
+            } catch (t: Throwable) {
+                android.util.Log.e("ScheduledSmsReceiver", "Scheduled SMS failed", t)
             } finally {
-                pendingResult.finish()
+                runCatching { pendingResult.finish() }
             }
         }
     }
@@ -796,8 +814,10 @@ class BootRescheduleReceiver : BroadcastReceiver() {
                     ScheduledSmsScheduler.schedule(context, item.id, item.scheduledAtMillis)
                 }
                 UnreadBadgeManager.syncFromSystem(context)
+            } catch (t: Throwable) {
+                android.util.Log.e("BootRescheduleReceiver", "Boot reschedule failed", t)
             } finally {
-                pendingResult.finish()
+                runCatching { pendingResult.finish() }
             }
         }
     }
