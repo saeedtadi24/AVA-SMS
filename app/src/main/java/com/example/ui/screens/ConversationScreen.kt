@@ -584,12 +584,17 @@ fun ConversationScreen(
         voiceController.updatePreferences(preferences, appLocale)
     }
 
+    val activeVoiceModelId = if (voiceState.voiceLocale == VoiceLocale.PERSIAN) {
+        preferences.activePersianModelId
+    } else {
+        preferences.activeEnglishModelId
+    }
+    val activeVoiceModelInstalled = voiceModelStates[activeVoiceModelId] is ModelInstallState.Installed
     LaunchedEffect(
         preferences.voiceEngineType,
-        preferences.activePersianModelId,
-        preferences.activeEnglishModelId,
+        activeVoiceModelId,
         voiceState.voiceLocale,
-        voiceModelStates
+        activeVoiceModelInstalled
     ) {
         voiceController.preloadActiveModel(voiceState.voiceLocale)
     }

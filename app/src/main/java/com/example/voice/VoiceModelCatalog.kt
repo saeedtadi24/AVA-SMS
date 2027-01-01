@@ -110,7 +110,7 @@ object VoiceModelCatalog {
             nameEn = "Telegram TinyASR Persian (Zipformer2)",
             descriptionFa = "موتور عصبی فارسی مبتنی بر معماری متن‌باز تلگرام (Shenava-Rizeh v1.6 INT8 / sherpa-onnx)؛ پس از آماده‌سازی به‌صورت ۱۰۰٪ آفلاین با جابجایی خودکار به Vosk اجرا می‌شود.",
             descriptionEn = "Persian neural Zipformer2 INT8 engine built on Telegram's TinyASR architecture for sherpa-onnx; runs 100% offline with automatic Vosk failover.",
-            sizeMb = 67,
+            sizeMb = 74,
             speedLabelFa = "خیلی سریع",
             speedLabelEn = "Very fast",
             accuracyLabelFa = "دقت بسیار بالا",
@@ -120,20 +120,20 @@ object VoiceModelCatalog {
             format = ModelEngineFormat.TINY_ASR_ONNX,
             extraFiles = mapOf(
                 "encoder.int8.onnx" to "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/resolve/main/encoder.int8.onnx",
-                "decoder.int8.onnx" to "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/resolve/main/decoder.int8.onnx",
-                "joiner.int8.onnx" to "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/resolve/main/joiner.int8.onnx",
+                "decoder.onnx" to "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/resolve/main/decoder.onnx",
+                "joiner.onnx" to "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/resolve/main/joiner.onnx",
                 "tokens.txt" to "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/resolve/main/tokens.txt"
             ),
             extraFileSizes = mapOf(
                 "encoder.int8.onnx" to 67_748_726L,
-                "decoder.int8.onnx" to 1_349_262L,
-                "joiner.int8.onnx" to 1_074_556L,
+                "decoder.onnx" to 5_328_695L,
+                "joiner.onnx" to 4_268_575L,
                 "tokens.txt" to 24_255L
             ),
             isLocalImportOnly = false,
             hfApiTreeUrl = "https://huggingface.co/api/models/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/tree/main",
             hfResolveBaseUrl = "https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.6-sherpa-onnx/resolve/main/",
-            modelType = "zipformer2",
+            modelType = "transducer",
             bundledAssetPath = "voice_models/shenava-rizeh-v1.6-fa-int8.zip",
             bundledVersion = "shenava-rizeh-v1.6-int8"
         ),

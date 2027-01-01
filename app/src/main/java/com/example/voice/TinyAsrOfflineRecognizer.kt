@@ -1,6 +1,8 @@
 package com.example.voice
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -19,11 +21,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.BufferedInputStream
 import java.io.EOFException
 import java.io.File
-import java.io.FileInputStream
-import java.io.InputStream
+import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.sqrt
@@ -32,11 +33,16 @@ import kotlin.math.sqrt
  * Offline speech-to-text engine running Telegram's open-source TinyASR transducer ONNX models
  * directly on device using the bundled sherpa-onnx runtime (16kHz mono PCM-16 capture).
  *
- * Includes a pure-Kotlin ONNX protobuf metadata pre-flight validator so incompatible exports
- * missing mandatory sherpa-onnx metadata NEVER invoke native OfflineRecognizer (which would
- * terminate the process with SIGABRT / exit(-1)).
+ * Includes:
+ * - Instant O(1) FileChannel-based ONNX metadata pre-flight validation (cached by file stats).
+ * - Proper `"transducer"` / `"nemo_transducer"` model_type dispatch to avoid double-loading the
+ *   67 MB encoder and spawning a second Ort::Env in sherpa-onnx v1.12.28.
+ * - Full native lifecycle locking between decode() and release()/evictModel() to prevent UAF.
+ * - Persistent synchronous crash-guard circuit breaker so an uncatchable native SIGABRT/SIGSEGV
+ *   on an incompatible device automatically quarantines the model and fails over to Vosk.
  */
 class TinyAsrOfflineRecognizer(
+    context: Context? = null,
     private val onLoading: () -> Unit,
     private val onReady: () -> Unit,
     private val onRmsChanged: (Float) -> Unit,
@@ -44,6 +50,7 @@ class TinyAsrOfflineRecognizer(
     private val onFinalResult: (String) -> Unit,
     private val onError: (String) -> Unit
 ) {
+    private val appContext: Context? = context?.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -68,8 +75,24 @@ class TinyAsrOfflineRecognizer(
         return synchronized(cacheLock) { cachedModelId == modelId && cachedRecognizer != null }
     }
 
+    fun isModelQuarantined(modelId: String, modelDir: File): Boolean {
+        val ctx = appContext ?: return false
+        reconcilePendingCrashGuard(ctx)
+        val fp = computeModelFingerprint(modelId, modelDir) ?: return false
+        return getQuarantinedFingerprints(ctx).contains(fp)
+    }
+
     fun preload(modelId: String, modelDir: File) {
         if (isReleased.get() || isModelLoaded(modelId)) return
+        val ctx = appContext
+        if (ctx != null) {
+            reconcilePendingCrashGuard(ctx)
+            val fp = computeModelFingerprint(modelId, modelDir)
+            if (fp != null && getQuarantinedFingerprints(ctx).contains(fp)) {
+                Log.w(TAG, "Skipping preload for quarantined TinyASR model=$modelId")
+                return
+            }
+        }
         scope.launch {
             runCatching {
                 val compat = checkSherpaCompatibility(modelId, modelDir)
@@ -92,6 +115,21 @@ class TinyAsrOfflineRecognizer(
         isCancelled.set(false)
         isRecording.set(true)
         lastCapturedPcm = null
+
+        val ctx = appContext
+        if (ctx != null) {
+            reconcilePendingCrashGuard(ctx)
+            val fp = computeModelFingerprint(modelId, modelDir)
+            if (fp != null && getQuarantinedFingerprints(ctx).contains(fp)) {
+                isRecording.set(false)
+                if (isSessionActive(sessionId)) {
+                    postMain(sessionId) {
+                        onError("$ERROR_MODEL_QUARANTINED: Previous native crash detected for $modelId")
+                    }
+                }
+                return
+            }
+        }
 
         val alreadyWarm = isModelLoaded(modelId)
         if (!alreadyWarm) {
@@ -127,7 +165,9 @@ class TinyAsrOfflineRecognizer(
                 isRecording.set(false)
                 if (isSessionActive(sessionId)) {
                     val msg = t.message.orEmpty()
-                    val code = if (msg.startsWith(ERROR_MODEL_INCOMPATIBLE)) {
+                    val code = if (msg.startsWith(ERROR_MODEL_INCOMPATIBLE) ||
+                        msg.startsWith(ERROR_MODEL_QUARANTINED)
+                    ) {
                         msg
                     } else {
                         "MODEL_LOAD_FAILED: ${t.localizedMessage ?: t.javaClass.simpleName}"
@@ -265,33 +305,56 @@ class TinyAsrOfflineRecognizer(
                 return@launch
             }
 
-            val floatArray = if (pcmLength == pcmBuffer.size) {
+            // Pad very short utterances to at least 0.5s so Zipformer2 subsampling always gets enough frames
+            val targetLen = maxOf(pcmLength, MIN_DECODE_SAMPLES)
+            val floatArray = if (targetLen == pcmBuffer.size) {
                 pcmBuffer
             } else {
-                pcmBuffer.copyOf(pcmLength)
+                pcmBuffer.copyOf(targetLen)
             }
             // Keep PCM-16 snapshot for zero-repeat failover to Vosk if Sherpa-ONNX fails at decode time
-            lastCapturedPcm = ShortArray(floatArray.size) { idx ->
+            lastCapturedPcm = ShortArray(pcmLength) { idx ->
                 (floatArray[idx] * 32767f).toInt().coerceIn(-32768, 32767).toShort()
             }
 
+            val fp = computeModelFingerprint(modelId, modelDir)
             try {
-                val stream = recognizer.createStream()
-                try {
-                    stream.acceptWaveform(floatArray, sampleRate)
-                    recognizer.decode(stream)
-                    val text = recognizer.getResult(stream).text.trim()
-                    lastCapturedPcm = null
-                    if (isSessionActive(sessionId)) {
-                        postMain(sessionId) {
-                            if (text.isNotEmpty()) {
-                                onPartialResult(text)
-                            }
-                            onFinalResult(text)
+                // Guard native createStream/decode/getResult with cacheLock so evictModel() can NEVER
+                // call OfflineRecognizer.release() concurrently (prevents C++ use-after-free SIGSEGV).
+                val text = synchronized(cacheLock) {
+                    if (cachedModelId != modelId || cachedRecognizer !== recognizer) {
+                        throw IllegalStateException("Recognizer was evicted before decode")
+                    }
+                    if (!hasValidNativePtr(recognizer)) {
+                        throw IllegalStateException("Recognizer native pointer is invalid")
+                    }
+                    if (ctx != null && fp != null) {
+                        markAttemptInProgress(ctx, fp, phase = "decode")
+                    }
+                    try {
+                        val stream = recognizer.createStream()
+                        try {
+                            stream.acceptWaveform(floatArray, sampleRate)
+                            recognizer.decode(stream)
+                            val result = recognizer.getResult(stream)
+                            result?.text?.trim().orEmpty()
+                        } finally {
+                            runCatching { stream.release() }
+                        }
+                    } finally {
+                        if (ctx != null) {
+                            clearAttemptInProgress(ctx)
                         }
                     }
-                } finally {
-                    runCatching { stream.release() }
+                }
+                lastCapturedPcm = null
+                if (isSessionActive(sessionId)) {
+                    postMain(sessionId) {
+                        if (text.isNotEmpty()) {
+                            onPartialResult(text)
+                        }
+                        onFinalResult(text)
+                    }
                 }
             } catch (oom: OutOfMemoryError) {
                 evictModel(modelId)
@@ -339,11 +402,34 @@ class TinyAsrOfflineRecognizer(
         }
     }
 
+    private fun resolveNumThreads(): Int {
+        val ctx = appContext
+        if (ctx != null) {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (am != null) {
+                val info = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(info)
+                val totalRamGb = info.totalMem / (1024.0 * 1024.0 * 1024.0)
+                if (totalRamGb < 4.5) return 1
+            }
+        }
+        return Runtime.getRuntime().availableProcessors().coerceIn(1, 2)
+    }
+
     private fun getOrCreateRecognizer(modelId: String, modelDir: File): OfflineRecognizer {
         synchronized(cacheLock) {
             if (cachedModelId == modelId && cachedRecognizer != null) {
                 return cachedRecognizer!!
             }
+            val ctx = appContext
+            val fp = computeModelFingerprint(modelId, modelDir)
+            if (ctx != null) {
+                reconcilePendingCrashGuard(ctx)
+                if (fp != null && getQuarantinedFingerprints(ctx).contains(fp)) {
+                    throw IllegalStateException("$ERROR_MODEL_QUARANTINED: Previous native crash detected for $modelId")
+                }
+            }
+
             val compat = checkSherpaCompatibility(modelId, modelDir)
             if (!compat.compatible) {
                 throw IllegalStateException("$ERROR_MODEL_INCOMPATIBLE: ${compat.reason}")
@@ -361,14 +447,16 @@ class TinyAsrOfflineRecognizer(
                 decoder = files.decoder.absolutePath,
                 joiner = files.joiner.absolutePath
             )
-            val resolvedType = compat.resolvedModelType
+            // Always pass "transducer" or "nemo_transducer" — passing "zipformer2" triggers a bug
+            // path in sherpa-onnx v1.12.28 that creates a duplicate Ort::Env and loads the 67 MB
+            // encoder ONNX session TWICE simultaneously.
             val modelConfig = OfflineModelConfig(
                 transducer = transducerConfig,
                 tokens = files.tokens.absolutePath,
-                numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 2),
+                numThreads = resolveNumThreads(),
                 debug = false,
                 provider = "cpu",
-                modelType = resolvedType
+                modelType = compat.resolvedModelType
             )
             val featConfig = FeatureConfig(
                 sampleRate = SAMPLE_RATE,
@@ -376,9 +464,26 @@ class TinyAsrOfflineRecognizer(
             )
             val config = OfflineRecognizerConfig(
                 featConfig = featConfig,
-                modelConfig = modelConfig
+                modelConfig = modelConfig,
+                decodingMethod = "greedy_search"
             )
-            val finalRecognizer = OfflineRecognizer(config = config)
+
+            if (ctx != null && fp != null) {
+                markAttemptInProgress(ctx, fp, phase = "load")
+            }
+            val finalRecognizer = try {
+                OfflineRecognizer(config = config)
+            } finally {
+                if (ctx != null) {
+                    clearAttemptInProgress(ctx)
+                }
+            }
+
+            if (!hasValidNativePtr(finalRecognizer)) {
+                runCatching { finalRecognizer.release() }
+                throw IllegalStateException("MODEL_LOAD_FAILED: sherpa-onnx returned null native handle")
+            }
+
             cachedRecognizer = finalRecognizer
             cachedModelId = modelId
             return finalRecognizer
@@ -401,11 +506,23 @@ class TinyAsrOfflineRecognizer(
     companion object {
         private const val TAG = "TinyAsrRecognizer"
         private const val SAMPLE_RATE = 16000
+        private const val MIN_DECODE_SAMPLES = SAMPLE_RATE / 2 // 0.5s minimum safe Zipformer2 input
         private const val CHUNK_SAMPLES = 512 // ~32ms chunks for responsive stop/cancel without cross-thread stop()
         private const val MAX_RECORD_SECONDS = 60
+
         const val ERROR_MODEL_INCOMPATIBLE = "MODEL_INCOMPATIBLE"
+        const val ERROR_MODEL_QUARANTINED = "MODEL_QUARANTINED"
+
+        private const val PREFS_GUARD = "tinyasr_native_guard"
+        private const val KEY_ATTEMPT_IN_PROGRESS = "attempt_in_progress"
+        private const val KEY_ATTEMPT_FINGERPRINT = "attempt_fingerprint"
+        private const val KEY_ATTEMPT_PHASE = "attempt_phase"
+        private const val KEY_QUARANTINED = "quarantined_fingerprints"
+        // Bump whenever native init/model dispatch logic changes so devices retry cleanly once
+        private const val GUARD_SCHEMA_VERSION = "v2_transducer_direct"
 
         private val cacheLock = Any()
+        private val compatCache = ConcurrentHashMap<String, CompatibilityResult>()
 
         @Volatile
         private var cachedModelId: String? = null
@@ -413,22 +530,116 @@ class TinyAsrOfflineRecognizer(
         @Volatile
         private var cachedRecognizer: OfflineRecognizer? = null
 
+        @Volatile
+        private var guardReconciled = false
+
+        private fun hasValidNativePtr(recognizer: OfflineRecognizer): Boolean {
+            return runCatching {
+                val field = recognizer.javaClass.getDeclaredField("ptr")
+                field.isAccessible = true
+                field.getLong(recognizer) != 0L
+            }.getOrDefault(true)
+        }
+
+        private fun computeModelFingerprint(modelId: String, dir: File): String? {
+            val files = resolveTransducerFiles(dir) ?: return null
+            return "$GUARD_SCHEMA_VERSION|$modelId|${files.encoder.name}:${files.encoder.length()}|" +
+                "${files.decoder.name}:${files.decoder.length()}|" +
+                "${files.joiner.name}:${files.joiner.length()}|" +
+                "${files.tokens.length()}"
+        }
+
+        private fun reconcilePendingCrashGuard(context: Context) {
+            if (guardReconciled) return
+            synchronized(cacheLock) {
+                if (guardReconciled) return
+                val prefs = context.getSharedPreferences(PREFS_GUARD, Context.MODE_PRIVATE)
+                val wasInProgress = prefs.getBoolean(KEY_ATTEMPT_IN_PROGRESS, false)
+                val lastFp = prefs.getString(KEY_ATTEMPT_FINGERPRINT, null)
+                val lastPhase = prefs.getString(KEY_ATTEMPT_PHASE, null)
+                if (wasInProgress && !lastFp.isNullOrBlank()) {
+                    Log.w(TAG, "Detected prior native crash during TinyASR $lastPhase; quarantining $lastFp")
+                    val existing = prefs.getStringSet(KEY_QUARANTINED, emptySet())?.toMutableSet()
+                        ?: mutableSetOf()
+                    existing.add(lastFp)
+                    prefs.edit()
+                        .putBoolean(KEY_ATTEMPT_IN_PROGRESS, false)
+                        .remove(KEY_ATTEMPT_FINGERPRINT)
+                        .remove(KEY_ATTEMPT_PHASE)
+                        .putStringSet(KEY_QUARANTINED, existing)
+                        .commit()
+                }
+                guardReconciled = true
+            }
+        }
+
+        @SuppressLint("ApplySharedPref")
+        private fun markAttemptInProgress(context: Context, fingerprint: String, phase: String) {
+            context.getSharedPreferences(PREFS_GUARD, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ATTEMPT_IN_PROGRESS, true)
+                .putString(KEY_ATTEMPT_FINGERPRINT, fingerprint)
+                .putString(KEY_ATTEMPT_PHASE, phase)
+                .commit()
+        }
+
+        @SuppressLint("ApplySharedPref")
+        private fun clearAttemptInProgress(context: Context) {
+            context.getSharedPreferences(PREFS_GUARD, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ATTEMPT_IN_PROGRESS, false)
+                .remove(KEY_ATTEMPT_FINGERPRINT)
+                .remove(KEY_ATTEMPT_PHASE)
+                .commit()
+        }
+
+        private fun getQuarantinedFingerprints(context: Context): Set<String> {
+            return context.getSharedPreferences(PREFS_GUARD, Context.MODE_PRIVATE)
+                .getStringSet(KEY_QUARANTINED, emptySet())
+                .orEmpty()
+        }
+
+        fun clearCrashQuarantine(context: Context, modelId: String) {
+            synchronized(cacheLock) {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_GUARD, Context.MODE_PRIVATE)
+                val existing = prefs.getStringSet(KEY_QUARANTINED, emptySet())?.toMutableSet()
+                    ?: mutableSetOf()
+                val removed = existing.removeAll { it.contains("|$modelId|") }
+                if (removed) {
+                    prefs.edit().putStringSet(KEY_QUARANTINED, existing).apply()
+                }
+                compatCache.keys.removeAll { it.startsWith("$modelId|") }
+            }
+        }
+
         fun resolveTransducerFiles(dir: File): TransducerFiles? {
             if (!dir.isDirectory) return null
             val allFiles = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }.orEmpty()
-            fun pickOnnx(prefix: String): File? {
+            fun pickEncoder(): File? {
                 val matches = allFiles.filter {
                     val n = it.name.lowercase()
-                    n.startsWith(prefix) && n.endsWith(".onnx")
+                    n.startsWith("encoder") && n.endsWith(".onnx")
                 }
                 return matches.firstOrNull {
                     val n = it.name.lowercase()
                     n.contains("int8") || n.contains(".i8.")
                 } ?: matches.firstOrNull()
             }
-            val encoder = pickOnnx("encoder") ?: return null
-            val decoder = pickOnnx("decoder") ?: return null
-            val joiner = pickOnnx("joiner") ?: return null
+            fun pickSmallOnnx(prefix: String): File? {
+                val matches = allFiles.filter {
+                    val n = it.name.lowercase()
+                    n.startsWith(prefix) && n.endsWith(".onnx")
+                }
+                // Prefer FP32 decoder/joiner when available: avoids quantized Gather on -1 padding
+                // and ORT 1.17.1 DynamicQuantizeLinear quirks while keeping minimal memory footprint.
+                return matches.firstOrNull {
+                    val n = it.name.lowercase()
+                    !n.contains("int8") && !n.contains(".i8.") && !n.contains("int4")
+                } ?: matches.firstOrNull()
+            }
+            val encoder = pickEncoder() ?: return null
+            val decoder = pickSmallOnnx("decoder") ?: return null
+            val joiner = pickSmallOnnx("joiner") ?: return null
             val tokens = allFiles.firstOrNull { it.name.equals("tokens.txt", ignoreCase = true) }
                 ?: allFiles.firstOrNull {
                     val n = it.name.lowercase()
@@ -444,6 +655,7 @@ class TinyAsrOfflineRecognizer(
          * Validates that an ONNX transducer bundle carries the metadata properties required by
          * sherpa-onnx C++ BEFORE creating a native OfflineRecognizer, preventing uncatchable
          * SIGABRT / exit(-1) crashes on unofficial raw ONNX exports.
+         * Results are cached by file path, size, and mtime so UI-thread checks are instant.
          */
         fun checkSherpaCompatibility(modelId: String, dir: File): CompatibilityResult {
             val files = resolveTransducerFiles(dir)
@@ -457,6 +669,18 @@ class TinyAsrOfflineRecognizer(
                 return CompatibilityResult(false, reason = "One or more model files are empty or truncated")
             }
 
+            val cacheKey = "$modelId|${dir.absolutePath}|${files.encoder.name}:${files.encoder.length()}:${files.encoder.lastModified()}|" +
+                "${files.decoder.name}:${files.decoder.length()}:${files.decoder.lastModified()}|" +
+                "${files.joiner.name}:${files.joiner.length()}:${files.joiner.lastModified()}|" +
+                "${files.tokens.length()}:${files.tokens.lastModified()}"
+            compatCache[cacheKey]?.let { return it }
+
+            val result = computeCompatibility(modelId, files)
+            compatCache[cacheKey] = result
+            return result
+        }
+
+        private fun computeCompatibility(modelId: String, files: TransducerFiles): CompatibilityResult {
             val encoderMeta = OnnxMetadataInspector.readMetadataProps(files.encoder)
             val decoderMeta = OnnxMetadataInspector.readMetadataProps(files.decoder)
 
@@ -464,7 +688,7 @@ class TinyAsrOfflineRecognizer(
                 return CompatibilityResult(false, reason = "Failed to parse ONNX header metadata")
             }
 
-            val preferredType = VoiceModelCatalog.findById(modelId)?.modelType.orEmpty().trim()
+            val preferredType = VoiceModelCatalog.findById(modelId)?.modelType.orEmpty().trim().lowercase()
             val declaredModelType = encoderMeta["model_type"].orEmpty().trim().lowercase()
 
             // Reject non-transducer model types immediately
@@ -496,7 +720,7 @@ class TinyAsrOfflineRecognizer(
             }
 
             // Standard sherpa-onnx transducer (zipformer/conformer/lstm/transducer) requires
-            // context_size and vocab_size in decoder metadata (or valid model_type + metadata)
+            // context_size and vocab_size in decoder metadata.
             val hasContextSize = decoderMeta["context_size"]?.toIntOrNull()?.let { it > 0 } == true
             val hasVocabSize = (decoderMeta["vocab_size"]?.toIntOrNull()?.let { it > 0 } == true) ||
                 (encoderMeta["vocab_size"]?.toIntOrNull()?.let { it > 0 } == true)
@@ -508,11 +732,10 @@ class TinyAsrOfflineRecognizer(
                 )
             }
 
-            val resolvedType = declaredModelType.takeIf {
-                it in setOf("transducer", "zipformer", "zipformer2", "conformer", "lstm")
-            } ?: preferredType
-
-            return CompatibilityResult(compatible = true, resolvedModelType = resolvedType)
+            // IMPORTANT: Always return "transducer" (NEVER "zipformer2"/"zipformer"/"conformer")!
+            // sherpa-onnx v1.12.28 offline-recognizer-impl.cc only accepts "transducer" or
+            // "nemo_transducer" and falls back to loading the 67 MB encoder TWICE if given "zipformer2".
+            return CompatibilityResult(compatible = true, resolvedModelType = "transducer")
         }
 
         fun evictModel(modelId: String) {
@@ -529,7 +752,8 @@ class TinyAsrOfflineRecognizer(
 
 /**
  * Zero-dependency streaming protobuf parser that extracts `ModelProto.metadata_props` (field 14)
- * from an `.onnx` file without loading the model weights (`graph`, field 7) into memory.
+ * from an `.onnx` file using O(1) FileChannel seeking to jump past the huge `graph` field (7)
+ * without reading model weights from disk or allocating memory.
  */
 private object OnnxMetadataInspector {
     private const val WIRE_VARINT = 0
@@ -543,28 +767,31 @@ private object OnnxMetadataInspector {
     fun readMetadataProps(file: File): Map<String, String>? {
         return runCatching {
             val props = LinkedHashMap<String, String>()
-            BufferedInputStream(FileInputStream(file), 8192).use { input ->
-                while (props.size < MAX_METADATA_ENTRIES) {
-                    val tag = readVarintOrNull(input) ?: break
+            RandomAccessFile(file, "r").use { raf ->
+                val channel = raf.channel
+                val fileSize = channel.size()
+                while (props.size < MAX_METADATA_ENTRIES && channel.position() < fileSize) {
+                    val tag = readVarintFromRaf(raf) ?: break
                     val fieldNumber = (tag ushr 3).toInt()
                     val wireType = (tag and 0x07L).toInt()
                     if (fieldNumber <= 0) break
 
                     when (wireType) {
-                        WIRE_VARINT -> readVarintOrNull(input) ?: break
-                        WIRE_64BIT -> skipFully(input, 8L)
-                        WIRE_32BIT -> skipFully(input, 4L)
+                        WIRE_VARINT -> readVarintFromRaf(raf) ?: break
+                        WIRE_64BIT -> seekRelative(raf, 8L, fileSize)
+                        WIRE_32BIT -> seekRelative(raf, 4L, fileSize)
                         WIRE_LENGTH_DELIMITED -> {
-                            val length = readVarintOrNull(input) ?: break
+                            val length = readVarintFromRaf(raf) ?: break
                             if (length < 0L) return null
                             if (fieldNumber == FIELD_METADATA_PROPS && length <= MAX_ENTRY_BYTES) {
-                                val bytes = readExactBytes(input, length.toInt()) ?: break
+                                val bytes = ByteArray(length.toInt())
+                                raf.readFully(bytes)
                                 parseStringStringEntry(bytes)?.let { (k, v) ->
                                     props[k] = v
                                 }
                             } else {
-                                // Skip huge fields like `graph` (field 7) without allocating memory
-                                skipFully(input, length)
+                                // O(1) instant seek past huge fields like `graph` (field 7)
+                                seekRelative(raf, length, fileSize)
                             }
                         }
                         else -> break
@@ -573,6 +800,24 @@ private object OnnxMetadataInspector {
             }
             props
         }.getOrNull()
+    }
+
+    private fun seekRelative(raf: RandomAccessFile, delta: Long, fileSize: Long) {
+        val next = (raf.filePointer + delta).coerceAtMost(fileSize)
+        raf.seek(next)
+    }
+
+    private fun readVarintFromRaf(raf: RandomAccessFile): Long? {
+        var result = 0L
+        var shift = 0
+        while (shift < 64) {
+            val b = raf.read()
+            if (b == -1) return if (shift == 0) null else throw EOFException()
+            result = result or ((b.toLong() and 0x7FL) shl shift)
+            if ((b and 0x80) == 0) return result
+            shift += 7
+        }
+        return null
     }
 
     private fun parseStringStringEntry(bytes: ByteArray): Pair<String, String>? {
@@ -606,19 +851,6 @@ private object OnnxMetadataInspector {
         return key?.takeIf { it.isNotBlank() }?.let { it to value }
     }
 
-    private fun readVarintOrNull(input: InputStream): Long? {
-        var result = 0L
-        var shift = 0
-        while (shift < 64) {
-            val b = input.read()
-            if (b == -1) return if (shift == 0) null else throw EOFException()
-            result = result or ((b.toLong() and 0x7FL) shl shift)
-            if ((b and 0x80) == 0) return result
-            shift += 7
-        }
-        return null
-    }
-
     private fun readVarintFromArray(bytes: ByteArray, start: Int): Pair<Long, Int>? {
         var result = 0L
         var shift = 0
@@ -630,32 +862,5 @@ private object OnnxMetadataInspector {
             shift += 7
         }
         return null
-    }
-
-    private fun readExactBytes(input: InputStream, count: Int): ByteArray? {
-        val out = ByteArray(count)
-        var offset = 0
-        while (offset < count) {
-            val read = input.read(out, offset, count - offset)
-            if (read <= 0) return null
-            offset += read
-        }
-        return out
-    }
-
-    private fun skipFully(input: InputStream, totalBytes: Long) {
-        var remaining = totalBytes
-        val scratch = ByteArray(1024)
-        while (remaining > 0L) {
-            val skipped = input.skip(remaining)
-            if (skipped > 0L) {
-                remaining -= skipped
-            } else {
-                val toRead = minOf(remaining, scratch.size.toLong()).toInt()
-                val read = input.read(scratch, 0, toRead)
-                if (read <= 0) return
-                remaining -= read.toLong()
-            }
-        }
     }
 }

@@ -160,6 +160,7 @@ class OfflineVoiceInputController(
     )
 
     private val tinyAsrRecognizer: TinyAsrOfflineRecognizer = TinyAsrOfflineRecognizer(
+        context = context.applicationContext,
         onLoading = {
             if (!isCancelledByUser) {
                 _state.update { it.copy(isLoadingModel = true, isListening = false, isFinalizing = false) }
@@ -223,6 +224,7 @@ class OfflineVoiceInputController(
                 val capturedPcm = tinyAsrRecognizer.consumeLastCapturedPcm()
                 val shouldFallbackToVosk =
                     rawError.startsWith(TinyAsrOfflineRecognizer.ERROR_MODEL_INCOMPATIBLE, ignoreCase = true) ||
+                        rawError.startsWith(TinyAsrOfflineRecognizer.ERROR_MODEL_QUARANTINED, ignoreCase = true) ||
                         rawError.startsWith("MODEL_LOAD_FAILED", ignoreCase = true) ||
                         rawError.startsWith("DECODE_FAILED", ignoreCase = true) ||
                         rawError.startsWith("OOM", ignoreCase = true) ||
@@ -273,6 +275,7 @@ class OfflineVoiceInputController(
                         VoiceErrorType.MODEL_OUT_OF_MEMORY
                     rawError.startsWith("MODEL_LOAD_FAILED", ignoreCase = true) ||
                         rawError.startsWith(TinyAsrOfflineRecognizer.ERROR_MODEL_INCOMPATIBLE, ignoreCase = true) ||
+                        rawError.startsWith(TinyAsrOfflineRecognizer.ERROR_MODEL_QUARANTINED, ignoreCase = true) ||
                         rawError.startsWith("DECODE_FAILED", ignoreCase = true) ->
                         VoiceErrorType.MODEL_LOAD_FAILED
                     else -> VoiceErrorType.GENERIC
@@ -375,6 +378,16 @@ class OfflineVoiceInputController(
                     ModelEngineFormat.TINY_ASR_ONNX
                 ) ?: return
                 val modelDir = modelManager.resolveInstalledModelDir(spec.id) ?: return
+                if (targetLocale in tinyAsrFailedThisSession || tinyAsrRecognizer.isModelQuarantined(spec.id, modelDir)) {
+                    val voskSpec = modelManager.findBestInstalledModelForLocale(
+                        targetLocale,
+                        preferredId,
+                        ModelEngineFormat.VOSK_ZIP
+                    ) ?: return
+                    val voskDir = modelManager.resolveInstalledModelDir(voskSpec.id) ?: return
+                    voskRecognizer.preload(voskSpec.id, voskDir)
+                    return
+                }
                 tinyAsrRecognizer.preload(spec.id, modelDir)
             }
             else -> Unit
@@ -409,15 +422,17 @@ class OfflineVoiceInputController(
         )
         val modelDir = spec?.let { modelManager.resolveInstalledModelDir(it.id) }
 
-        // If TinyASR already failed in this session or isn't extracted yet, seamlessly switch to Vosk
-        if (targetLocale in tinyAsrFailedThisSession || spec == null || modelDir == null) {
+        val isQuarantined = spec != null && modelDir != null && tinyAsrRecognizer.isModelQuarantined(spec.id, modelDir)
+        // If TinyASR already failed in this session, is quarantined after a native crash,
+        // or isn't installed yet, seamlessly switch to Vosk
+        if (targetLocale in tinyAsrFailedThisSession || isQuarantined || spec == null || modelDir == null) {
             val voskFallback = modelManager.findBestInstalledModelForLocale(
                 targetLocale,
                 preferredId,
                 ModelEngineFormat.VOSK_ZIP
             )
             if (voskFallback != null && modelManager.resolveInstalledModelDir(voskFallback.id) != null) {
-                if (targetLocale !in tinyAsrFailedThisSession) {
+                if (targetLocale !in tinyAsrFailedThisSession && !isQuarantined) {
                     // Kick off bundled extraction in background so next tap can use TinyASR too
                     VoiceModelCatalog.modelsForFormat(targetLocale, ModelEngineFormat.TINY_ASR_ONNX)
                         .firstOrNull { modelManager.isBundledAssetAvailable(it.id) }
@@ -612,7 +627,7 @@ class OfflineVoiceInputController(
             }
         }
         finalizeTimeoutRunnable = timeout
-        mainHandler.postDelayed(timeout, if (activeSessionUsesTinyAsr) 4500L else 2200L)
+        mainHandler.postDelayed(timeout, if (activeSessionUsesTinyAsr) 12_000L else 2_200L)
     }
 
     fun cancelListening() {

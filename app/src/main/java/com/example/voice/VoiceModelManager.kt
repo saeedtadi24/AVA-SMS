@@ -344,6 +344,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                 File(targetDir, READY_MARKER_FILE).writeText(relativePath)
                 File(targetDir, BUNDLE_VERSION_FILE).writeText(spec.bundledVersion)
 
+                TinyAsrOfflineRecognizer.clearCrashQuarantine(appContext, spec.id)
                 val diskBytes = calculateDirectorySize(targetDir)
                 updateState(spec.id, ModelInstallState.Installed(sizeOnDiskBytes = diskBytes))
                 recomputeTotalStorage()
@@ -744,6 +745,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         cancelDownload(modelId)
         VoskOfflineRecognizer.evictModel(modelId)
         TinyAsrOfflineRecognizer.evictModel(modelId)
+        TinyAsrOfflineRecognizer.clearCrashQuarantine(appContext, modelId)
         scope.launch {
             File(modelsRootDir, modelId).deleteRecursively()
             updateState(modelId, ModelInstallState.NotInstalled)
@@ -810,6 +812,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                 files.tokens.copyTo(File(targetDir, files.tokens.name), overwrite = true)
 
                 File(targetDir, READY_MARKER_FILE).writeText(".")
+                TinyAsrOfflineRecognizer.clearCrashQuarantine(appContext, targetModelId)
                 val diskBytes = calculateDirectorySize(targetDir)
                 updateState(targetModelId, ModelInstallState.Installed(sizeOnDiskBytes = diskBytes))
                 recomputeTotalStorage()
@@ -1086,6 +1089,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                 }
 
                 File(targetDir, READY_MARKER_FILE).writeText(".")
+                TinyAsrOfflineRecognizer.clearCrashQuarantine(appContext, spec.id)
                 if (spec.bundledVersion.isNotBlank()) {
                     File(targetDir, BUNDLE_VERSION_FILE).writeText(spec.bundledVersion)
                 }
