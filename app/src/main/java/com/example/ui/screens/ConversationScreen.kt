@@ -519,7 +519,10 @@ fun ConversationScreen(
                                 com.example.voice.ModelEngineFormat.VOSK_ZIP
                             ).firstOrNull { it.isBundledOffline || it.isRecommended }
                         }
-                        if (primarySpec?.isBundledOffline == true) {
+                        val isPrimaryBundledAvailable = primarySpec != null &&
+                            com.example.voice.VoiceModelManager.getInstance(context)
+                                .isBundledAssetAvailable(primarySpec.id)
+                        if (primarySpec != null && isPrimaryBundledAvailable) {
                             latestOnQuickDownloadVoiceModel(primarySpec)
                             latestOnFeedback(
                                 if (latestStrings.isPersian) {

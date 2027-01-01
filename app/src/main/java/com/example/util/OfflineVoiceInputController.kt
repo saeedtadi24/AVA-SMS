@@ -263,7 +263,7 @@ class OfflineVoiceInputController(
                     }
                     // If bundled Vosk model isn't extracted yet, trigger extraction and ask user to retry
                     VoiceModelCatalog.modelsForFormat(failedLocale, ModelEngineFormat.VOSK_ZIP)
-                        .firstOrNull { it.isBundledOffline }
+                        .firstOrNull { modelManager.isBundledAssetAvailable(it.id) }
                         ?.let { modelManager.extractBundledModel(it) }
                 }
 
@@ -420,19 +420,19 @@ class OfflineVoiceInputController(
                 if (targetLocale !in tinyAsrFailedThisSession) {
                     // Kick off bundled extraction in background so next tap can use TinyASR too
                     VoiceModelCatalog.modelsForFormat(targetLocale, ModelEngineFormat.TINY_ASR_ONNX)
-                        .firstOrNull { it.isBundledOffline }
+                        .firstOrNull { modelManager.isBundledAssetAvailable(it.id) }
                         ?.let { modelManager.extractBundledModel(it) }
                 }
                 onAutoFallback?.invoke(VoiceEngineType.VOSK_OFFLINE)
                 startVoskListening(targetLocale, isAutoFallback = true)
                 return
             }
-            // Kick off bundled asset extraction if available (never downloads from internet)
+            // Kick off bundled asset extraction only if actually embedded in APK
             VoiceModelCatalog.modelsForFormat(targetLocale, ModelEngineFormat.TINY_ASR_ONNX)
-                .firstOrNull { it.isBundledOffline }
+                .firstOrNull { modelManager.isBundledAssetAvailable(it.id) }
                 ?.let { modelManager.extractBundledModel(it) }
             VoiceModelCatalog.modelsForFormat(targetLocale, ModelEngineFormat.VOSK_ZIP)
-                .firstOrNull { it.isBundledOffline }
+                .firstOrNull { modelManager.isBundledAssetAvailable(it.id) }
                 ?.let { modelManager.extractBundledModel(it) }
             onError(VoiceErrorType.OFFLINE_PACK_MISSING)
             return
@@ -478,7 +478,7 @@ class OfflineVoiceInputController(
 
         if (spec == null || modelDir == null) {
             VoiceModelCatalog.modelsForFormat(targetLocale, ModelEngineFormat.VOSK_ZIP)
-                .firstOrNull { it.isBundledOffline }
+                .firstOrNull { modelManager.isBundledAssetAvailable(it.id) }
                 ?.let { modelManager.extractBundledModel(it) }
             onError(VoiceErrorType.OFFLINE_PACK_MISSING)
             return

@@ -543,7 +543,7 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
                 currentState is ModelInstallState.Extracting
             if (!alreadyBusy && emitStatusToast) {
                 _uiEvent.tryEmit(
-                    if (spec.isBundledOffline) {
+                    if (voiceModelManager.isBundledAssetAvailable(spec.id)) {
                         if (isFa) {
                             "در حال آماده‌سازی آفلاین تلگرام TinyASR (بدون دانلود)…"
                         } else {
@@ -551,9 +551,9 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     } else {
                         if (isFa) {
-                            "در حال آماده‌سازی خودکار تلگرام TinyASR برای استفاده آفلاین…"
+                            "در حال دانلود خودکار تلگرام TinyASR برای استفاده آفلاین…"
                         } else {
-                            "Preparing Telegram TinyASR automatically for offline use…"
+                            "Downloading Telegram TinyASR automatically for offline use…"
                         }
                     }
                 )

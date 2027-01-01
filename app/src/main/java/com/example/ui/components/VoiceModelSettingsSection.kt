@@ -81,6 +81,7 @@ import com.example.util.VoiceLocale
 import com.example.voice.ModelDownloadError
 import com.example.voice.ModelInstallState
 import com.example.voice.VoiceModelCatalog
+import com.example.voice.VoiceModelManager
 import com.example.voice.VoiceModelSpec
 
 private enum class ModelFilterTab { ALL, PERSIAN, ENGLISH }
@@ -291,9 +292,9 @@ fun VoiceModelSettingsSection(
                 VoiceEngineOptionCard(
                     title = if (strings.isPersian) "دو موتوره هوشمند: تلگرام TinyASR + Vosk (آفلاین)" else "Dual-Engine Auto: Telegram TinyASR + Vosk (Offline)",
                     subtitle = if (strings.isPersian) {
-                        "برای فارسی داخل برنامه بسته‌بندی شده و بدون هیچ دانلودی کار می‌کند: ابتدا موتور عصبی Zipformer2 (مبتنی بر TinyASR تلگرام) اجرا می‌شود و در صورت خطا خودکار به Vosk جابجا می‌شود."
+                        "ابتدا موتور عصبی Zipformer2 (مبتنی بر TinyASR تلگرام / sherpa-onnx) را به‌صورت کاملاً آفلاین اجرا می‌کند و در صورت خطا خودکار به Vosk جابجا می‌شود."
                     } else {
-                        "Bundled inside the app for Persian with zero download: runs Zipformer2 (Telegram TinyASR architecture) first and automatically fails over to Vosk if needed."
+                        "Runs the Persian Zipformer2 (Telegram TinyASR / sherpa-onnx) neural engine 100% offline first and automatically fails over to Vosk if needed."
                     },
                     selected = preferences.voiceEngineType == VoiceEngineType.TELEGRAM_TINY_ASR,
                     onClick = { onEngineChange(VoiceEngineType.TELEGRAM_TINY_ASR) },
@@ -644,6 +645,10 @@ private fun VoiceModelItemCard(
     onDeleteRequest: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val isBundledAvailable = remember(spec.id, context) {
+        VoiceModelManager.getInstance(context).isBundledAssetAvailable(spec.id)
+    }
     val name = if (strings.isPersian) spec.nameFa else spec.nameEn
     val description = if (strings.isPersian) spec.descriptionFa else spec.descriptionEn
     val speedLabel = if (strings.isPersian) spec.speedLabelFa else spec.speedLabelEn
@@ -710,7 +715,7 @@ private fun VoiceModelItemCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (spec.isBundledOffline) {
+                if (isBundledAvailable) {
                     SpecBadge(
                         text = if (strings.isPersian) "داخل برنامه · بدون دانلود" else "Bundled · No download",
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -746,7 +751,7 @@ private fun VoiceModelItemCard(
             // Dynamic State / Action Footer
             when (installState) {
                 is ModelInstallState.NotInstalled -> {
-                    if (spec.isBundledOffline) {
+                    if (isBundledAvailable) {
                         FilledTonalButton(
                             onClick = onDownload,
                             shape = RoundedCornerShape(12.dp),
@@ -1115,6 +1120,10 @@ private fun TinyAsrInlineStatusStrip(
     isPersian: Boolean,
     onPrepareOrRetry: () -> Unit
 ) {
+    val context = LocalContext.current
+    val isBundledAvailable = remember(spec.id, context) {
+        VoiceModelManager.getInstance(context).isBundledAssetAvailable(spec.id)
+    }
     val langLabel = if (spec.locale == VoiceLocale.PERSIAN) {
         if (isPersian) "فارسی" else "Persian"
     } else {
@@ -1149,7 +1158,7 @@ private fun TinyAsrInlineStatusStrip(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = if (spec.isBundledOffline) {
+                            text = if (isBundledAvailable) {
                                 if (isPersian) {
                                     "مدل $langLabel داخل برنامه آماده است · بدون نیاز به دانلود (پشتیبان خودکار: Vosk)"
                                 } else {
@@ -1157,9 +1166,9 @@ private fun TinyAsrInlineStatusStrip(
                                 }
                             } else {
                                 if (isPersian) {
-                                    "مدل $langLabel آماده استفاده آفلاین است"
+                                    "مدل $langLabel آماده استفاده آفلاین است (پشتیبان خودکار: Vosk)"
                                 } else {
-                                    "$langLabel model is ready for offline use"
+                                    "$langLabel model is ready for offline use (auto-failover: Vosk)"
                                 }
                             },
                             style = MaterialTheme.typography.labelMedium,
@@ -1238,7 +1247,7 @@ private fun TinyAsrInlineStatusStrip(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = if (spec.isBundledOffline) {
+                            text = if (isBundledAvailable) {
                                 if (isPersian) "خطا در آماده‌سازی مدل آفلاین داخل برنامه" else "Bundled model extraction failed"
                             } else if (state.reason == ModelDownloadError.NO_INTERNET) {
                                 if (isPersian) "برای آماده‌سازی اولیه به اینترنت نیاز است" else "Internet needed for one-time setup"
@@ -1269,7 +1278,7 @@ private fun TinyAsrInlineStatusStrip(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = if (spec.isBundledOffline) {
+                            text = if (isBundledAvailable) {
                                 if (isPersian) {
                                     "مدل $langLabel داخل برنامه موجود است (بدون دانلود)"
                                 } else {
@@ -1277,9 +1286,9 @@ private fun TinyAsrInlineStatusStrip(
                                 }
                             } else {
                                 if (isPersian) {
-                                    "مدل $langLabel آماده دانلود خودکار است"
+                                    "مدل $langLabel آماده دانلود یک‌باره برای استفاده آفلاین است"
                                 } else {
-                                    "$langLabel model is ready for auto-download"
+                                    "$langLabel model is ready for one-time offline download"
                                 }
                             },
                             style = MaterialTheme.typography.labelMedium,

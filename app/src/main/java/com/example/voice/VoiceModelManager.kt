@@ -58,6 +58,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
     private val activeCalls = ConcurrentHashMap<String, Call>()
     private val pausedIds = ConcurrentHashMap.newKeySet<String>()
     private val expectedTotalBytesById = ConcurrentHashMap<String, Long>()
+    private val bundledAssetsAvailabilityCache = ConcurrentHashMap<String, Boolean>()
 
     private val _modelStates = MutableStateFlow<Map<String, ModelInstallState>>(emptyMap())
     val modelStates: StateFlow<Map<String, ModelInstallState>> = _modelStates.asStateFlow()
@@ -70,9 +71,32 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         ensureBundledPersianModelsExtracted()
     }
 
+    /**
+     * Checks at runtime whether [modelId]'s bundled archive actually exists inside the APK's
+     * `assets/` directory. Result is cached for the lifetime of the process.
+     */
+    fun isBundledAssetAvailable(modelId: String): Boolean {
+        val spec = VoiceModelCatalog.findById(modelId) ?: return false
+        if (!spec.isBundledOffline) return false
+        return bundledAssetsAvailabilityCache.getOrPut(modelId) {
+            val assetPath = spec.bundledAssetPath
+            val canOpenFd = runCatching {
+                appContext.assets.openFd(assetPath).close()
+                true
+            }.getOrDefault(false)
+            if (canOpenFd) return@getOrPut true
+            val parent = assetPath.substringBeforeLast('/', missingDelimiterValue = "")
+            val fileName = assetPath.substringAfterLast('/')
+            val listed = runCatching {
+                appContext.assets.list(parent)?.contains(fileName) == true
+            }.getOrDefault(false)
+            listed
+        }
+    }
+
     fun ensureBundledPersianModelsExtracted() {
         VoiceModelCatalog.models
-            .filter { it.isBundledOffline }
+            .filter { isBundledAssetAvailable(it.id) }
             .forEach { spec ->
                 if (!isModelInstalled(spec.id)) {
                     extractBundledModel(spec)
@@ -146,17 +170,6 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         val baseDir = File(modelsRootDir, modelId)
         val readyMarker = File(baseDir, READY_MARKER_FILE)
         if (!baseDir.isDirectory || !readyMarker.isFile) return null
-        if (spec != null && spec.isBundledOffline) {
-            val versionFile = File(baseDir, BUNDLE_VERSION_FILE)
-            val installedVersion = if (versionFile.isFile) {
-                runCatching { versionFile.readText().trim() }.getOrDefault("")
-            } else {
-                ""
-            }
-            if (installedVersion != spec.bundledVersion) {
-                return null
-            }
-        }
         val relative = runCatching { readyMarker.readText().trim() }.getOrDefault("")
         val target = if (relative.isEmpty() || relative == ".") {
             baseDir
@@ -167,7 +180,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         val valid = when (spec?.format) {
             ModelEngineFormat.TINY_ASR_ONNX -> {
                 TinyAsrOfflineRecognizer.looksLikeTinyAsrModelDir(target) &&
-                    (!spec.isBundledOffline || TinyAsrOfflineRecognizer.checkSherpaCompatibility(modelId, target).compatible)
+                    TinyAsrOfflineRecognizer.checkSherpaCompatibility(modelId, target).compatible
             }
             else -> looksLikeVoskModelDir(target)
         }
@@ -234,7 +247,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         if (isModelInstalled(spec.id)) {
             return true
         }
-        if (spec.isBundledOffline) {
+        if (isBundledAssetAvailable(spec.id)) {
             extractBundledModel(spec, onInstalled)
             return false
         }
@@ -251,13 +264,15 @@ class VoiceModelManager private constructor(private val appContext: Context) {
 
     /**
      * Safely unpacks a bundled offline model archive from APK `assets/` into app-private storage.
-     * Never accesses the network; skips work if already extracted at the current [VoiceModelSpec.bundledVersion].
+     * Never accesses the network; falls back silently if the asset is not present in this APK.
      */
     fun extractBundledModel(
         spec: VoiceModelSpec,
         onInstalled: (() -> Unit)? = null
     ) {
-        if (!spec.isBundledOffline) return
+        if (!isBundledAssetAvailable(spec.id)) {
+            return
+        }
         if (isModelInstalled(spec.id)) {
             onInstalled?.invoke()
             return
@@ -362,7 +377,7 @@ class VoiceModelManager private constructor(private val appContext: Context) {
         spec: VoiceModelSpec,
         onInstalled: (() -> Unit)? = null
     ) {
-        if (spec.isBundledOffline) {
+        if (isBundledAssetAvailable(spec.id)) {
             extractBundledModel(spec, onInstalled)
             return
         }
@@ -821,9 +836,15 @@ class VoiceModelManager private constructor(private val appContext: Context) {
     private fun resolveTinyAsrRemoteFiles(spec: VoiceModelSpec): Pair<List<ResolvedRemoteFile>, Long> {
         if (spec.extraFiles.isNotEmpty()) {
             val files = spec.extraFiles.map { (name, url) ->
-                ResolvedRemoteFile(localFileName = name, downloadUrl = url, sizeBytes = 0L)
+                ResolvedRemoteFile(
+                    localFileName = name,
+                    downloadUrl = url,
+                    sizeBytes = spec.extraFileSizes[name] ?: 0L
+                )
             }
-            return files to (spec.sizeMb * 1024L * 1024L).coerceAtLeast(1L)
+            val exactTotal = files.sumOf { it.sizeBytes }
+            val total = if (exactTotal > 0L) exactTotal else (spec.sizeMb * 1024L * 1024L).coerceAtLeast(1L)
+            return files to total
         }
         if (spec.hfApiTreeUrl.isBlank() || spec.hfResolveBaseUrl.isBlank()) {
             return emptyList<ResolvedRemoteFile>() to 0L
@@ -928,6 +949,17 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                 totalEstimate = discoveredTotal.coerceAtLeast(1L)
                 expectedTotalBytesById[spec.id] = totalEstimate
 
+                // Purge stale incompatible model files from an older export before downloading
+                if (targetDir.isDirectory &&
+                    !File(targetDir, READY_MARKER_FILE).isFile &&
+                    TinyAsrOfflineRecognizer.looksLikeTinyAsrModelDir(targetDir) &&
+                    !TinyAsrOfflineRecognizer.checkSherpaCompatibility(spec.id, targetDir).compatible
+                ) {
+                    TinyAsrOfflineRecognizer.evictModel(spec.id)
+                    targetDir.deleteRecursively()
+                    targetDir.mkdirs()
+                }
+
                 for (remote in remoteFiles) {
                     if (!isActive || pausedIds.contains(spec.id)) {
                         throw CancellationException("Download paused or cancelled")
@@ -939,6 +971,8 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                     ) {
                         cumulativeBytes += destFile.length()
                         continue
+                    } else if (destFile.isFile && remote.sizeBytes > 0L && destFile.length() != remote.sizeBytes) {
+                        destFile.delete()
                     }
 
                     var resumeOffset = if (partFile.isFile) partFile.length() else 0L
@@ -1043,13 +1077,18 @@ class VoiceModelManager private constructor(private val appContext: Context) {
                     }
                 }
 
-                if (!TinyAsrOfflineRecognizer.looksLikeTinyAsrModelDir(targetDir)) {
+                if (!TinyAsrOfflineRecognizer.looksLikeTinyAsrModelDir(targetDir) ||
+                    !TinyAsrOfflineRecognizer.checkSherpaCompatibility(spec.id, targetDir).compatible
+                ) {
                     targetDir.deleteRecursively()
                     updateState(spec.id, ModelInstallState.Error(ModelDownloadError.EXTRACTION_ERROR))
                     return@launch
                 }
 
                 File(targetDir, READY_MARKER_FILE).writeText(".")
+                if (spec.bundledVersion.isNotBlank()) {
+                    File(targetDir, BUNDLE_VERSION_FILE).writeText(spec.bundledVersion)
+                }
                 expectedTotalBytesById.remove(spec.id)
                 val diskBytes = calculateDirectorySize(targetDir)
                 updateState(spec.id, ModelInstallState.Installed(sizeOnDiskBytes = diskBytes))
