@@ -21,6 +21,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import com.example.data.local.AvaSmsDatabase
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.SmsMessageMetaEntity
 import com.example.data.local.ThreadMetadataEntity
 import com.example.data.telephony.DefaultSmsHelper
 import com.example.data.telephony.TelephonySmsDataSource
@@ -389,6 +390,11 @@ class SmsStatusReceiver : BroadcastReceiver() {
                                             )
                                         }
                                     }
+                                    recordMessageMeta(
+                                        context = context,
+                                        uri = uri,
+                                        sentAtMillis = System.currentTimeMillis()
+                                    )
                                 }
                                 IncomingSmsEventBus.notifyStoreChanged()
                                 SmsSender.emitStatusEvent(
@@ -400,8 +406,17 @@ class SmsStatusReceiver : BroadcastReceiver() {
                                 val values = ContentValues().apply {
                                     put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_FAILED)
                                     put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_FAILED)
+                                    if (errorCode != 0) {
+                                        put(Telephony.Sms.ERROR_CODE, errorCode)
+                                    }
                                 }
                                 runCatching { context.contentResolver.update(uri, values, null, null) }
+                                recordMessageMeta(
+                                    context = context,
+                                    uri = uri,
+                                    failedAtMillis = System.currentTimeMillis(),
+                                    errorCode = errorCode
+                                )
                                 SmsSender.emitDeliveryPatch(
                                     SmsDeliveryStatusPatch(
                                         messageUri = uri.toString(),
@@ -475,6 +490,20 @@ class SmsStatusReceiver : BroadcastReceiver() {
                             val updated = runCatching {
                                 context.contentResolver.update(uri, values, selection, null)
                             }.getOrDefault(0)
+                            if (mappedTelephonyStatus == Telephony.Sms.STATUS_COMPLETE) {
+                                recordMessageMeta(
+                                    context = context,
+                                    uri = uri,
+                                    deliveredAtMillis = System.currentTimeMillis()
+                                )
+                            } else if (mappedTelephonyStatus == Telephony.Sms.STATUS_FAILED) {
+                                recordMessageMeta(
+                                    context = context,
+                                    uri = uri,
+                                    failedAtMillis = System.currentTimeMillis(),
+                                    errorCode = errorCode
+                                )
+                            }
                             if (updated > 0 && mappedTelephonyStatus != Telephony.Sms.STATUS_COMPLETE) {
                                 SmsSender.emitDeliveryPatch(
                                     SmsDeliveryStatusPatch(
@@ -513,6 +542,32 @@ class SmsStatusReceiver : BroadcastReceiver() {
             } finally {
                 runCatching { pendingResult.finish() }
             }
+        }
+    }
+
+    private suspend fun recordMessageMeta(
+        context: Context,
+        uri: Uri,
+        sentAtMillis: Long = 0L,
+        deliveredAtMillis: Long = 0L,
+        failedAtMillis: Long = 0L,
+        errorCode: Int = 0
+    ) {
+        val msgId = uri.lastPathSegment?.toLongOrNull() ?: return
+        if (msgId <= 0L) return
+        runCatching {
+            val dao = AvaSmsDatabase.getInstance(context).smsMessageMetaDao()
+            val existing = dao.getById(msgId)
+            dao.upsert(
+                SmsMessageMetaEntity(
+                    messageId = msgId,
+                    sentAtMillis = if (sentAtMillis > 0L) sentAtMillis else (existing?.sentAtMillis ?: 0L),
+                    deliveredAtMillis = if (deliveredAtMillis > 0L) deliveredAtMillis else (existing?.deliveredAtMillis ?: 0L),
+                    failedAtMillis = if (failedAtMillis > 0L) failedAtMillis else (existing?.failedAtMillis ?: 0L),
+                    errorCode = if (errorCode != 0) errorCode else (existing?.errorCode ?: 0),
+                    serviceCenter = existing?.serviceCenter.orEmpty()
+                )
+            )
         }
     }
 

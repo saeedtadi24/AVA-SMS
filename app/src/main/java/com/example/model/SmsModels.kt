@@ -35,7 +35,17 @@ data class SmsMessage(
     val type: SmsMessageType,
     val deliveryStatus: DeliveryStatus = DeliveryStatus.NONE,
     val subscriptionId: Int = -1,
-    val otpCode: String? = null
+    val otpCode: String? = null,
+    val dateSentMillis: Long = 0L,
+    val sentAtMillis: Long = 0L,
+    val deliveredAtMillis: Long = 0L,
+    val failedAtMillis: Long = 0L,
+    val rawStatus: Int = -1,
+    val serviceCenter: String = "",
+    val errorCode: Int = 0,
+    val isSeen: Boolean = true,
+    val isLocked: Boolean = false,
+    val protocol: Int = -1
 ) {
     val isIncoming: Boolean
         get() = type == SmsMessageType.INBOX

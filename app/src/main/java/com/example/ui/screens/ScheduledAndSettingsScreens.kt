@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.HealthAndSafety
@@ -63,12 +64,15 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Swipe
 import androidx.compose.material.icons.filled.SyncAlt
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -706,6 +710,10 @@ fun SettingsScreen(
     onAppLockAutoLockTimeoutChange: (Int) -> Unit = {},
     onOpenManageLockedChats: () -> Unit = {},
     onImportTinyAsrZip: () -> Unit = {},
+    isBackupBusy: Boolean = false,
+    onExportBackupJson: () -> Unit = {},
+    onExportBackupCsv: () -> Unit = {},
+    onImportBackupFile: () -> Unit = {},
     showBackButton: Boolean = false,
     onBack: () -> Unit = {},
     onFeedback: (String) -> Unit = {},
@@ -1311,6 +1319,92 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(if (strings.isPersian) "انتقال تنظیمات قابل دسترس" else "Import Available Settings")
                                 }
+                            }
+                        }
+
+                        // Offline JSON / CSV Backup & Restore Section
+                        SettingsSectionCard(
+                            title = if (strings.isPersian) "پشتیبان‌گیری و بازیابی (JSON / CSV)" else "Backup & Restore (JSON / CSV)",
+                            icon = Icons.Filled.Download
+                        ) {
+                            Text(
+                                text = if (strings.isPersian) {
+                                    "خروجی و بازیابی آفلاین همه پیامک‌ها (همراه با زمان ارسال/تحویل) و پیام‌های زمان‌بندی‌شده بدون نیاز به اینترنت یا مجوز حافظه."
+                                } else {
+                                    "Export and restore all SMS conversations (with sent/delivery times) and scheduled messages offline with no storage permission."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            if (isBackupBusy) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(vertical = 6.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Text(
+                                        text = if (strings.isPersian) "در حال پردازش فایل پشتیبان…" else "Processing backup file…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onExportBackupJson,
+                                    enabled = !isBackupBusy,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_export_json_button")
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        if (strings.isPersian) "خروجی JSON" else "Export JSON",
+                                        maxLines = 1
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = onExportBackupCsv,
+                                    enabled = !isBackupBusy,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_export_csv_button")
+                                ) {
+                                    Icon(Icons.Filled.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        if (strings.isPersian) "خروجی CSV" else "Export CSV",
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onImportBackupFile,
+                                enabled = !isBackupBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_import_backup_button")
+                            ) {
+                                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    if (strings.isPersian) "بازیابی / ورودی از فایل (JSON / CSV)" else "Import from file (JSON / CSV)",
+                                    maxLines = 1
+                                )
                             }
                         }
 

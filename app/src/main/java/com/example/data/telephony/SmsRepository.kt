@@ -6,6 +6,7 @@ import com.example.data.local.AvaSmsDatabase
 import com.example.data.local.BlockedRuleEntity
 import com.example.data.local.QuickTemplateEntity
 import com.example.data.local.ScheduledSmsEntity
+import com.example.data.local.SmsMessageMetaEntity
 import com.example.data.local.StarredMessageEntity
 import com.example.data.local.ThreadMetadataEntity
 import com.example.data.local.TrashMessageEntity
@@ -26,10 +27,13 @@ import com.example.model.TrashMessageItem
 import com.example.sms.ScheduledSmsScheduler
 import com.example.sms.SmsNotificationHelper
 import com.example.sms.SmsSender
+import com.example.util.BackupFormat
+import com.example.util.BackupImportReport
 import com.example.util.OfflineSmsAnalyzer
 import com.example.util.OfflineSmsAnalyzer.toDomain
 import com.example.util.OfflineSmsAnalyzer.toEntity
 import com.example.util.PhoneNumberUtilsExt
+import com.example.util.SmsBackupBundle
 import com.example.util.SmsClassifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -53,6 +57,7 @@ class SmsRepository(private val context: Context) {
     private val categoryRuleDao = database.categoryRuleDao()
     private val blockedRuleDao = database.blockedRuleDao()
     private val trashMessageDao = database.trashMessageDao()
+    private val smsMessageMetaDao = database.smsMessageMetaDao()
     private val telephonyDataSource = TelephonySmsDataSource(context)
 
     private val contactsCache = MutableStateFlow<List<DeviceContact>>(emptyList())
@@ -267,7 +272,24 @@ class SmsRepository(private val context: Context) {
     }
 
     suspend fun getMessagesForThread(threadId: Long, fallbackAddress: String?): List<SmsMessage> {
-        return telephonyDataSource.loadMessagesForThread(threadId, fallbackAddress)
+        val messages = telephonyDataSource.loadMessagesForThread(threadId, fallbackAddress)
+        if (messages.isEmpty()) return messages
+        val ids = messages.map { it.id }.filter { it > 0L }
+        if (ids.isEmpty()) return messages
+        val metaById = runCatching {
+            ids.chunked(200).flatMap { smsMessageMetaDao.getByIds(it) }.associateBy { it.messageId }
+        }.getOrDefault(emptyMap())
+        if (metaById.isEmpty()) return messages
+        return messages.map { msg ->
+            val meta = metaById[msg.id] ?: return@map msg
+            msg.copy(
+                sentAtMillis = meta.sentAtMillis,
+                deliveredAtMillis = meta.deliveredAtMillis,
+                failedAtMillis = meta.failedAtMillis,
+                errorCode = if (meta.errorCode != 0) meta.errorCode else msg.errorCode,
+                serviceCenter = msg.serviceCenter.ifBlank { meta.serviceCenter }
+            )
+        }
     }
 
     fun getActiveSims(): List<SimInfo> = SimManagerHelper.getActiveSims(context)
@@ -955,6 +977,190 @@ class SmsRepository(private val context: Context) {
             scheduledDao.updateStatus(item.id, ScheduledSmsStatus.FAILED.name)
         }
         return result
+    }
+
+    suspend fun getAllMessagesForBackupEnriched(): List<SmsMessage> = withContext(Dispatchers.IO) {
+        val rawMessages = telephonyDataSource.loadAllMessagesForBackup()
+        if (rawMessages.isEmpty()) return@withContext emptyList()
+        val metaById = runCatching {
+            smsMessageMetaDao.getAllSync().associateBy { it.messageId }
+        }.getOrDefault(emptyMap())
+        if (metaById.isEmpty()) return@withContext rawMessages
+        rawMessages.map { msg ->
+            val meta = metaById[msg.id] ?: return@map msg
+            msg.copy(
+                sentAtMillis = meta.sentAtMillis,
+                deliveredAtMillis = meta.deliveredAtMillis,
+                failedAtMillis = meta.failedAtMillis,
+                errorCode = if (meta.errorCode != 0) meta.errorCode else msg.errorCode,
+                serviceCenter = msg.serviceCenter.ifBlank { meta.serviceCenter }
+            )
+        }
+    }
+
+    suspend fun getAllScheduledItemsSync(): List<ScheduledSmsItem> = withContext(Dispatchers.IO) {
+        scheduledDao.getAllSync().map { entity ->
+            ScheduledSmsItem(
+                id = entity.id,
+                recipientAddress = entity.recipientAddress,
+                recipientName = entity.recipientName,
+                body = entity.body,
+                subscriptionId = entity.subscriptionId,
+                scheduledAtMillis = entity.scheduledAtMillis,
+                status = runCatching { ScheduledSmsStatus.valueOf(entity.status) }
+                    .getOrDefault(ScheduledSmsStatus.PENDING),
+                createdAtMillis = entity.createdAtMillis
+            )
+        }
+    }
+
+    suspend fun importFullBackupBundle(
+        detectedFormat: BackupFormat,
+        bundle: SmsBackupBundle
+    ): BackupImportReport = withContext(Dispatchers.IO) {
+        // 1. Custom categories (skip duplicates by id)
+        var categoriesImported = 0
+        if (bundle.customCategories.isNotEmpty()) {
+            val existingIds = categoryRuleDao.getAllSync().map { it.id }.toMutableSet()
+            bundle.customCategories.forEach { rule ->
+                if (existingIds.add(rule.id)) {
+                    categoryRuleDao.upsert(rule.toEntity())
+                    categoriesImported++
+                }
+            }
+        }
+
+        // 2. Thread metadata (apply only missing pins/archives/manual categories)
+        var threadMetaImported = 0
+        bundle.threadMetadata.forEach { meta ->
+            val key = threadKey(meta.address, meta.threadId)
+            val existing = metadataDao.getByKey(key)
+            val shouldUpdate = existing == null && (meta.isPinned || meta.isArchived || meta.manualCategory != null)
+            if (shouldUpdate) {
+                metadataDao.upsert(
+                    ThreadMetadataEntity(
+                        threadKey = key,
+                        threadId = meta.threadId,
+                        isPinned = meta.isPinned,
+                        pinnedAtMillis = if (meta.isPinned) System.currentTimeMillis() else 0L,
+                        isArchived = meta.isArchived,
+                        manualCategory = meta.manualCategory?.name
+                    )
+                )
+                threadMetaImported++
+            }
+        }
+
+        // 3. Scheduled messages (dedup by normalized address + scheduledAtMillis + body)
+        var scheduledImported = 0
+        var scheduledSkipped = 0
+        if (bundle.scheduledMessages.isNotEmpty()) {
+            val existingScheduledKeys = scheduledDao.getAllSync().map {
+                Triple(
+                    PhoneNumberUtilsExt.matchKey(it.recipientAddress).ifBlank { it.recipientAddress.trim() },
+                    it.scheduledAtMillis,
+                    it.body.trim()
+                )
+            }.toMutableSet()
+            val now = System.currentTimeMillis()
+            bundle.scheduledMessages.forEach { rec ->
+                val dedupKey = Triple(
+                    PhoneNumberUtilsExt.matchKey(rec.recipientAddress).ifBlank { rec.recipientAddress.trim() },
+                    rec.scheduledAtMillis,
+                    rec.body.trim()
+                )
+                if (!existingScheduledKeys.add(dedupKey)) {
+                    scheduledSkipped++
+                    return@forEach
+                }
+                val newId = scheduledDao.insert(
+                    ScheduledSmsEntity(
+                        recipientAddress = rec.recipientAddress.trim(),
+                        recipientName = rec.recipientName.ifBlank { rec.recipientAddress.trim() },
+                        body = rec.body.trim(),
+                        subscriptionId = rec.subscriptionId,
+                        scheduledAtMillis = rec.scheduledAtMillis,
+                        status = rec.status.name,
+                        createdAtMillis = rec.createdAtMillis
+                    )
+                )
+                if (rec.status == ScheduledSmsStatus.PENDING && rec.scheduledAtMillis > now) {
+                    ScheduledSmsScheduler.schedule(context, newId, rec.scheduledAtMillis)
+                }
+                scheduledImported++
+            }
+        }
+
+        // 4. SMS messages (requires Default SMS app to write Telephony.Sms)
+        var messagesImported = 0
+        var messagesSkipped = 0
+        val isDefault = DefaultSmsHelper.isDefaultSmsApp(context)
+        val requiresDefault = bundle.messages.isNotEmpty() && !isDefault
+
+        if (bundle.messages.isNotEmpty() && isDefault) {
+            val existingBySignature = HashSet<String>()
+            telephonyDataSource.loadAllMessagesForBackup().forEach { m ->
+                val addrKey = PhoneNumberUtilsExt.matchKey(m.address).ifBlank { m.address.trim() }
+                val bucket = m.dateMillis / 2000L
+                existingBySignature.add("$addrKey|${m.type.name}|$bucket|${m.body}")
+                existingBySignature.add("$addrKey|${m.type.name}|${bucket - 1}|${m.body}")
+                existingBySignature.add("$addrKey|${m.type.name}|${bucket + 1}|${m.body}")
+            }
+
+            bundle.messages.forEach { rec ->
+                val addrKey = PhoneNumberUtilsExt.matchKey(rec.address).ifBlank { rec.address.trim() }
+                val bucket = rec.dateMillis / 2000L
+                val sig = "$addrKey|${rec.type.name}|$bucket|${rec.body}"
+                if (sig in existingBySignature) {
+                    messagesSkipped++
+                    return@forEach
+                }
+                val newMsgId = telephonyDataSource.insertBackupSmsRecord(
+                    address = rec.address,
+                    body = rec.body,
+                    dateMillis = rec.dateMillis,
+                    dateSentMillis = rec.dateSentMillis,
+                    type = rec.type,
+                    isRead = rec.isRead,
+                    deliveryStatus = rec.deliveryStatus,
+                    subscriptionId = rec.subscriptionId,
+                    serviceCenter = rec.serviceCenter
+                )
+                if (newMsgId != null) {
+                    existingBySignature.add(sig)
+                    existingBySignature.add("$addrKey|${rec.type.name}|${bucket - 1}|${rec.body}")
+                    existingBySignature.add("$addrKey|${rec.type.name}|${bucket + 1}|${rec.body}")
+                    if (rec.sentAtMillis > 0L || rec.deliveredAtMillis > 0L || rec.serviceCenter.isNotBlank()) {
+                        smsMessageMetaDao.upsert(
+                            SmsMessageMetaEntity(
+                                messageId = newMsgId,
+                                sentAtMillis = rec.sentAtMillis,
+                                deliveredAtMillis = rec.deliveredAtMillis,
+                                serviceCenter = rec.serviceCenter
+                            )
+                        )
+                    }
+                    messagesImported++
+                } else {
+                    messagesSkipped++
+                }
+            }
+
+            if (messagesImported > 0) {
+                refreshThreadsOnly()
+            }
+        }
+
+        BackupImportReport(
+            detectedFormat = detectedFormat,
+            messagesImported = messagesImported,
+            messagesSkipped = messagesSkipped,
+            scheduledImported = scheduledImported,
+            scheduledSkipped = scheduledSkipped,
+            categoriesImported = categoriesImported,
+            threadMetaImported = threadMetaImported,
+            requiresDefaultSmsForMessages = requiresDefault
+        )
     }
 
     private fun threadKey(address: String, threadId: Long): String {

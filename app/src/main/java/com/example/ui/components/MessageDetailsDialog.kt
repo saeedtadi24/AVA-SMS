@@ -49,6 +49,7 @@ import com.example.util.JalaliCalendar
 import com.example.util.LocalAppStrings
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.SmsClassifier
+import kotlin.math.abs
 
 @Composable
 fun MessageDetailsDialog(
@@ -62,6 +63,7 @@ fun MessageDetailsDialog(
     val strings = LocalAppStrings.current
     val isPersian = strings.isPersian
     val isIncoming = message.isIncoming
+    val isFailed = message.type == SmsMessageType.FAILED || message.deliveryStatus == DeliveryStatus.FAILED
 
     val typeLabel = remember(message.type, isPersian) {
         when (message.type) {
@@ -92,10 +94,10 @@ fun MessageDetailsDialog(
             }
         } else {
             when (message.deliveryStatus) {
-                DeliveryStatus.DELIVERED -> if (isPersian) "تحویل داده شده" else "Delivered"
-                DeliveryStatus.SENT -> if (isPersian) "ارسال شده" else "Sent"
-                DeliveryStatus.PENDING -> if (isPersian) "در انتظار تحویل" else "Pending"
-                DeliveryStatus.FAILED -> if (isPersian) "ارسال ناموفق" else "Failed"
+                DeliveryStatus.DELIVERED -> if (isPersian) "تحویل داده شده به مخاطب" else "Delivered to recipient"
+                DeliveryStatus.SENT -> if (isPersian) "ارسال شده به شبکه" else "Sent to network"
+                DeliveryStatus.PENDING -> if (isPersian) "در انتظار گزارش تحویل" else "Pending delivery report"
+                DeliveryStatus.FAILED -> if (isPersian) "ارسال ناموفق" else "Delivery failed"
                 DeliveryStatus.NONE -> when (message.type) {
                     SmsMessageType.FAILED -> if (isPersian) "ارسال ناموفق" else "Failed"
                     SmsMessageType.OUTBOX, SmsMessageType.QUEUED -> if (isPersian) "در صف ارسال" else "Queued"
@@ -114,7 +116,7 @@ fun MessageDetailsDialog(
         }
     }
 
-    val simLabel = remember(matchedSim, message.subscriptionId, isPersian) {
+    val simLabel = remember(matchedSim, isPersian) {
         if (matchedSim != null) {
             val slot = PhoneNumberUtilsExt.localizeDigits((matchedSim.slotIndex + 1).toString(), isPersian)
             val carrier = matchedSim.displayName.ifBlank { matchedSim.carrierName }
@@ -128,8 +130,46 @@ fun MessageDetailsDialog(
         }
     }
 
-    val dateTimeText = remember(message.dateMillis, isPersian) {
-        JalaliCalendar.formatFullDateTime(message.dateMillis, isPersian)
+    val primaryDateText = remember(message.dateMillis, isPersian) {
+        if (message.dateMillis > 0L) JalaliCalendar.formatFullDateTime(message.dateMillis, isPersian) else "—"
+    }
+    val senderSentText = remember(message.dateSentMillis, isPersian) {
+        if (message.dateSentMillis > 0L) JalaliCalendar.formatFullDateTime(message.dateSentMillis, isPersian) else null
+    }
+    val networkSentText = remember(message.sentAtMillis, isPersian) {
+        if (message.sentAtMillis > 0L) JalaliCalendar.formatFullDateTime(message.sentAtMillis, isPersian) else null
+    }
+    val deliveredText = remember(message.deliveredAtMillis, isPersian) {
+        if (message.deliveredAtMillis > 0L) JalaliCalendar.formatFullDateTime(message.deliveredAtMillis, isPersian) else null
+    }
+    val failedText = remember(message.failedAtMillis, isPersian) {
+        if (message.failedAtMillis > 0L) JalaliCalendar.formatFullDateTime(message.failedAtMillis, isPersian) else null
+    }
+
+    val deliveryDurationText = remember(message.sentAtMillis, message.dateMillis, message.deliveredAtMillis, isPersian) {
+        val base = when {
+            message.sentAtMillis > 0L -> message.sentAtMillis
+            message.dateMillis > 0L -> message.dateMillis
+            else -> 0L
+        }
+        if (base > 0L && message.deliveredAtMillis >= base) {
+            formatDurationLabel(message.deliveredAtMillis - base, isPersian)
+        } else {
+            null
+        }
+    }
+
+    val transitDurationText = remember(message.dateSentMillis, message.dateMillis, isIncoming, isPersian) {
+        if (isIncoming && message.dateSentMillis > 0L && message.dateMillis > 0L) {
+            val diff = message.dateMillis - message.dateSentMillis
+            if (diff in 0L..(7L * 24L * 3600L * 1000L)) {
+                formatDurationLabel(diff, isPersian)
+            } else {
+                null
+            }
+        } else {
+            null
+        }
     }
 
     val lengthInfo = remember(message.body) {
@@ -139,26 +179,35 @@ fun MessageDetailsDialog(
     val lengthText = remember(message.body.length, lengthInfo, isPersian) {
         val charCount = PhoneNumberUtilsExt.localizeDigits(message.body.length.toString(), isPersian)
         val parts = PhoneNumberUtilsExt.localizeDigits(lengthInfo.segmentCount.toString(), isPersian)
+        val remaining = PhoneNumberUtilsExt.localizeDigits(lengthInfo.remainingInCurrentSegment.toString(), isPersian)
         val encoding = if (lengthInfo.isUnicode) {
             if (isPersian) "یونیکد" else "Unicode"
         } else {
             "GSM-7"
         }
         if (isPersian) {
-            "$charCount نویسه · $parts بخش ($encoding)"
+            "$charCount نویسه · $parts بخش ($encoding) · $remaining باقی‌مانده"
         } else {
             val partWord = if (lengthInfo.segmentCount == 1) "part" else "parts"
-            "$charCount chars · $parts $partWord ($encoding)"
+            "$charCount chars · $parts $partWord ($encoding) · $remaining left"
         }
     }
 
     val displayAddress = message.address.trim()
-    val hasDistinctName = contactName.isNotBlank() &&
-        contactName.trim() != displayAddress
+    val hasDistinctName = contactName.isNotBlank() && contactName.trim() != displayAddress
+
+    val hasAnyTechnical = message.serviceCenter.isNotBlank() ||
+        message.id > 0L ||
+        message.threadId > 0L ||
+        message.errorCode != 0 ||
+        message.protocol >= 0 ||
+        message.isLocked
 
     val formattedDetailsSummary = remember(
         typeLabel, contactName, displayAddress, hasDistinctName,
-        dateTimeText, statusLabel, simLabel, lengthText, message.body, isPersian
+        primaryDateText, senderSentText, networkSentText, deliveredText, failedText,
+        deliveryDurationText, statusLabel, simLabel, lengthText, message.serviceCenter,
+        message.errorCode, message.body, isPersian
     ) {
         buildString {
             appendLine(if (isPersian) "نوع: $typeLabel" else "Type: $typeLabel")
@@ -169,12 +218,37 @@ fun MessageDetailsDialog(
             }
             val partyValue = if (hasDistinctName) "$contactName ($displayAddress)" else displayAddress
             appendLine("$partyLabel: $partyValue")
-            appendLine(if (isPersian) "تاریخ: $dateTimeText" else "Date: $dateTimeText")
+            if (isIncoming) {
+                if (senderSentText != null) {
+                    appendLine(if (isPersian) "زمان ارسال فرستنده: $senderSentText" else "Sent by sender: $senderSentText")
+                }
+                appendLine(if (isPersian) "زمان دریافت روی گوشی: $primaryDateText" else "Received on device: $primaryDateText")
+            } else {
+                appendLine(if (isPersian) "زمان ارسال از گوشی: $primaryDateText" else "Sent from device: $primaryDateText")
+                if (networkSentText != null) {
+                    appendLine(if (isPersian) "تأیید ارسال به شبکه: $networkSentText" else "Accepted by network: $networkSentText")
+                }
+                if (deliveredText != null) {
+                    appendLine(if (isPersian) "زمان دریافت توسط مخاطب: $deliveredText" else "Delivered to recipient: $deliveredText")
+                }
+                if (deliveryDurationText != null) {
+                    appendLine(if (isPersian) "مدت زمان تحویل: $deliveryDurationText" else "Delivery time: $deliveryDurationText")
+                }
+                if (failedText != null) {
+                    appendLine(if (isPersian) "زمان خطا: $failedText" else "Failed at: $failedText")
+                }
+            }
             appendLine(if (isPersian) "وضعیت: $statusLabel" else "Status: $statusLabel")
             if (simLabel != null) {
                 appendLine(if (isPersian) "سیم‌کارت: $simLabel" else "SIM: $simLabel")
             }
             appendLine(if (isPersian) "طول: $lengthText" else "Length: $lengthText")
+            if (message.serviceCenter.isNotBlank()) {
+                appendLine(if (isPersian) "مرکز پیام (SMSC): ${message.serviceCenter}" else "Service center: ${message.serviceCenter}")
+            }
+            if (message.errorCode != 0) {
+                appendLine(if (isPersian) "کد خطا: ${message.errorCode}" else "Error code: ${message.errorCode}")
+            }
             appendLine()
             append(message.body)
         }
@@ -203,7 +277,7 @@ fun MessageDetailsDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Header
                 Row(
@@ -234,98 +308,195 @@ fun MessageDetailsDialog(
                     )
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (message.type == SmsMessageType.FAILED || message.deliveryStatus == DeliveryStatus.FAILED) {
-                            MaterialTheme.colorScheme.errorContainer
-                        } else if (isIncoming) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
+                        color = when {
+                            isFailed -> MaterialTheme.colorScheme.errorContainer
+                            isIncoming -> MaterialTheme.colorScheme.secondaryContainer
+                            else -> MaterialTheme.colorScheme.primaryContainer
                         }
                     ) {
                         Text(
                             text = badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (message.type == SmsMessageType.FAILED || message.deliveryStatus == DeliveryStatus.FAILED) {
-                                MaterialTheme.colorScheme.onErrorContainer
-                            } else if (isIncoming) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onPrimaryContainer
+                            color = when {
+                                isFailed -> MaterialTheme.colorScheme.onErrorContainer
+                                isIncoming -> MaterialTheme.colorScheme.onSecondaryContainer
+                                else -> MaterialTheme.colorScheme.onPrimaryContainer
                             },
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }
 
-                // Scrollable metadata card + message body preview
+                // Scrollable structured detail cards
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 380.dp)
+                        .heightIn(max = 420.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(
-                            width = 0.7.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+                    // 1. Timing & Delivery Card
+                    DetailsSectionCard(
+                        title = if (isPersian) "زمان‌بندی و وضعیت تحویل" else "Timing & delivery"
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            DetailInfoRow(
-                                label = if (isPersian) "نوع" else "Type",
-                                value = typeLabel
-                            )
-                            DetailRowDivider()
-                            DetailInfoRow(
-                                label = if (isIncoming) {
-                                    if (isPersian) "فرستنده" else "From"
-                                } else {
-                                    if (isPersian) "گیرنده" else "To"
-                                },
-                                value = if (hasDistinctName) contactName else displayAddress,
-                                secondaryLtrValue = if (hasDistinctName) displayAddress else null,
-                                forceValueLtr = !hasDistinctName
-                            )
-                            DetailRowDivider()
-                            DetailInfoRow(
-                                label = if (isPersian) "تاریخ و زمان" else "Date & time",
-                                value = dateTimeText
-                            )
-                            DetailRowDivider()
-                            DetailInfoRow(
-                                label = if (isPersian) "وضعیت" else "Status",
-                                value = statusLabel,
-                                valueIsError = message.type == SmsMessageType.FAILED ||
-                                    message.deliveryStatus == DeliveryStatus.FAILED
-                            )
-                            if (simLabel != null) {
+                        DetailInfoRow(
+                            label = if (isPersian) "وضعیت" else "Status",
+                            value = statusLabel,
+                            valueIsError = isFailed,
+                            valueIsSuccess = !isIncoming && message.deliveryStatus == DeliveryStatus.DELIVERED
+                        )
+                        if (isIncoming) {
+                            if (senderSentText != null && abs(message.dateSentMillis - message.dateMillis) >= 0L) {
                                 DetailRowDivider()
                                 DetailInfoRow(
-                                    label = if (isPersian) "سیم‌کارت" else "SIM",
-                                    value = simLabel
+                                    label = if (isPersian) "زمان ارسال فرستنده" else "Sent by sender",
+                                    value = senderSentText
                                 )
                             }
                             DetailRowDivider()
                             DetailInfoRow(
-                                label = if (isPersian) "طول و تعداد بخش" else "Length",
-                                value = lengthText
+                                label = if (isPersian) "زمان دریافت روی گوشی" else "Received on device",
+                                value = primaryDateText
                             )
-                            if (!message.otpCode.isNullOrBlank()) {
+                            if (transitDurationText != null) {
                                 DetailRowDivider()
                                 DetailInfoRow(
-                                    label = if (isPersian) "کد تأیید" else "OTP code",
-                                    value = message.otpCode,
+                                    label = if (isPersian) "زمان انتقال شبکه" else "Network transit",
+                                    value = transitDurationText,
+                                    subtle = true
+                                )
+                            }
+                            DetailRowDivider()
+                            DetailInfoRow(
+                                label = if (isPersian) "مشاهده‌شده" else "Seen",
+                                value = if (message.isSeen) {
+                                    if (isPersian) "بله" else "Yes"
+                                } else {
+                                    if (isPersian) "خیر" else "No"
+                                },
+                                subtle = true
+                            )
+                        } else {
+                            DetailRowDivider()
+                            DetailInfoRow(
+                                label = if (isPersian) "زمان ارسال از گوشی" else "Sent from device",
+                                value = primaryDateText
+                            )
+                            if (networkSentText != null) {
+                                DetailRowDivider()
+                                DetailInfoRow(
+                                    label = if (isPersian) "تأیید ارسال به شبکه" else "Accepted by network",
+                                    value = networkSentText
+                                )
+                            }
+                            DetailRowDivider()
+                            DetailInfoRow(
+                                label = if (isPersian) "دریافت توسط مخاطب" else "Delivered to recipient",
+                                value = when {
+                                    deliveredText != null -> deliveredText
+                                    message.deliveryStatus == DeliveryStatus.DELIVERED ->
+                                        if (isPersian) "تحویل شده (زمان ثبت نشده)" else "Delivered (time not recorded)"
+                                    message.deliveryStatus == DeliveryStatus.PENDING ->
+                                        if (isPersian) "در انتظار تأیید…" else "Waiting for report…"
+                                    isFailed ->
+                                        if (isPersian) "تحویل نشد" else "Not delivered"
+                                    else ->
+                                        if (isPersian) "گزارش تحویل دریافت نشده" else "No delivery report"
+                                },
+                                valueIsError = isFailed,
+                                valueIsSuccess = deliveredText != null,
+                                subtle = deliveredText == null && !isFailed
+                            )
+                            if (deliveryDurationText != null) {
+                                DetailRowDivider()
+                                DetailInfoRow(
+                                    label = if (isPersian) "مدت زمان تحویل" else "Delivery duration",
+                                    value = deliveryDurationText,
+                                    valueIsSuccess = true
+                                )
+                            }
+                            if (failedText != null) {
+                                DetailRowDivider()
+                                DetailInfoRow(
+                                    label = if (isPersian) "زمان خطا" else "Failed at",
+                                    value = failedText,
+                                    valueIsError = true
+                                )
+                            }
+                        }
+                    }
+
+                    // 2. General Message Details Card
+                    DetailsSectionCard(
+                        title = if (isPersian) "مشخصات پیام" else "Message info"
+                    ) {
+                        DetailInfoRow(
+                            label = if (isPersian) "نوع" else "Type",
+                            value = typeLabel
+                        )
+                        DetailRowDivider()
+                        DetailInfoRow(
+                            label = if (isIncoming) {
+                                if (isPersian) "فرستنده" else "From"
+                            } else {
+                                if (isPersian) "گیرنده" else "To"
+                            },
+                            value = if (hasDistinctName) contactName else displayAddress,
+                            secondaryLtrValue = if (hasDistinctName) displayAddress else null,
+                            forceValueLtr = !hasDistinctName
+                        )
+                        if (simLabel != null) {
+                            DetailRowDivider()
+                            DetailInfoRow(
+                                label = if (isPersian) "سیم‌کارت" else "SIM",
+                                value = simLabel
+                            )
+                        }
+                        DetailRowDivider()
+                        DetailInfoRow(
+                            label = if (isPersian) "طول و بخش‌بندی" else "Length & encoding",
+                            value = lengthText
+                        )
+                        if (!message.otpCode.isNullOrBlank()) {
+                            DetailRowDivider()
+                            DetailInfoRow(
+                                label = if (isPersian) "کد تأیید" else "OTP code",
+                                value = message.otpCode,
+                                forceValueLtr = true,
+                                useMonospace = true
+                            )
+                        }
+                    }
+
+                    // 3. Technical Metadata Card
+                    if (hasAnyTechnical) {
+                        DetailsSectionCard(
+                            title = if (isPersian) "اطلاعات فنی" else "Technical info"
+                        ) {
+                            var first = true
+                            if (message.serviceCenter.isNotBlank()) {
+                                first = false
+                                DetailInfoRow(
+                                    label = if (isPersian) "مرکز پیام (SMSC)" else "Service center",
+                                    value = message.serviceCenter,
                                     forceValueLtr = true,
                                     useMonospace = true
                                 )
                             }
+                            if (message.errorCode != 0) {
+                                if (!first) DetailRowDivider()
+                                first = false
+                                DetailInfoRow(
+                                    label = if (isPersian) "کد خطای شبکه" else "Error code",
+                                    value = message.errorCode.toString(),
+                                    forceValueLtr = true,
+                                    valueIsError = true
+                                )
+                            }
                             if (message.id > 0L) {
-                                DetailRowDivider()
+                                if (!first) DetailRowDivider()
+                                first = false
                                 DetailInfoRow(
                                     label = if (isPersian) "شناسه پیام" else "Message ID",
                                     value = PhoneNumberUtilsExt.localizeDigits(message.id.toString(), isPersian),
@@ -333,10 +504,42 @@ fun MessageDetailsDialog(
                                     subtle = true
                                 )
                             }
+                            if (message.threadId > 0L) {
+                                if (!first) DetailRowDivider()
+                                first = false
+                                DetailInfoRow(
+                                    label = if (isPersian) "شناسه گفتگو" else "Thread ID",
+                                    value = PhoneNumberUtilsExt.localizeDigits(message.threadId.toString(), isPersian),
+                                    forceValueLtr = true,
+                                    subtle = true
+                                )
+                            }
+                            if (message.protocol >= 0) {
+                                if (!first) DetailRowDivider()
+                                first = false
+                                DetailInfoRow(
+                                    label = if (isPersian) "پروتکل" else "Protocol",
+                                    value = if (message.protocol == 0) {
+                                        "SMS (${message.protocol})"
+                                    } else {
+                                        message.protocol.toString()
+                                    },
+                                    forceValueLtr = true,
+                                    subtle = true
+                                )
+                            }
+                            if (message.isLocked) {
+                                if (!first) DetailRowDivider()
+                                DetailInfoRow(
+                                    label = if (isPersian) "قفل در سیستم" else "Locked",
+                                    value = if (isPersian) "بله" else "Yes",
+                                    subtle = true
+                                )
+                            }
                         }
                     }
 
-                    // Message body preview
+                    // 4. Message body preview
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -441,6 +644,33 @@ fun MessageDetailsDialog(
 }
 
 @Composable
+private fun DetailsSectionCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = 0.7.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 11.dp, bottom = 4.dp)
+            )
+            content()
+        }
+    }
+}
+
+@Composable
 private fun DetailRowDivider() {
     HorizontalDivider(
         thickness = 0.6.dp,
@@ -457,18 +687,20 @@ private fun DetailInfoRow(
     forceValueLtr: Boolean = false,
     useMonospace: Boolean = false,
     valueIsError: Boolean = false,
+    valueIsSuccess: Boolean = false,
     subtle: Boolean = false
 ) {
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val valueColor = when {
         valueIsError -> MaterialTheme.colorScheme.error
+        valueIsSuccess -> MaterialTheme.colorScheme.primary
         subtle -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.onSurface
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Top
     ) {
@@ -513,6 +745,40 @@ private fun DetailInfoRow(
                     )
                 }
             }
+        }
+    }
+}
+
+private fun formatDurationLabel(durationMillis: Long, isPersian: Boolean): String {
+    val totalSeconds = (durationMillis / 1000L).coerceAtLeast(0L)
+    if (totalSeconds < 1L) {
+        return if (isPersian) "کمتر از ۱ ثانیه" else "Less than 1 sec"
+    }
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return when {
+        hours > 0L -> {
+            val h = PhoneNumberUtilsExt.localizeDigits(hours.toString(), isPersian)
+            val m = PhoneNumberUtilsExt.localizeDigits(minutes.toString(), isPersian)
+            if (isPersian) {
+                if (minutes > 0L) "$h ساعت و $m دقیقه" else "$h ساعت"
+            } else {
+                if (minutes > 0L) "${h}h ${m}m" else "${h}h"
+            }
+        }
+        minutes > 0L -> {
+            val m = PhoneNumberUtilsExt.localizeDigits(minutes.toString(), isPersian)
+            val s = PhoneNumberUtilsExt.localizeDigits(seconds.toString(), isPersian)
+            if (isPersian) {
+                if (seconds > 0L) "$m دقیقه و $s ثانیه" else "$m دقیقه"
+            } else {
+                if (seconds > 0L) "${m}m ${s}s" else "${m}m"
+            }
+        }
+        else -> {
+            val s = PhoneNumberUtilsExt.localizeDigits(seconds.toString(), isPersian)
+            if (isPersian) "$s ثانیه" else "${s}s"
         }
     }
 }

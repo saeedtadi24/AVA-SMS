@@ -68,6 +68,7 @@ import com.example.ui.components.ArchiveFeedbackBannerState
 import com.example.ui.accounting.PersonalAccountingScreen
 import com.example.security.BiometricCapability
 import com.example.security.BiometricLockManager
+import com.example.ui.components.BackupImportReportDialog
 import com.example.ui.components.BatchProgressDialog
 import com.example.ui.components.CustomCategoryManagerSheet
 import com.example.ui.components.EmptyStateView
@@ -76,6 +77,7 @@ import com.example.ui.components.IncomingSmsHeadsUpBanner
 import com.example.ui.components.LockedConversationPlaceholder
 import com.example.ui.components.ManageLockedConversationsDialog
 import com.example.ui.components.ModelShareDialog
+import com.example.ui.components.OfflineBackupSheet
 import com.example.ui.components.OfflineToolsHubSheet
 import com.example.ui.components.SpamBlockerSheet
 import com.example.ui.components.StarredMessagesBottomSheet
@@ -89,8 +91,11 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SettingsTab
 import com.example.ui.screens.TrashScreen
 import com.example.ui.viewmodel.AvaSmsViewModel
+import com.example.util.BackupFormat
+import com.example.util.BackupImportReport
 import com.example.util.LocalAppStrings
 import com.example.util.OfflineBackupExporter
+import com.example.util.OfflineSmsBackupManager
 import com.example.util.PhoneNumberUtilsExt
 import com.example.util.smartFeatureStrings
 import kotlinx.coroutines.Dispatchers
@@ -206,6 +211,9 @@ fun AvaSmsApp(
     var showTrashScreen by rememberSaveable { mutableStateOf(false) }
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showManageLockedChats by rememberSaveable { mutableStateOf(false) }
+    var showBackupSheet by rememberSaveable { mutableStateOf(false) }
+    var isBackupBusy by remember { mutableStateOf(false) }
+    var backupImportReport by remember { mutableStateOf<BackupImportReport?>(null) }
     val unlockedConversationKeys = remember { mutableStateListOf<String>() }
 
     var archiveBannerState by remember { mutableStateOf<ArchiveFeedbackBannerState?>(null) }
@@ -598,27 +606,154 @@ fun AvaSmsApp(
         )
     }
 
-    val offlineBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
+    val exportJsonBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(BackupFormat.JSON.mimeType)
     ) { uri ->
         if (uri != null) {
             coroutineScope.launch {
-                val (json, count) = viewModel.buildOfflineBackupJson()
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            out.write(json.toByteArray(Charsets.UTF_8))
-                            out.flush()
-                        } != null
-                    }.getOrDefault(false)
-                }
-                if (ok) {
-                    val localizedCount = PhoneNumberUtilsExt.localizeDigits(count.toString(), strings.isPersian)
-                    viewModel.emitFeedback(String.format(fStrings.offlineBackupSuccessFormat, localizedCount))
-                } else {
-                    viewModel.emitFeedback(fStrings.offlineBackupError)
+                isBackupBusy = true
+                try {
+                    val (json, summary) = viewModel.buildFullBackup(BackupFormat.JSON)
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(json.toByteArray(Charsets.UTF_8))
+                                out.flush()
+                            } != null
+                        }.getOrDefault(false)
+                    }
+                    if (ok) {
+                        val msgCount = PhoneNumberUtilsExt.localizeDigits(summary.messageCount.toString(), strings.isPersian)
+                        val schCount = PhoneNumberUtilsExt.localizeDigits(summary.scheduledCount.toString(), strings.isPersian)
+                        viewModel.emitFeedback(
+                            if (strings.isPersian) {
+                                "خروجی JSON ذخیره شد ($msgCount پیامک، $schCount زمان‌بندی‌شده)"
+                            } else {
+                                "JSON backup saved ($msgCount SMS, $schCount scheduled)"
+                            }
+                        )
+                    } else {
+                        viewModel.emitFeedback(fStrings.offlineBackupError)
+                    }
+                } finally {
+                    isBackupBusy = false
                 }
             }
+        }
+    }
+
+    val exportCsvBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(BackupFormat.CSV.mimeType)
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                isBackupBusy = true
+                try {
+                    val (csv, summary) = viewModel.buildFullBackup(BackupFormat.CSV)
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(csv.toByteArray(Charsets.UTF_8))
+                                out.flush()
+                            } != null
+                        }.getOrDefault(false)
+                    }
+                    if (ok) {
+                        val msgCount = PhoneNumberUtilsExt.localizeDigits(summary.messageCount.toString(), strings.isPersian)
+                        val schCount = PhoneNumberUtilsExt.localizeDigits(summary.scheduledCount.toString(), strings.isPersian)
+                        viewModel.emitFeedback(
+                            if (strings.isPersian) {
+                                "خروجی CSV ذخیره شد ($msgCount پیامک، $schCount زمان‌بندی‌شده)"
+                            } else {
+                                "CSV backup saved ($msgCount SMS, $schCount scheduled)"
+                            }
+                        )
+                    } else {
+                        viewModel.emitFeedback(fStrings.offlineBackupError)
+                    }
+                } finally {
+                    isBackupBusy = false
+                }
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                isBackupBusy = true
+                try {
+                    val fileName = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.query(
+                                uri,
+                                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                                null,
+                                null,
+                                null
+                            )?.use { c ->
+                                if (c.moveToFirst()) c.getString(0) else null
+                            }
+                        }.getOrNull()
+                    }
+                    val rawContent = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                                it.readText()
+                            }
+                        }.getOrNull()
+                    }
+                    if (rawContent.isNullOrBlank()) {
+                        viewModel.emitFeedback(
+                            if (strings.isPersian) "خواندن فایل پشتیبان ناموفق بود" else "Could not read backup file"
+                        )
+                        return@launch
+                    }
+                    val result = viewModel.importFullBackup(rawContent, fileName)
+                    result.onSuccess { report ->
+                        showBackupSheet = false
+                        backupImportReport = report
+                    }.onFailure {
+                        viewModel.emitFeedback(
+                            if (strings.isPersian) "قالب فایل پشتیبان معتبر نیست (JSON یا CSV)" else "Invalid backup file format (JSON or CSV)"
+                        )
+                    }
+                } finally {
+                    isBackupBusy = false
+                }
+            }
+        }
+    }
+
+    val triggerExportJson: () -> Unit = {
+        val fileName = OfflineSmsBackupManager.buildSuggestedBackupFileName(BackupFormat.JSON)
+        runCatching { exportJsonBackupLauncher.launch(fileName) }
+            .onFailure { viewModel.emitFeedback(fStrings.offlineBackupError) }
+    }
+
+    val triggerExportCsv: () -> Unit = {
+        val fileName = OfflineSmsBackupManager.buildSuggestedBackupFileName(BackupFormat.CSV)
+        runCatching { exportCsvBackupLauncher.launch(fileName) }
+            .onFailure { viewModel.emitFeedback(fStrings.offlineBackupError) }
+    }
+
+    val triggerImportBackup: () -> Unit = {
+        runCatching {
+            importBackupLauncher.launch(
+                arrayOf(
+                    "application/json",
+                    "text/csv",
+                    "text/comma-separated-values",
+                    "text/plain",
+                    "*/*"
+                )
+            )
+        }.onFailure {
+            viewModel.emitFeedback(
+                if (strings.isPersian) "باز کردن انتخاب‌گر فایل انجام نشد" else "Failed to open file picker"
+            )
         }
     }
 
@@ -740,11 +875,21 @@ fun AvaSmsApp(
             onAppLockAutoLockTimeoutChange = viewModel::setAppLockAutoLockTimeoutSeconds,
             onOpenManageLockedChats = { showManageLockedChats = true },
             onImportTinyAsrZip = { tinyAsrZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
+            isBackupBusy = isBackupBusy,
+            onExportBackupJson = triggerExportJson,
+            onExportBackupCsv = triggerExportCsv,
+            onImportBackupFile = triggerImportBackup,
             showBackButton = true,
             onBack = navigateBack,
             onFeedback = viewModel::emitFeedback,
             modifier = modifier
         )
+        backupImportReport?.let { report ->
+            BackupImportReportDialog(
+                report = report,
+                onDismiss = { backupImportReport = null }
+            )
+        }
         return
     }
 
@@ -1420,9 +1565,7 @@ fun AvaSmsApp(
             },
             onExportOfflineBackup = {
                 applyOverlay(NavOverlay.NONE)
-                val fileName = OfflineBackupExporter.buildSuggestedBackupFileName()
-                runCatching { offlineBackupLauncher.launch(fileName) }
-                    .onFailure { viewModel.emitFeedback(fStrings.offlineBackupError) }
+                showBackupSheet = true
             },
             onDismiss = navigateBack
         )
@@ -1552,6 +1695,34 @@ fun AvaSmsApp(
                 )
             },
             onDismiss = { showManageLockedChats = false }
+        )
+    }
+
+    if (showBackupSheet) {
+        OfflineBackupSheet(
+            conversationCount = allConversations.size,
+            scheduledCount = scheduledMessages.size,
+            isDefaultSmsApp = isDefaultSmsApp,
+            isBusy = isBackupBusy,
+            onExportJson = {
+                showBackupSheet = false
+                triggerExportJson()
+            },
+            onExportCsv = {
+                showBackupSheet = false
+                triggerExportCsv()
+            },
+            onImportFile = {
+                triggerImportBackup()
+            },
+            onDismiss = { showBackupSheet = false }
+        )
+    }
+
+    backupImportReport?.let { report ->
+        BackupImportReportDialog(
+            report = report,
+            onDismiss = { backupImportReport = null }
         )
     }
 }

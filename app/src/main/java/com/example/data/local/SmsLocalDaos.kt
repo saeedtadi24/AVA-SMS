@@ -32,6 +32,9 @@ interface ScheduledSmsDao {
     @Query("SELECT * FROM scheduled_sms WHERE status = 'PENDING' ORDER BY scheduledAtMillis ASC")
     suspend fun getPendingScheduled(): List<ScheduledSmsEntity>
 
+    @Query("SELECT * FROM scheduled_sms ORDER BY scheduledAtMillis ASC")
+    suspend fun getAllSync(): List<ScheduledSmsEntity>
+
     @Query("SELECT * FROM scheduled_sms WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): ScheduledSmsEntity?
 
@@ -160,4 +163,25 @@ interface TrashMessageDao {
 
     @Query("DELETE FROM trash_messages")
     suspend fun clearAll()
+}
+
+@Dao
+interface SmsMessageMetaDao {
+    @Query("SELECT * FROM sms_message_meta WHERE messageId = :messageId LIMIT 1")
+    suspend fun getById(messageId: Long): SmsMessageMetaEntity?
+
+    @Query("SELECT * FROM sms_message_meta WHERE messageId IN (:ids)")
+    suspend fun getByIds(ids: List<Long>): List<SmsMessageMetaEntity>
+
+    @Query("SELECT * FROM sms_message_meta")
+    suspend fun getAllSync(): List<SmsMessageMetaEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SmsMessageMetaEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<SmsMessageMetaEntity>)
+
+    @Query("DELETE FROM sms_message_meta WHERE messageId = :messageId")
+    suspend fun deleteById(messageId: Long)
 }

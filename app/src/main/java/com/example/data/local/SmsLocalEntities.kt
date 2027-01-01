@@ -89,3 +89,13 @@ data class TrashMessageEntity(
     val trashGroupId: String = "",
     val wasFromThreadDelete: Boolean = false
 )
+
+@Entity(tableName = "sms_message_meta")
+data class SmsMessageMetaEntity(
+    @PrimaryKey val messageId: Long,
+    val sentAtMillis: Long = 0L,
+    val deliveredAtMillis: Long = 0L,
+    val failedAtMillis: Long = 0L,
+    val errorCode: Int = 0,
+    val serviceCenter: String = ""
+)

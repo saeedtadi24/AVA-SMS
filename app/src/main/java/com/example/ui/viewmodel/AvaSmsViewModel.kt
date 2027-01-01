@@ -35,8 +35,12 @@ import com.example.model.TtsVoiceGenderPreference
 import com.example.model.TtsVoicePersona
 import com.example.model.SwipeRowAction
 import com.example.model.UserPreferences
+import com.example.util.BackupExportSummary
+import com.example.util.BackupFormat
+import com.example.util.BackupImportReport
 import com.example.util.GoogleMessagesMigrationHelper
 import com.example.util.OfflineBackupExporter
+import com.example.util.OfflineSmsBackupManager
 import com.example.model.VoiceDefaultLocale
 import com.example.model.VoiceEngineType
 import com.example.share.BluetoothPeerDevice
@@ -1566,6 +1570,42 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             customCategories = rules
         )
         return json to threads.size
+    }
+
+    suspend fun buildFullBackup(format: BackupFormat): Pair<String, BackupExportSummary> {
+        val threads = allConversations.value
+        val messages = repository.getAllMessagesForBackupEnriched()
+        val scheduled = repository.getAllScheduledItemsSync()
+        val rules = categoryRules.value
+        val payload = when (format) {
+            BackupFormat.JSON -> OfflineSmsBackupManager.buildFullBackupJson(
+                threads = threads,
+                messages = messages,
+                scheduledMessages = scheduled,
+                customCategories = rules
+            )
+            BackupFormat.CSV -> OfflineSmsBackupManager.buildFullBackupCsv(
+                threads = threads,
+                messages = messages,
+                scheduledMessages = scheduled
+            )
+        }
+        return payload to BackupExportSummary(
+            format = format,
+            conversationCount = threads.size,
+            messageCount = messages.size,
+            scheduledCount = scheduled.size
+        )
+    }
+
+    suspend fun importFullBackup(
+        rawContent: String,
+        fileName: String? = null
+    ): Result<BackupImportReport> {
+        val parsed = OfflineSmsBackupManager.parseBackup(rawContent, fileName)
+        return parsed.mapCatching { (format, bundle) ->
+            repository.importFullBackupBundle(format, bundle)
+        }
     }
 
     fun setManualCategory(thread: ConversationThread, category: SmsCategory?) {

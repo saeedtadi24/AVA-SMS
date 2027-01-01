@@ -189,10 +189,16 @@ class TelephonySmsDataSource(private val context: Context) {
                 Telephony.Sms.ADDRESS,
                 Telephony.Sms.BODY,
                 Telephony.Sms.DATE,
+                Telephony.Sms.DATE_SENT,
                 Telephony.Sms.READ,
+                Telephony.Sms.SEEN,
                 Telephony.Sms.TYPE,
                 Telephony.Sms.STATUS,
-                Telephony.Sms.SUBSCRIPTION_ID
+                Telephony.Sms.SUBSCRIPTION_ID,
+                Telephony.Sms.SERVICE_CENTER,
+                Telephony.Sms.ERROR_CODE,
+                Telephony.Sms.PROTOCOL,
+                Telephony.Sms.LOCKED
             )
 
             val messages = LinkedHashMap<Long, SmsMessage>()
@@ -217,10 +223,16 @@ class TelephonySmsDataSource(private val context: Context) {
                         val idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
                         val idxBody = cursor.getColumnIndex(Telephony.Sms.BODY)
                         val idxDate = cursor.getColumnIndex(Telephony.Sms.DATE)
+                        val idxDateSent = cursor.getColumnIndex(Telephony.Sms.DATE_SENT)
                         val idxRead = cursor.getColumnIndex(Telephony.Sms.READ)
+                        val idxSeen = cursor.getColumnIndex(Telephony.Sms.SEEN)
                         val idxType = cursor.getColumnIndex(Telephony.Sms.TYPE)
                         val idxStatus = cursor.getColumnIndex(Telephony.Sms.STATUS)
                         val idxSub = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+                        val idxSmsc = cursor.getColumnIndex(Telephony.Sms.SERVICE_CENTER)
+                        val idxErr = cursor.getColumnIndex(Telephony.Sms.ERROR_CODE)
+                        val idxProto = cursor.getColumnIndex(Telephony.Sms.PROTOCOL)
+                        val idxLocked = cursor.getColumnIndex(Telephony.Sms.LOCKED)
 
                         while (cursor.moveToNext()) {
                             val addr = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else cleanFallback
@@ -236,10 +248,16 @@ class TelephonySmsDataSource(private val context: Context) {
                             val tId = if (idxThread >= 0) cursor.getLong(idxThread) else threadId
                             val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else ""
                             val date = if (idxDate >= 0) cursor.getLong(idxDate) else 0L
+                            val dateSent = if (idxDateSent >= 0) cursor.getLong(idxDateSent) else 0L
                             val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
+                            val isSeen = if (idxSeen >= 0) cursor.getInt(idxSeen) != 0 else true
                             val rawType = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX
                             val rawStatus = if (idxStatus >= 0) cursor.getInt(idxStatus) else Telephony.Sms.STATUS_NONE
                             val subId = if (idxSub >= 0) cursor.getInt(idxSub) else -1
+                            val smsc = if (idxSmsc >= 0) cursor.getString(idxSmsc).orEmpty() else ""
+                            val errCode = if (idxErr >= 0) cursor.getInt(idxErr) else 0
+                            val protocol = if (idxProto >= 0 && !cursor.isNull(idxProto)) cursor.getInt(idxProto) else -1
+                            val isLocked = if (idxLocked >= 0) cursor.getInt(idxLocked) != 0 else false
 
                             val type = mapMessageType(rawType)
                             val deliveryStatus = mapDeliveryStatus(type, rawStatus)
@@ -255,7 +273,14 @@ class TelephonySmsDataSource(private val context: Context) {
                                 type = type,
                                 deliveryStatus = deliveryStatus,
                                 subscriptionId = subId,
-                                otpCode = otp
+                                otpCode = otp,
+                                dateSentMillis = dateSent,
+                                rawStatus = rawStatus,
+                                serviceCenter = smsc,
+                                errorCode = errCode,
+                                isSeen = isSeen,
+                                isLocked = isLocked,
+                                protocol = protocol
                             )
                         }
                     }
@@ -685,6 +710,128 @@ class TelephonySmsDataSource(private val context: Context) {
                 if (c.moveToFirst()) newThreadId = c.getLong(0)
             }
             newId to newThreadId
+        }.getOrNull()
+    }
+
+    suspend fun loadAllMessagesForBackup(): List<SmsMessage> = withContext(Dispatchers.IO) {
+        if (!DefaultSmsHelper.hasReadSmsPermission(context)) return@withContext emptyList()
+        val projection = arrayOf(
+            Telephony.Sms._ID,
+            Telephony.Sms.THREAD_ID,
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE,
+            Telephony.Sms.DATE_SENT,
+            Telephony.Sms.READ,
+            Telephony.Sms.TYPE,
+            Telephony.Sms.STATUS,
+            Telephony.Sms.SUBSCRIPTION_ID,
+            Telephony.Sms.SERVICE_CENTER
+        )
+        val result = ArrayList<SmsMessage>(256)
+        runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${Telephony.Sms.DATE} ASC"
+            )?.use { cursor ->
+                val idxId = cursor.getColumnIndex(Telephony.Sms._ID)
+                val idxThread = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
+                val idxAddr = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                val idxBody = cursor.getColumnIndex(Telephony.Sms.BODY)
+                val idxDate = cursor.getColumnIndex(Telephony.Sms.DATE)
+                val idxDateSent = cursor.getColumnIndex(Telephony.Sms.DATE_SENT)
+                val idxRead = cursor.getColumnIndex(Telephony.Sms.READ)
+                val idxType = cursor.getColumnIndex(Telephony.Sms.TYPE)
+                val idxStatus = cursor.getColumnIndex(Telephony.Sms.STATUS)
+                val idxSub = cursor.getColumnIndex(Telephony.Sms.SUBSCRIPTION_ID)
+                val idxSmsc = cursor.getColumnIndex(Telephony.Sms.SERVICE_CENTER)
+
+                while (cursor.moveToNext()) {
+                    val id = if (idxId >= 0) cursor.getLong(idxId) else 0L
+                    val tId = if (idxThread >= 0) cursor.getLong(idxThread) else -1L
+                    val addr = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty() else ""
+                    if (addr.isBlank()) continue
+                    val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty() else ""
+                    val date = if (idxDate >= 0) cursor.getLong(idxDate) else 0L
+                    val dateSent = if (idxDateSent >= 0) cursor.getLong(idxDateSent) else 0L
+                    val isRead = if (idxRead >= 0) cursor.getInt(idxRead) != 0 else true
+                    val rawType = if (idxType >= 0) cursor.getInt(idxType) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                    val rawStatus = if (idxStatus >= 0) cursor.getInt(idxStatus) else Telephony.Sms.STATUS_NONE
+                    val subId = if (idxSub >= 0) cursor.getInt(idxSub) else -1
+                    val smsc = if (idxSmsc >= 0) cursor.getString(idxSmsc).orEmpty() else ""
+                    val type = mapMessageType(rawType)
+                    result.add(
+                        SmsMessage(
+                            id = id,
+                            threadId = tId,
+                            address = addr,
+                            body = body,
+                            dateMillis = date,
+                            isRead = isRead,
+                            type = type,
+                            deliveryStatus = mapDeliveryStatus(type, rawStatus),
+                            subscriptionId = subId,
+                            dateSentMillis = dateSent,
+                            rawStatus = rawStatus,
+                            serviceCenter = smsc
+                        )
+                    )
+                }
+            }
+        }
+        result
+    }
+
+    suspend fun insertBackupSmsRecord(
+        address: String,
+        body: String,
+        dateMillis: Long,
+        dateSentMillis: Long,
+        type: SmsMessageType,
+        isRead: Boolean,
+        deliveryStatus: DeliveryStatus,
+        subscriptionId: Int,
+        serviceCenter: String
+    ): Long? = withContext(Dispatchers.IO) {
+        if (!DefaultSmsHelper.isDefaultSmsApp(context)) return@withContext null
+        runCatching {
+            val rawType = when (type) {
+                SmsMessageType.INBOX -> Telephony.Sms.MESSAGE_TYPE_INBOX
+                SmsMessageType.SENT -> Telephony.Sms.MESSAGE_TYPE_SENT
+                SmsMessageType.OUTBOX -> Telephony.Sms.MESSAGE_TYPE_OUTBOX
+                SmsMessageType.FAILED -> Telephony.Sms.MESSAGE_TYPE_FAILED
+                SmsMessageType.DRAFT -> Telephony.Sms.MESSAGE_TYPE_DRAFT
+                SmsMessageType.QUEUED -> Telephony.Sms.MESSAGE_TYPE_QUEUED
+            }
+            val rawStatus = when (deliveryStatus) {
+                DeliveryStatus.DELIVERED -> Telephony.Sms.STATUS_COMPLETE
+                DeliveryStatus.FAILED -> Telephony.Sms.STATUS_FAILED
+                DeliveryStatus.PENDING -> Telephony.Sms.STATUS_PENDING
+                DeliveryStatus.SENT -> Telephony.Sms.STATUS_PENDING
+                DeliveryStatus.NONE -> Telephony.Sms.STATUS_NONE
+            }
+            val values = ContentValues().apply {
+                put(Telephony.Sms.ADDRESS, address)
+                put(Telephony.Sms.BODY, body)
+                put(Telephony.Sms.DATE, dateMillis)
+                put(Telephony.Sms.DATE_SENT, if (dateSentMillis > 0L) dateSentMillis else dateMillis)
+                put(Telephony.Sms.TYPE, rawType)
+                put(Telephony.Sms.READ, if (isRead) 1 else 0)
+                put(Telephony.Sms.SEEN, 1)
+                put(Telephony.Sms.STATUS, rawStatus)
+                if (subscriptionId > 0) {
+                    put(Telephony.Sms.SUBSCRIPTION_ID, subscriptionId)
+                }
+                if (serviceCenter.isNotBlank()) {
+                    put(Telephony.Sms.SERVICE_CENTER, serviceCenter)
+                }
+            }
+            val insertedUri = context.contentResolver.insert(Telephony.Sms.CONTENT_URI, values)
+                ?: return@runCatching null
+            insertedUri.lastPathSegment?.toLongOrNull()
         }.getOrNull()
     }
 

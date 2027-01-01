@@ -25,9 +25,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EmergencyContactEntity::class,
         SosWidgetEntity::class,
         SosHistoryEntity::class,
-        TrashMessageEntity::class
+        TrashMessageEntity::class,
+        SmsMessageMetaEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AvaSmsDatabase : RoomDatabase() {
@@ -48,6 +49,7 @@ abstract class AvaSmsDatabase : RoomDatabase() {
     abstract fun sosWidgetDao(): SosWidgetDao
     abstract fun sosHistoryDao(): SosHistoryDao
     abstract fun trashMessageDao(): TrashMessageDao
+    abstract fun smsMessageMetaDao(): SmsMessageMetaDao
 
     companion object {
         @Volatile
@@ -308,6 +310,23 @@ abstract class AvaSmsDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sms_message_meta` (
+                        `messageId` INTEGER PRIMARY KEY NOT NULL,
+                        `sentAtMillis` INTEGER NOT NULL DEFAULT 0,
+                        `deliveredAtMillis` INTEGER NOT NULL DEFAULT 0,
+                        `failedAtMillis` INTEGER NOT NULL DEFAULT 0,
+                        `errorCode` INTEGER NOT NULL DEFAULT 0,
+                        `serviceCenter` TEXT NOT NULL DEFAULT ''
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AvaSmsDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -315,7 +334,14 @@ abstract class AvaSmsDatabase : RoomDatabase() {
                     AvaSmsDatabase::class.java,
                     "ava_sms_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
+                    )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
