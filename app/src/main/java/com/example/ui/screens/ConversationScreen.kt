@@ -50,6 +50,7 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AccountBalance
@@ -182,6 +183,7 @@ import com.example.ui.components.TtsLivePlaybackBar
 import com.example.ui.components.TtsMissingNeuralModelDialog
 import com.example.ui.components.TtsMissingVoiceDialog
 import com.example.ui.components.VoiceDictationOverlay
+import com.example.ui.components.MessageDetailsDialog
 import com.example.ui.components.MessageTextSelectionDialog
 import com.example.ui.components.SmartEntityActionDialog
 import com.example.ui.components.SmsLinkLauncher
@@ -268,6 +270,7 @@ fun ConversationScreen(
     attachedImageUris: List<String> = emptyList(),
     onRemoveAttachment: (String) -> Unit = {},
     onSendMmsMessage: (String, List<String>) -> Unit = { _, _ -> },
+    onForwardMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -315,6 +318,7 @@ fun ConversationScreen(
     var selectedMessageForActions by remember { mutableStateOf<SmsMessage?>(null) }
     var quickReactionTargetMessage by remember { mutableStateOf<SmsMessage?>(null) }
     var messageForTextSelection by remember { mutableStateOf<SmsMessage?>(null) }
+    var messageForDetails by remember { mutableStateOf<SmsMessage?>(null) }
     var activeSmartSpanForDialog by remember { mutableStateOf<SmartTextSpan?>(null) }
     // Optimistic per-message reaction override so tapped reactions appear instantly before Telephony reload
     var optimisticMyReactions by remember(state.address) { mutableStateOf<Map<Long, String?>>(emptyMap()) }
@@ -1536,6 +1540,19 @@ fun ConversationScreen(
                             }
                         )
                         SelectionBottomActionItem(
+                            icon = Icons.AutoMirrored.Filled.Forward,
+                            label = if (strings.isPersian) "بازارسال" else "Forward",
+                            enabled = hasSelection && selectedMessagesList.any { it.body.isNotBlank() },
+                            tint = MaterialTheme.colorScheme.primary,
+                            testTag = "conversation_batch_forward_button",
+                            onClick = {
+                                val textToForward = buildFormattedSelectionText()
+                                isMultiSelectActive = false
+                                selectedMessageIds = emptySet()
+                                onForwardMessage(textToForward)
+                            }
+                        )
+                        SelectionBottomActionItem(
                             icon = Icons.Filled.Share,
                             label = if (strings.isPersian) "اشتراک" else "Share",
                             enabled = hasSelection,
@@ -2080,6 +2097,16 @@ fun ConversationScreen(
                 onFeedback(strings.messageCopied)
                 selectedMessageForActions = null
             },
+            onForward = {
+                quickReactionTargetMessage = null
+                selectedMessageForActions = null
+                onForwardMessage(msg.body)
+            },
+            onShowDetails = {
+                messageForDetails = msg
+                quickReactionTargetMessage = null
+                selectedMessageForActions = null
+            },
             onSelectText = {
                 messageForTextSelection = msg
                 quickReactionTargetMessage = null
@@ -2099,6 +2126,23 @@ fun ConversationScreen(
                 quickReactionTargetMessage = null
                 selectedMessageForActions = null
             }
+        )
+    }
+
+    messageForDetails?.let { msg ->
+        MessageDetailsDialog(
+            message = msg,
+            contactName = state.displayName,
+            activeSims = activeSims,
+            onCopyDetails = { summary ->
+                clipboard.setText(AnnotatedString(summary))
+                onFeedback(if (strings.isPersian) "جزئیات پیامک کپی شد" else "Message details copied")
+            },
+            onForward = {
+                messageForDetails = null
+                onForwardMessage(msg.body)
+            },
+            onDismiss = { messageForDetails = null }
         )
     }
 
@@ -2669,7 +2713,7 @@ private fun SelectionBottomActionItem(
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag(testTag)
     ) {
         Icon(

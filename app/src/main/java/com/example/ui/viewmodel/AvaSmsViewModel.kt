@@ -98,6 +98,7 @@ data class ActiveConversationKey(
 data class PendingSharedContent(
     val text: String = "",
     val imageUris: List<String> = emptyList(),
+    val isForward: Boolean = false,
     val eventId: Long = System.nanoTime()
 ) {
     val isEmpty: Boolean get() = text.isBlank() && imageUris.isEmpty()
@@ -1227,6 +1228,16 @@ class AvaSmsViewModel(application: Application) : AndroidViewModel(application) 
             displayName = displayName,
             draftBody = pending?.text.orEmpty(),
             stagedImageUris = pending?.imageUris.orEmpty()
+        )
+    }
+
+    fun startForwardMessage(text: String) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return
+        closeConversation()
+        _pendingExternalShare.value = PendingSharedContent(
+            text = cleanText,
+            isForward = true
         )
     }
 

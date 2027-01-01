@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Share
@@ -150,7 +151,11 @@ fun NewMessageScreen(
                 },
                 title = {
                     Text(
-                        text = if (sharedContent != null) fStrings.shareToTitle else strings.newMessage,
+                        text = when {
+                            sharedContent?.isForward == true -> if (strings.isPersian) "بازارسال پیامک" else "Forward message"
+                            sharedContent != null -> fStrings.shareToTitle
+                            else -> strings.newMessage
+                        },
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -163,6 +168,7 @@ fun NewMessageScreen(
                 .padding(innerPadding)
         ) {
             if (sharedContent != null && !sharedContent.isEmpty) {
+                val isForward = sharedContent.isForward
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
@@ -182,13 +188,17 @@ fun NewMessageScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Share,
+                                imageVector = if (isForward) Icons.AutoMirrored.Filled.Send else Icons.Filled.Share,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = fStrings.shareContentPreviewTitle,
+                                text = if (isForward) {
+                                    if (strings.isPersian) "متن پیامک برای بازارسال" else "Message to forward"
+                                } else {
+                                    fStrings.shareContentPreviewTitle
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,

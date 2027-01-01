@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -409,6 +411,8 @@ fun AppleTapbackSpotlightOverlay(
     onToggleSpeak: () -> Unit,
     onToggleStar: () -> Unit,
     onCopy: () -> Unit,
+    onForward: () -> Unit = {},
+    onShowDetails: () -> Unit = {},
     onSelectText: () -> Unit = {},
     onSelectMultiple: () -> Unit = {},
     onDelete: () -> Unit,
@@ -556,9 +560,15 @@ fun AppleTapbackSpotlightOverlay(
                             width = 0.8.dp,
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                         ),
-                        modifier = Modifier.widthIn(min = 220.dp, max = 270.dp)
+                        modifier = Modifier
+                            .widthIn(min = 220.dp, max = 270.dp)
+                            .heightIn(max = 360.dp)
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                        ) {
                             if (!message.isIncoming && message.deliveryStatus == DeliveryStatus.FAILED) {
                                 SpotlightActionRow(
                                     label = strings.retrySend,
@@ -587,6 +597,38 @@ fun AppleTapbackSpotlightOverlay(
                                     )
                                 },
                                 onClick = onCopy
+                            )
+                            SpotlightHairlineDivider()
+
+                            if (message.body.isNotBlank()) {
+                                SpotlightActionRow(
+                                    label = if (strings.isPersian) "بازارسال" else "Forward",
+                                    icon = {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.Forward,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    },
+                                    onClick = onForward,
+                                    modifier = Modifier.testTag("message_dialog_forward_action")
+                                )
+                                SpotlightHairlineDivider()
+                            }
+
+                            SpotlightActionRow(
+                                label = if (strings.isPersian) "جزئیات پیامک" else "Message details",
+                                icon = {
+                                    Icon(
+                                        Icons.Outlined.Info,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = onShowDetails,
+                                modifier = Modifier.testTag("message_dialog_details_action")
                             )
                             SpotlightHairlineDivider()
 

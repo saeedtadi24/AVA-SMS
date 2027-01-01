@@ -522,8 +522,11 @@ fun AvaSmsApp(
     }
 
     LaunchedEffect(pendingExternalShare?.eventId) {
-        if (pendingExternalShare != null) {
-            pushBackSnapshot()
+        val pending = pendingExternalShare
+        if (pending != null) {
+            if (!pending.isForward) {
+                pushBackSnapshot()
+            }
             currentDestination = MainDestination.INBOX
             applyOverlay(NavOverlay.NONE)
         }
@@ -1074,6 +1077,12 @@ fun AvaSmsApp(
                                         onOpenVoiceSettings = {
                                             openVoiceSettingsTab(false)
                                         },
+                                        onForwardMessage = { forwardedText ->
+                                            if (forwardedText.isNotBlank()) {
+                                                pushBackSnapshot()
+                                                viewModel.startForwardMessage(forwardedText)
+                                            }
+                                        },
                                         onBack = navigateBack
                                     )
                                 }
@@ -1181,6 +1190,12 @@ fun AvaSmsApp(
                                     },
                                     onOpenVoiceSettings = {
                                         openVoiceSettingsTab(true)
+                                    },
+                                    onForwardMessage = { forwardedText ->
+                                        if (forwardedText.isNotBlank()) {
+                                            pushBackSnapshot()
+                                            viewModel.startForwardMessage(forwardedText)
+                                        }
                                     },
                                     onBack = navigateBack
                                 )
@@ -1559,6 +1574,7 @@ private fun ConversationPaneHost(
     onToggleConversationLock: () -> Unit = {},
     onToggleArchiveThread: (ConversationThread) -> Unit,
     onOpenVoiceSettings: () -> Unit,
+    onForwardMessage: (String) -> Unit = {},
     onBack: () -> Unit = viewModel::closeConversation
 ) {
     val strings = LocalAppStrings.current
@@ -1691,7 +1707,8 @@ private fun ConversationPaneHost(
                 sentToast = fStrings.mmsSentToast,
                 failedToast = fStrings.mmsFailedToast
             )
-        }
+        },
+        onForwardMessage = onForwardMessage
     )
 }
 
